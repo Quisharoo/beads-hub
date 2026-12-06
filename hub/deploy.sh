@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ $# -ge 2 && $# -le 3 && $1 =~ ^(deploy|rollback)$ && $2 =~ ^[0-9a-f]{40}$ &&
+   ( $# == 2 || $3 == --enable-public || $3 == --enable-board ) ]] || {
+  echo 'Usage: deploy.sh (deploy|rollback) <full-main-sha> [--enable-public|--enable-board]' >&2
+  exit 2
+}
+mode=$1 sha=$2 option=${3:-}
+config="$HOME/.config/beads-hub"
+deploy_config="$config/deploy.env"
+if [[ $(uname -s) != Linux || ! -f $deploy_config || -L $deploy_config ||
+      ! -O $deploy_config || $(stat -c %a "$deploy_config") != 600 ]]; then
+  echo 'Requires Linux and an operator-owned, mode 0600 deploy.env.' >&2
+  exit 2
+fi
+
+# Read literal assignments. This file also serves as a systemd EnvironmentFile.
+unset BEADS_EXPECTED_HOST BEADS_PUBLIC_URL BEADS_GITHUB_OWNER_ID
+unset BEADS_RELEASE_ORIGIN BEADS_SYNC_WINDOWS_UTC BEADS_SYNC_LOCK BEADS_SYNC_UNIT
+while IFS= read -r line || [[ -n $line ]]; do
+  case $line in
+    ''|\#*) ;;
+    BEADS_EXPECTED_HOST=*|BEADS_PUBLIC_URL=*|BEADS_GITHUB_OWNER_ID=*|BEADS_RELEASE_ORIGIN=*|\
+    BEADS_SYNC_WINDOWS_UTC=*|BEADS_SYNC_LOCK=*|BEADS_SYNC_UNIT=*)
+      key=${line%%=*}
+      [[ -z ${!key+x} ]] || { echo 'Duplicate deploy.env setting.' >&2; exit 2; }
+      printf -v "$key" '%s' "${line#*=}"
+      ;;
+    *) echo 'Unknown deploy.env setting.' >&2; exit 2 ;;
+  esac
+done < "$deploy_config"
+dns='[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+'
+if [[ ! ${BEADS_EXPECTED_HOST:-} =~ ^$dns$ ]]; then
+  echo 'Set BEADS_EXPECTED_HOST to the Tailscale DNS hostname in deploy.env.' >&2
+  exit 2
+fi
+if [[ $option == --enable-public ]] &&
+   [[ ! ${BEADS_PUBLIC_URL:-} =~ ^https://$dns$ ||
+      ! ${BEADS_GITHUB_OWNER_ID:-} =~ ^[1-9][0-9]*$ ]]; then
+  echo '--enable-public requires a valid BEADS_PUBLIC_URL and BEADS_GITHUB_OWNER_ID in deploy.env.' >&2
+  exit 2
+fi
+actual_host=$(tailscale status --json | jq -er .Self.DNSName)
+if [[ ${actual_host%.} != "$BEADS_EXPECTED_HOST" ]]; then
+  echo 'Tailscale DNS name does not match deploy.env.' >&2
+  exit 2
+fi
+
+check_release_conflicts() {
+  local utc lock_status window start end
+  for window in ${BEADS_SYNC_WINDOWS_UTC:-}; do
+    if [[ ! $window =~ ^([0-2][0-9][0-5][0-9])-([0-2][0-9][0-5][0-9])$ ]]; then
+      echo 'Expected BEADS_SYNC_WINDOWS_UTC as space-separated HHMM-HHMM ranges.' >&2
+      return 1
+    fi
+    start=${BASH_REMATCH[1]}
+    end=${BASH_REMATCH[2]}
+    if (( 10#$start >= 2400 || 10#$end > 2400 || 10#$start >= 10#$end )); then
+      echo 'Expected ordered UTC times within one day.' >&2
+      return 1
+    fi
+    utc=$(date -u +%H%M)
+    if (( 10#$utc >= 10#$start && 10#$utc < 10#$end )); then
+      echo 'Beads Hub release refused during the configured sync window (UTC).' >&2
+      return 1
+    fi
+  done
+
+  # Use the descriptor form of flock so a file removed after -e stays absent.
+  if [[ -e ${BEADS_SYNC_LOCK:-} ]]; then
+    if (flock -n -E 75 8) 8<"${BEADS_SYNC_LOCK:-}"; then
+      : # The subshell closes the descriptor and releases the lock immediately.
+    else
+      lock_status=$?
+      if (( lock_status == 75 )); then
+        echo 'Beads Hub release refused: conflicting deploy is running.' >&2
+      else
+        echo 'Beads Hub release refused: warehouse lock probe failed.' >&2
+      fi
+      return "$lock_status"
+    fi
+  fi
+
+  if [[ -n ${BEADS_SYNC_UNIT:-} ]] && systemctl --user is-active --quiet "$BEADS_SYNC_UNIT"; then
+    echo 'Beads Hub release refused: conflicting sync is active.' >&2
+    return 1
+  fi
+}
+
+check_release_conflicts
+repo=$(git rev-parse --show-toplevel)
+origin=$(git -C "$repo" remote get-url origin)
+if [[ -z ${BEADS_RELEASE_ORIGIN:-} || $origin != "$BEADS_RELEASE_ORIGIN" ]]; then
+  echo 'Set BEADS_RELEASE_ORIGIN to the trusted origin URL and use the matching checkout.' >&2
+  exit 2
+fi
+if [[ $(git -C "$repo" symbolic-ref --quiet --short HEAD) != main ]]; then
+  echo 'Run releases from a main checkout.' >&2
+  exit 2
+fi
+git -C "$repo" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+if [[ $mode == deploy && $sha != "$(git -C "$repo" rev-parse refs/remotes/origin/main)" ]]; then
+  echo 'Deploy requires the current full origin/main SHA.' >&2
+  exit 2
+fi
+git -C "$repo" merge-base --is-ancestor "$sha" refs/remotes/origin/main
+
+root="$HOME/services/beads-hub"
+state="$HOME/.local/state/beads-hub"
+units="$HOME/.config/systemd/user"
+dolt_root="$state/dolt-config"
+install -d -m 700 "$root/releases" "$state/dolt" "$state/workspace" "$state/oauth" "$dolt_root" "$units"
+exec 9>"$root/deploy.lock"
+flock -n 9
+umask 077
+
+[[ $("$root/bin/bd" --version) =~ ^bd\ version\ 1\.3\.4([[:space:]]|$) ]]
+# Dolt can append update notices to stdout, which breaks the exact version check.
+DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" config --global --add versioncheck.disabled true >/dev/null
+[[ $(DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" version 2>/dev/null) == 'dolt version 2.7.5' ]]
+config_files=(core-tokens gateway-token automation.json)
+if [[ $option == --enable-public ]]; then
+  config_files+=(hub.env github-client-secret oauth-signing-key)
+fi
+for file in "${config_files[@]}"; do
+  [[ -s $config/$file && $(stat -c %a "$config/$file") == 600 ]]
+done
+
+release="$root/releases/$sha"
+stage=$(mktemp -d "$root/releases/.stage.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+if [[ $mode == deploy ]]; then
+  if [[ ! -f $release/.prepared ]]; then
+    node_path=$(realpath "$(command -v node)")
+    "$node_path" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 16)) process.exit(1)'
+    mkdir "$stage/release"
+    git -C "$repo" archive "$sha" hub | tar -xf - -C "$stage/release"
+    (
+      cd "$stage/release"
+      npm ci --prefix hub --omit=dev --ignore-scripts --no-audit --no-fund
+      "$node_path" --test hub/*.spec.js
+      ln -s "$node_path" node
+      touch .prepared
+    )
+    if [[ -d $release ]]; then
+      # Replace a directory left by an earlier failed preparation.
+      [[ ! -f $release/.prepared ]]
+      mv -T "$release" "$stage/incomplete"
+    fi
+    mv -T "$stage/release" "$release"
+  fi
+fi
+[[ -f $release/.prepared ]]
+prior=
+if [[ -L $root/current ]]; then
+  prior=$(readlink "$root/current")
+  [[ $prior =~ ^releases/[0-9a-f]{40}$ && -f $root/$prior/.prepared ]]
+else
+  [[ ! -e $root/current ]]
+fi
+
+services=(beads-hub-dolt.service beads-hub-core.service beads-hub-automation.service)
+public_unit=beads-hub-public.service
+board_unit=beads-hub-board.service
+backup_unit=beads-hub-backup.service
+timer=beads-hub-backup.timer
+all_units=(beads-hub.slice "${services[@]}" "$public_unit" "$backup_unit" "$timer")
+prior_public_active=0
+prior_public_enabled=0
+prior_board_active=0
+prior_board_enabled=0
+if [[ -n $prior ]]; then
+  if systemctl --user is-active --quiet "$public_unit"; then prior_public_active=1; fi
+  if systemctl --user is-enabled --quiet "$public_unit"; then prior_public_enabled=1; fi
+  if systemctl --user is-active --quiet "$board_unit"; then prior_board_active=1; fi
+  if systemctl --user is-enabled --quiet "$board_unit"; then prior_board_enabled=1; fi
+fi
+if [[ $option == --enable-board ]]; then
+  [[ -f $release/hub/units/$board_unit ]]
+  if [[ ! -x $release/board/bin/bd ]]; then
+    bash "$release/hub/prepare-board.sh" "$release" "$stage"
+  fi
+fi
+
+restore_prior() {
+  switch_release "$prior" || return
+  systemctl --user start "${services[@]}" "$timer" || return
+  if (( prior_public_enabled )); then
+    systemctl --user enable "$public_unit" || return
+  else
+    systemctl --user disable "$public_unit" || return
+  fi
+  if (( prior_public_active )); then
+    systemctl --user start "$public_unit" || return
+  fi
+  if (( prior_board_enabled )); then
+    systemctl --user enable "$board_unit" || return
+  fi
+  if (( prior_board_active )); then
+    systemctl --user start "$board_unit" || return
+  fi
+}
+
+switch_release() {
+  local target=$1 unit
+  for unit in "${all_units[@]}"; do
+    install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
+  done
+  if [[ -f $root/$target/hub/units/$board_unit ]]; then
+    install -m 644 "$root/$target/hub/units/$board_unit" "$units/$board_unit" || return
+  else
+    rm -f -- "$units/$board_unit" || return
+  fi
+  ln -sf "$target" "$stage/current" || return
+  mv -Tf "$stage/current" "$root/current" || return
+  systemctl --user daemon-reload
+}
+
+rollback_activation() {
+  local status=$?
+  trap - EXIT
+  if (( status != 0 )); then
+    echo 'Activation failed. Restoring the previous release.' >&2
+    if [[ -f $units/$board_unit ]]; then
+      systemctl --user disable --now "$board_unit" || true
+    fi
+    systemctl --user stop "$timer" "$backup_unit" "$public_unit" "${services[@]}" || true
+    if [[ -n $prior ]]; then
+      if ! restore_prior; then
+        echo 'Previous release could not be restarted. Inspect systemd.' >&2
+      fi
+    else
+      systemctl --user disable "$timer" "$public_unit" "${services[@]}" || true
+      for unit in "${all_units[@]}"; do rm -f -- "$units/$unit"; done
+      rm -f -- "$units/$board_unit"
+      rm -f -- "$root/current"
+      systemctl --user daemon-reload
+    fi
+  fi
+  rm -rf -- "$stage"
+  exit "$status"
+}
+# Recheck after preparing a release so activation cannot knowingly start in a
+# sync window or during a conflicting deploy that began while preparing.
+check_release_conflicts
+for unit in "${all_units[@]}"; do [[ -f $release/hub/units/$unit ]]; done
+trap rollback_activation EXIT
+
+if [[ -f $units/$board_unit ]]; then
+  systemctl --user disable --now "$board_unit"
+fi
+switch_release "releases/$sha"
+systemctl --user stop "$timer" "$backup_unit"
+if [[ $option != --enable-public ]]; then
+  systemctl --user disable --now "$public_unit"
+fi
+systemctl --user restart beads-hub-dolt.service
+for _ in {1..30}; do
+  if (echo > /dev/tcp/127.0.0.1/18130) 2>/dev/null; then break; fi
+  sleep 1
+done
+if [[ ! -f $state/workspace/.beads/metadata.json ]]; then
+  (
+    cd "$state/workspace"
+    git init -q
+    "$root/bin/bd" init --server --external --server-port 18130 --skip-hooks --skip-agents \
+      --prefix hub --database beads_hub
+  )
+fi
+(
+  export DOLT_ROOT_PATH="$dolt_root"
+  "$root/bin/dolt" config --global --add user.name "Beads Hub Operator"
+  "$root/bin/dolt" config --global --add user.email "beads-hub@localhost"
+)
+systemctl --user restart "${services[@]:1}" "$timer"
+for unit in "${services[@]}" "$timer"; do systemctl --user is-active --quiet "$unit"; done
+# Keep the bearer out of argv and require a real database read.
+{
+  printf 'header = "Authorization: Bearer %s"\n' "$(< "$config/gateway-token")"
+} | curl --config - --retry 5 --retry-connrefused --retry-delay 1 -fsS \
+  'http://127.0.0.1:18131/v0/beads/ready?limit=1' >/dev/null
+if [[ $option == --enable-public ]]; then
+  systemctl --user restart "$public_unit"
+  curl --retry 5 --retry-connrefused --retry-delay 1 -fsS \
+    'http://127.0.0.1:18132/.well-known/oauth-authorization-server' >/dev/null
+  systemctl --user enable "$public_unit"
+fi
+automation_status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  'http://127.0.0.1:18133/tools/ready')
+[[ $automation_status == 401 ]]
+systemctl --user start "$backup_unit"
+if [[ $option == --enable-board ]]; then
+  bash "$release/hub/connect-board.sh"
+  systemctl --user start "$board_unit"
+  curl --retry 5 --retry-connrefused --retry-delay 1 -fsS \
+    'http://127.0.0.1:18134/healthz' >/dev/null
+  systemctl --user enable "$board_unit"
+fi
+systemctl --user enable "${services[@]}" "$timer"
+printf '%s\n' "$sha" > "$stage/deployed"
+mv -Tf "$stage/deployed" "$root/deployed"
+printf 'Beads Hub release %s active\n' "$sha"

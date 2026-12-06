@@ -1,0 +1,14 @@
+[Unit]
+Description=Beads Hub Dolt backup
+After=beads-hub-dolt.service
+Requires=beads-hub-dolt.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/state/beads-hub/dolt/beads_hub
+ExecStart=%h/services/beads-hub/current/hub/backup.sh
+TimeoutStartSec=10min
+Slice=beads-hub.slice
+CPUQuota=25%
+MemoryMax=256M
+UMask=0077

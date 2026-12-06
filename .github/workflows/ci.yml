@@ -1,0 +1,50 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['22.x', '24.x']
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            hub/package-lock.json
+            hub/board/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Install hub
+        run: npm ci --prefix hub --ignore-scripts
+      - name: Install board
+        working-directory: hub/board
+        run: npm ci --include=dev --ignore-scripts
+      - name: Lint
+        if: matrix.node-version == '24.x'
+        run: npm run lint
+      - name: Types
+        if: matrix.node-version == '24.x'
+        run: npm run tsc
+      - name: Prettier
+        if: matrix.node-version == '24.x'
+        run: npm run prettier:check
+      - name: Scan secrets and host identifiers
+        if: matrix.node-version == '24.x'
+        run: npm run check:secrets
+      - name: Test hub
+        run: npm run test:hub

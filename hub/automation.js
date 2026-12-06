@@ -1,0 +1,85 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { z } from 'zod';
+import { bearerToken, createGatewayApp } from './http.js';
+import { ACTOR, ToolError, invokeTool, isTool } from './tools.js';
+
+/** @import { Gateway } from './tools.js' */
+
+const RULE = z.object({
+  sha256: z.string().regex(/^[a-f\d]{64}$/),
+  tools: z.array(z.string())
+});
+
+/**
+ * @param {string} file
+ * @param {string | undefined} token
+ */
+async function authenticate(file, token) {
+  if (!token || token.length < 32) {
+    return;
+  }
+  const digest = createHash('sha256').update(token).digest();
+  let registry;
+  try {
+    registry = z
+      .record(z.string(), z.unknown())
+      .parse(JSON.parse(await readFile(file, 'utf8')));
+  } catch {
+    console.error('automation_registry_unavailable');
+    return;
+  }
+  for (const [actor, entry] of Object.entries(registry)) {
+    const rule = RULE.safeParse(entry);
+    if (
+      ACTOR.test(actor) &&
+      rule.success &&
+      timingSafeEqual(Buffer.from(rule.data.sha256, 'hex'), digest)
+    ) {
+      return { actor, tools: rule.data.tools };
+    }
+  }
+}
+
+/**
+ * @param {Gateway} gateway
+ * @param {string} file
+ * @param {Parameters<typeof createGatewayApp>[0]} [limits]
+ */
+export function createAutomationApp(gateway, file, limits) {
+  const app = createGatewayApp(limits);
+  app.post('/tools/:tool', async (request, response) => {
+    const identity = await authenticate(file, bearerToken(request));
+    if (!identity) {
+      response
+        .set('WWW-Authenticate', 'Bearer')
+        .status(401)
+        .json({ error: 'unauthorized' });
+      return;
+    }
+    const name = request.params.tool;
+    if (!isTool(name) || !identity.tools.includes(name)) {
+      response.status(403).json({ error: 'forbidden' });
+      return;
+    }
+    try {
+      const payload = JSON.parse(response.locals.raw_body.toString('utf8'));
+      response.json(await invokeTool(gateway, name, identity.actor, payload));
+    } catch (error) {
+      if (error instanceof z.ZodError || error instanceof SyntaxError) {
+        response.status(400).json({ error: 'invalid arguments' });
+        return;
+      }
+      if (error instanceof ToolError) {
+        response
+          .status(
+            error.status >= 400 && error.status <= 599 ? error.status : 503
+          )
+          .json({ error: error.message });
+        return;
+      }
+      response.status(503).json({ error: 'Beads is unavailable' });
+    }
+  });
+  return app;
+}

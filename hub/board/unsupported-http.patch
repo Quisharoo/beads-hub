@@ -1,0 +1,315 @@
+diff --git a/app/data/subscriptions-store.js b/app/data/subscriptions-store.js
+index d8db63b..5120eee 100644
+--- a/app/data/subscriptions-store.js
++++ b/app/data/subscriptions-store.js
+@@ -107,9 +107,10 @@ export function createSubscriptionStore(send) {
+    *
+    * @param {string} client_id
+    * @param {SubscriptionSpec} spec
++   * @param {(unavailable: boolean) => void} [onAvailability]
+    * @returns {Promise<() => Promise<void>>}
+    */
+-  async function subscribeList(client_id, spec) {
++  async function subscribeList(client_id, spec, onAvailability) {
+     const key = subKeyOf(spec);
+     log('subscribe %s key=%s', client_id, key);
+     // Initialize local entry immediately to capture early deltas
+@@ -137,11 +138,19 @@ export function createSubscriptionStore(send) {
+       set.add(client_id);
+     }
+     try {
+-      await send('subscribe-list', {
++      const response = await send('subscribe-list', {
+         id: client_id,
+         type: spec.type,
+         params: spec.params
+       });
++      onAvailability?.(
++        Boolean(
++          response &&
++          typeof response === 'object' &&
++          'unavailable' in response &&
++          response.unavailable === true
++        )
++      );
+     } catch (err) {
+       const entry = subs_by_id.get(client_id) || null;
+       if (entry) {
+diff --git a/app/main.js b/app/main.js
+index 78ecea8..4194e25 100644
+--- a/app/main.js
++++ b/app/main.js
+@@ -798,7 +798,11 @@ export function bootstrap(root_element) {
+         if (!unsub_epics_tab && !pending_subscriptions.has('tab:epics')) {
+           pending_subscriptions.add('tab:epics');
+           void subscriptions
+-            .subscribeList('tab:epics', { type: 'epics' })
++            .subscribeList(
++              'tab:epics',
++              { type: 'epics' },
++              epics_view.setEligibilityUnavailable
++            )
+             .then((unsub) => {
+               unsub_epics_tab = unsub;
+             })
+@@ -910,7 +914,11 @@ export function bootstrap(root_element) {
+           }
+           pending_subscriptions.add('tab:board:blocked');
+           void subscriptions
+-            .subscribeList('tab:board:blocked', { type: 'blocked-issues' })
++            .subscribeList(
++              'tab:board:blocked',
++              { type: 'blocked-issues' },
++              board_view.setDependencyBlockageUnavailable
++            )
+             .then((u) => (unsub_board_blocked = u))
+             .catch((err) => {
+               log('subscribe board blocked failed: %o', err);
+diff --git a/app/views/board.js b/app/views/board.js
+index 8f5f560..60c085b 100644
+--- a/app/views/board.js
++++ b/app/views/board.js
+@@ -80,6 +80,7 @@ export function createBoardView(
+   let list_ready = [];
+   /** @type {IssueLite[]} */
+   let list_blocked = [];
++  let dependency_blockage_unavailable = false;
+   /** @type {IssueLite[]} */
+   let list_in_progress = [];
+   /** @type {IssueLite[]} */
+@@ -167,6 +168,11 @@ export function createBoardView(
+               </label>`
+             : ''}
+         </header>
++        ${id === 'blocked-col' && dependency_blockage_unavailable
++          ? html`<div class="panel__header muted" role="status">
++              Dependency blockage unavailable
++            </div>`
++          : ''}
+         <div
+           class="board-column__body"
+           role="list"
+@@ -604,6 +610,11 @@ export function createBoardView(
+   }
+ 
+   return {
++    /** @param {boolean} unavailable */
++    setDependencyBlockageUnavailable(unavailable) {
++      dependency_blockage_unavailable = unavailable;
++      doRender();
++    },
+     async load() {
+       // Compose lists from subscriptions + issues store
+       log('load');
+diff --git a/app/views/epics.js b/app/views/epics.js
+index 9a8dcba..f9e276c 100644
+--- a/app/views/epics.js
++++ b/app/views/epics.js
+@@ -85,15 +85,19 @@ export function createEpicsView(
+     render(template(), mount_element);
+   }
+ 
++  let eligibility_unavailable = false;
++
+   function template() {
+-    if (!groups.length) {
+-      return html`<div class="panel__header muted">No epics found.</div>`;
+-    }
+-    return html`${repeat(
+-      groups,
+-      (group) => String(group.epic?.id || ''),
+-      groupTemplate
+-    )}`;
++    return html`
++      ${eligibility_unavailable
++        ? html`<div class="panel__header muted" role="status">
++            Epic progress and close eligibility unavailable
++          </div>`
++        : ''}
++      ${groups.length
++        ? repeat(groups, (group) => String(group.epic?.id || ''), groupTemplate)
++        : html`<div class="panel__header muted">No epics found.</div>`}
++    `;
+   }
+ 
+   /**
+@@ -119,18 +123,20 @@ export function createEpicsView(
+           <span class="text-truncate" style="margin-left:8px"
+             >${epic.title || '(no title)'}</span
+           >
+-          <span
+-            class="epic-progress"
+-            style="margin-left:auto; display:flex; align-items:center; gap:8px;"
+-          >
+-            <progress
+-              value=${Number(g.closed_children || 0)}
+-              max=${Math.max(1, Number(g.total_children || 0))}
+-            ></progress>
+-            <span class="muted mono"
+-              >${g.closed_children}/${g.total_children}</span
+-            >
+-          </span>
++          ${eligibility_unavailable
++            ? ''
++            : html`<span
++                class="epic-progress"
++                style="margin-left:auto; display:flex; align-items:center; gap:8px;"
++              >
++                <progress
++                  value=${Number(g.closed_children || 0)}
++                  max=${Math.max(1, Number(g.total_children || 0))}
++                ></progress>
++                <span class="muted mono"
++                  >${g.closed_children}/${g.total_children}</span
++                >
++              </span>`}
+         </div>
+         ${is_open
+           ? html`<div class="epic-children">
+@@ -283,6 +289,11 @@ export function createEpicsView(
+   }
+ 
+   return {
++    /** @param {boolean} unavailable */
++    setEligibilityUnavailable(unavailable) {
++      eligibility_unavailable = unavailable;
++      doRender();
++    },
+     async load() {
+       groups = buildGroupsFromSnapshot();
+       doRender();
+diff --git a/server/bd.js b/server/bd.js
+index 0de8822..654342d 100644
+--- a/server/bd.js
++++ b/server/bd.js
+@@ -275,7 +275,7 @@ export async function runBdJson(args, options = {}) {
+   const result = await runBd(args, options);
+   if (result.code !== 0) {
+     // Non-zero exits are logged centrally in runBdUnlocked's child.on('close').
+-    return { code: result.code, stderr: result.stderr };
++    return { code: result.code, stderr: result.stderr, stdout: result.stdout };
+   }
+   /** @type {unknown} */
+   let parsed;
+diff --git a/server/list-adapters.js b/server/list-adapters.js
+index ed3cc70..8953198 100644
+--- a/server/list-adapters.js
++++ b/server/list-adapters.js
+@@ -121,6 +121,7 @@ export function normalizeIssueList(value) {
+ /**
+  * @typedef {Object} FetchListResultSuccess
+  * @property {true} ok
++ * @property {boolean} [unavailable] Whether a requested capability is unavailable.
+  * @property {Array<{ id: string, updated_at: number, closed_at: number | null } & Record<string, unknown>>} items
+  */
+ 
+@@ -151,10 +152,38 @@ export async function fetchListForSubscription(spec, options = {}) {
+   }
+ 
+   try {
+-    const res = await runBdJson(args, {
+-      cwd: options.cwd,
+-      priority: options.priority
+-    });
++    const run_options = { cwd: options.cwd, priority: options.priority };
++    let res = await runBdJson(args, run_options);
++    const failure = readBdError(res.stdout);
++    const unavailable =
++      res.code === 1 &&
++      spec.type === 'epics' &&
++      failure ===
++        'getting epic status: operation "GetEpicsEligibleForClosure" not supported by the http backend';
++    if (
++      res.code === 1 &&
++      spec.type === 'blocked-issues' &&
++      /^bd serve at https?:\/\/\S+ \(bd_version [^)]+\) does not advertise capability "blocked\.list", which listBlockedIssues requires$/.test(
++        failure
++      )
++    ) {
++      return { ok: true, items: [], unavailable: true };
++    }
++    if (unavailable) {
++      res = await runBdJson(
++        [
++          'list',
++          '--json',
++          '--tree=false',
++          '--type',
++          'epic',
++          '--all',
++          '--limit',
++          '0'
++        ],
++        run_options
++      );
++    }
+     if (!res || res.code !== 0 || !('stdoutJson' in res)) {
+       log(
+         'bd failed for %o (args=%o) code=%s stderr=%s',
+@@ -167,7 +196,7 @@ export async function fetchListForSubscription(spec, options = {}) {
+         ok: false,
+         error: {
+           code: 'bd_error',
+-          message: String(res?.stderr || 'bd failed'),
++          message: readBdError(res?.stdout) || res?.stderr || 'bd failed',
+           details: { exit_code: res?.code ?? -1 }
+         }
+       };
+@@ -226,7 +255,9 @@ export async function fetchListForSubscription(spec, options = {}) {
+     }
+ 
+     const items = normalizeIssueList(raw);
+-    return { ok: true, items };
++    return unavailable
++      ? { ok: true, items, unavailable: true }
++      : { ok: true, items };
+   } catch (err) {
+     log('bd invocation failed for %o (args=%o): %o', spec, args, err);
+     return {
+@@ -240,6 +271,25 @@ export async function fetchListForSubscription(spec, options = {}) {
+   }
+ }
+ 
++/**
++ * Read the error envelope emitted by `bd` for JSON commands.
++ * @param {string | undefined} stdout
++ */
++function readBdError(stdout) {
++  if (!stdout) {
++    return '';
++  }
++  try {
++    const result = JSON.parse(stdout);
++    if (result?.schema_version === 1 && typeof result.error === 'string') {
++      return result.error;
++    }
++  } catch {
++    // Non-JSON output still uses the stderr error path.
++  }
++  return '';
++}
++
+ /**
+  * Create a `bad_request` error object.
+  *
+diff --git a/server/ws.js b/server/ws.js
+index 88551f8..381709a 100644
+--- a/server/ws.js
++++ b/server/ws.js
+@@ -811,7 +811,15 @@ export async function handleMessage(ws, data) {
+       return;
+     }
+ 
+-    ws.send(JSON.stringify(makeOk(req, { id: client_id, key: attached_key })));
++    ws.send(
++      JSON.stringify(
++        makeOk(req, {
++          id: client_id,
++          key: attached_key,
++          ...(initial.unavailable ? { unavailable: true } : {})
++        })
++      )
++    );
+     return;
+   }
+ 

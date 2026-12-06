@@ -1,0 +1,5 @@
+[Unit]
+Description=Shared memory budget for Beads Hub
+
+[Slice]
+MemoryMax=1344M

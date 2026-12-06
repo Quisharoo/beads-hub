@@ -1,0 +1,6 @@
+{
+  "reporting": {
+    "sha256": "REPLACE_WITH_SHA256_OF_RANDOM_BEARER",
+    "tools": ["list", "show", "ready"]
+  }
+}

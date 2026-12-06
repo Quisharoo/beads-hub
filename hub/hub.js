@@ -1,0 +1,70 @@
+import { readFile, realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { createAutomationApp } from './automation.js';
+import { LOOPBACK, createGatewayServer } from './http.js';
+import { createGateway } from './tools.js';
+
+async function main() {
+  const [mode] = process.argv.slice(2);
+  if (!['automation', 'public'].includes(mode) || process.argv.length !== 3) {
+    throw new Error('Usage: hub.js public|automation');
+  }
+  const directory = process.env.BEADS_CONFIG_DIR;
+  if (!directory) {
+    throw new Error('BEADS_CONFIG_DIR is required');
+  }
+  const state = join(homedir(), '.local/state/beads-hub');
+  const metadata = join(state, 'workspace/.beads/metadata.json');
+  const { project_id } = z
+    .object({ project_id: z.string() })
+    .parse(JSON.parse(await readFile(metadata, 'utf8')));
+  const gateway = createGateway(directory, project_id);
+  if (mode === 'automation') {
+    const app = createAutomationApp(
+      gateway,
+      join(directory, 'automation.json')
+    );
+    createGatewayServer(app).listen(18133, LOOPBACK);
+    return;
+  }
+
+  const { createPublicApp } = await import('./public.js');
+  const { app, close } = await createPublicApp(gateway, {
+    origin: process.env.BEADS_PUBLIC_URL ?? '',
+    secret: (
+      await readFile(join(directory, 'oauth-signing-key'), 'utf8')
+    ).trim(),
+    github_client_id: process.env.BEADS_GITHUB_CLIENT_ID ?? '',
+    github_client_secret: (
+      await readFile(join(directory, 'github-client-secret'), 'utf8')
+    ).trim(),
+    owner_id: Number(process.env.BEADS_GITHUB_OWNER_ID),
+    redirect_uris: z
+      .array(z.string())
+      .parse(JSON.parse(process.env.BEADS_OAUTH_REDIRECT_URIS ?? '[]')),
+    labels: z
+      .record(z.string(), z.string())
+      .parse(JSON.parse(process.env.BEADS_OAUTH_CLIENT_LABELS ?? '{}')),
+    database_path: join(state, 'oauth/oauth.sqlite')
+  });
+  const server = createGatewayServer(app).listen(18132, LOOPBACK);
+  server.once('close', close);
+}
+
+if (
+  process.argv[1] &&
+  (await realpath(process.argv[1])) === fileURLToPath(import.meta.url)
+) {
+  try {
+    await main();
+  } catch {
+    console.error(
+      'Beads Hub startup failed. Check the release, project metadata, and listener configuration.'
+    );
+    process.exitCode = 1;
+  }
+}

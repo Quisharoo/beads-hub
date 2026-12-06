@@ -1,0 +1,17 @@
+[Unit]
+Description=Beads Hub automation gateway
+Requires=beads-hub-core.service
+After=beads-hub-core.service
+
+[Service]
+WorkingDirectory=%h/services/beads-hub/current
+Environment=BEADS_CONFIG_DIR=%h/.config/beads-hub
+ExecStart=%h/services/beads-hub/current/node %h/services/beads-hub/current/hub/hub.js automation
+Restart=on-failure
+Slice=beads-hub.slice
+CPUQuota=25%
+MemoryMax=128M
+UMask=0077
+
+[Install]
+WantedBy=default.target

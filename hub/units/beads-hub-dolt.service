@@ -1,0 +1,14 @@
+[Unit]
+Description=Beads Hub Dolt database
+
+[Service]
+WorkingDirectory=%h/.local/state/beads-hub/dolt
+ExecStart=%h/services/beads-hub/bin/dolt sql-server -H 127.0.0.1 -P 18130
+Restart=on-failure
+Slice=beads-hub.slice
+CPUQuota=50%
+MemoryMax=768M
+UMask=0077
+
+[Install]
+WantedBy=default.target

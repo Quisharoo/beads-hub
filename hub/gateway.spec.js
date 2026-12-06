@@ -1,0 +1,621 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { get } from 'node:http';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { createAutomationApp } from './automation.js';
+import { LOOPBACK, createGatewayServer } from './http.js';
+import { createPublicApp } from './public.js';
+
+/**
+ * @import { TestContext } from 'node:test'
+ * @import { Express } from 'express'
+ * @import { Gateway } from './tools.js'
+ */
+
+const HEADERS = {
+  'Content-Type': 'application/json',
+  Accept: 'application/json, text/event-stream'
+};
+const ORIGIN = 'https://hub.example.test';
+const CALLBACK = 'https://client.example.test/callback';
+const RESOURCE = ORIGIN + '/mcp';
+
+/** @type {Gateway} */
+const gateway = async (operation, actor, request) => ({
+  operation,
+  actor,
+  ...request
+});
+
+/**
+ * @param {TestContext} t
+ * @param {Express} app
+ * @param {number} [header_timeout]
+ */
+async function listen(t, app, header_timeout) {
+  const server = createGatewayServer(app, header_timeout).listen(0, LOOPBACK);
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        server.close(() => resolve(undefined));
+        server.closeAllConnections();
+      })
+  );
+  await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  return { port: address.port, base: `http://${LOOPBACK}:${address.port}` };
+}
+
+/**
+ * @param {TestContext} t
+ * @param {Parameters<typeof createAutomationApp>[2]} [options]
+ * @param {number} [header_timeout]
+ */
+async function automation(t, options, header_timeout) {
+  const directory = await mkdtemp(join(tmpdir(), 'beads-hub-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const registry = join(directory, 'automation.json');
+  const bearer = randomBytes(32).toString('hex');
+  await writeFile(
+    registry,
+    JSON.stringify({
+      ci: {
+        sha256: createHash('sha256').update(bearer).digest('hex'),
+        tools: ['ready', 'claim', 'comment']
+      }
+    })
+  );
+  const { port, base } = await listen(
+    t,
+    createAutomationApp(gateway, registry, options),
+    header_timeout
+  );
+  return {
+    port,
+    base,
+    registry,
+    headers: { ...HEADERS, Authorization: `Bearer ${bearer}` }
+  };
+}
+
+test('rejects requests without a bearer', async (t) => {
+  const { base } = await automation(t);
+
+  const result = await fetch(base + '/tools/ready', {
+    method: 'POST',
+    body: '{}'
+  });
+
+  assert.equal(result.status, 401);
+  assert.equal(result.headers.get('WWW-Authenticate'), 'Bearer');
+});
+
+test('denies a valid automation identity access to an ungranted tool', async (t) => {
+  const { base, headers } = await automation(t);
+
+  const result = await fetch(base + '/tools/close', {
+    method: 'POST',
+    body: '{}',
+    headers
+  });
+
+  assert.equal(result.status, 403);
+});
+
+test('rejects operations outside the tool allowlist', async (t) => {
+  const { base, headers } = await automation(t);
+
+  const result = await fetch(base + '/tools/delete', {
+    method: 'POST',
+    body: '{}',
+    headers
+  });
+
+  assert.equal(result.status, 403);
+});
+
+test('rejects issue IDs that can change the core path', async (t) => {
+  const { base, headers } = await automation(t);
+
+  const results = await Promise.all(
+    ['../issues:sweep', 'hub-1:close'].map((id) =>
+      fetch(base + '/tools/claim', {
+        method: 'POST',
+        body: JSON.stringify({ id }),
+        headers
+      })
+    )
+  );
+
+  assert.deepEqual(
+    results.map((result) => result.status),
+    [400, 400]
+  );
+});
+
+test('rejects caller-supplied actors', async (t) => {
+  const { base, headers } = await automation(t);
+
+  const result = await fetch(base + '/tools/claim', {
+    method: 'POST',
+    body: JSON.stringify({ id: 'hub-1', actor: 'spoof' }),
+    headers
+  });
+
+  assert.equal(result.status, 400);
+});
+
+test('attributes a claim to the registry identity', async (t) => {
+  const { base, headers } = await automation(t);
+
+  const result = await fetch(base + '/tools/claim', {
+    method: 'POST',
+    body: '{"id":"hub-1"}',
+    headers
+  });
+
+  assert.deepEqual(await result.json(), {
+    operation: 'claim',
+    actor: 'ci',
+    method: 'POST',
+    path: '/issues/hub-1:claim',
+    body: { actor: 'ci' }
+  });
+});
+
+test('attributes a comment to the registry identity', async (t) => {
+  const { base, headers } = await automation(t);
+
+  const result = await fetch(base + '/tools/comment', {
+    method: 'POST',
+    body: '{"id":"hub-1","text":"done"}',
+    headers
+  });
+
+  assert.deepEqual(await result.json(), {
+    operation: 'comment',
+    actor: 'ci',
+    method: 'POST',
+    path: '/issues/hub-1/comments',
+    body: { author: 'ci', text: 'done' }
+  });
+});
+
+test('reloads the registry after a token is revoked', async (t) => {
+  const { base, headers, registry } = await automation(t);
+  const submit = () =>
+    fetch(base + '/tools/ready', { method: 'POST', body: '{}', headers });
+  assert.equal((await submit()).status, 200);
+  await writeFile(registry, '{}');
+
+  const revoked = await submit();
+
+  assert.equal(revoked.status, 401);
+});
+
+test('rejects oversized bodies', async (t) => {
+  const { base, headers } = await automation(t);
+
+  const response = await fetch(base + '/tools/ready', {
+    method: 'POST',
+    body: ' '.repeat(65537),
+    headers
+  });
+
+  assert.equal(response.status, 413);
+});
+
+test('limits each proxy client independently', async (t) => {
+  const { base, headers } = await automation(t, { client_rate: 1 });
+  /** @param {string} ip */
+  const submit = (ip) =>
+    fetch(base + '/tools/ready', {
+      method: 'POST',
+      body: '{}',
+      headers: { ...headers, 'X-Forwarded-For': ip }
+    });
+
+  const first = await submit('::1');
+  const repeated = await submit('0:0:0:0:0:0:0:1');
+  const other = await submit('::2');
+
+  assert.deepEqual(
+    [first.status, repeated.status, other.status],
+    [200, 429, 200]
+  );
+});
+
+/**
+ * @param {number} port
+ * @param {string} request
+ */
+async function socketResponse(port, request) {
+  const socket = connect({ host: LOOPBACK, port });
+  /** @type {Buffer[]} */
+  const chunks = [];
+  socket.setTimeout(3000, () =>
+    socket.destroy(new Error('Test connection timed out'))
+  );
+  socket.on('data', (chunk) => chunks.push(chunk));
+  socket.write(request);
+  await once(socket, 'close');
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+test('returns 408 when complete headers precede a stalled body', async (t) => {
+  const { port } = await automation(t, { body_timeout: 50 });
+
+  const result = await socketResponse(
+    port,
+    'POST /tools/ready HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\n{'
+  );
+
+  assert.match(result, /^HTTP\/1\.1 408/);
+});
+
+test('closes a connection whose headers stay incomplete', async (t) => {
+  const { port } = await automation(t, {}, 150);
+
+  const result = await socketResponse(
+    port,
+    'POST /tools/ready HTTP/1.1\r\nHost: local'
+  );
+
+  assert.match(result, /^HTTP\/1\.1 408/);
+});
+
+/** @type {Awaited<ReturnType<typeof createPublicApp>>} */
+let public_listener;
+/** @type {string} */
+let public_base;
+/** @type {ReturnType<typeof createGatewayServer>} */
+let public_server;
+/** @type {typeof fetch} */
+const systemFetch = globalThis.fetch;
+let github_user = 17;
+
+/** @type {typeof fetch} */
+const githubFetch = async () =>
+  github_user === 0
+    ? new Response(null, { status: 401 })
+    : Response.json({ id: github_user });
+
+before(async () => {
+  public_listener = await createPublicApp(gateway, {
+    origin: ORIGIN,
+    secret: randomBytes(32).toString('hex'),
+    github_client_id: 'fixture-client',
+    github_client_secret: 'fixture-secret',
+    owner_id: 17,
+    redirect_uris: [CALLBACK],
+    labels: {},
+    database_path: ':memory:',
+    github_fetch: githubFetch
+  });
+  public_server = createGatewayServer(public_listener.app).listen(0, LOOPBACK);
+  await once(public_server, 'listening');
+  const address = public_server.address();
+  assert(address && typeof address === 'object');
+  public_base = `http://${LOOPBACK}:${address.port}`;
+});
+
+after(async () => {
+  await new Promise((resolve) => {
+    public_server.close(() => resolve(undefined));
+    public_server.closeAllConnections();
+  });
+  public_listener.close();
+});
+
+test('challenges unauthenticated MCP clients with discovery metadata', async () => {
+  const response = await fetch(public_base + '/mcp', {
+    method: 'POST',
+    body: '{}'
+  });
+
+  assert.equal(response.status, 401);
+  assert.equal(
+    response.headers.get('WWW-Authenticate'),
+    `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`
+  );
+});
+
+test('publishes the configured OAuth issuer and resource', async () => {
+  const protected_resource = await (
+    await fetch(public_base + '/.well-known/oauth-protected-resource/mcp')
+  ).json();
+  const issuer = protected_resource.authorization_servers[0];
+  const metadata = await fetch(
+    public_base +
+      '/.well-known/oauth-authorization-server' +
+      new URL(issuer).pathname
+  );
+
+  assert.equal(protected_resource.resource, RESOURCE);
+  assert.equal(metadata.status, 200);
+  assert.equal(
+    (await metadata.json()).registration_endpoint,
+    ORIGIN + '/auth/oauth2/register'
+  );
+});
+
+test('refuses registration for a redirect outside the operator allowlist', async () => {
+  const response = await fetch(public_base + '/auth/oauth2/register', {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({ redirect_uris: [ORIGIN + '/unapproved'] })
+  });
+
+  assert.equal(response.status, 400);
+});
+
+/** @param {boolean} [with_resource] */
+async function authorize(with_resource = true) {
+  const proof = randomBytes(32).toString('base64url');
+  const response = await fetch(public_base + '/auth/oauth2/register', {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({
+      client_name: 'Test connector',
+      redirect_uris: [CALLBACK],
+      token_endpoint_auth_method: 'none',
+      grant_types: ['authorization_code', 'refresh_token']
+    })
+  });
+  assert.equal(response.status, 201, await response.clone().text());
+  const { client_id } = await response.json();
+  const query = new URLSearchParams({
+    client_id,
+    redirect_uri: CALLBACK,
+    response_type: 'code',
+    code_challenge: createHash('sha256').update(proof).digest('base64url'),
+    code_challenge_method: 'S256',
+    state: 'client-state',
+    scope: 'beads offline_access'
+  });
+  if (with_resource) {
+    query.set('resource', RESOURCE);
+  }
+  const first = await fetch(public_base + '/auth/oauth2/authorize?' + query, {
+    redirect: 'manual',
+    headers: { Accept: 'text/html' }
+  });
+  assert([302, 303].includes(first.status), await first.clone().text());
+  let redirect = new URL(first.headers.get('location') ?? '', ORIGIN);
+  assert.equal(redirect.pathname, '/oauth/sign-in');
+  const form = await fetch(public_base + redirect.pathname + redirect.search);
+  assert.equal(form.status, 200, await form.clone().text());
+  const login = await fetch(public_base + redirect.pathname, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { Origin: ORIGIN, Accept: 'text/html' },
+    body: new URLSearchParams({ oauth_query: redirect.search.slice(1) })
+  });
+  assert([302, 303].includes(login.status), await login.clone().text());
+  const github_url = new URL(login.headers.get('location') ?? '');
+  assert.equal(github_url.origin, 'https://github.com');
+  const cookie = login.headers
+    .getSetCookie()
+    .map((value) => value.split(';')[0])
+    .join('; ');
+  const state = github_url.searchParams.get('state');
+  assert(state);
+
+  /** @type {import('node:http').IncomingMessage} */
+  const callback = await new Promise((resolve, reject) => {
+    get(
+      public_base +
+        '/auth/callback/github?' +
+        new URLSearchParams({ code: 'fixture-code', state }),
+      {
+        headers: {
+          Cookie: cookie,
+          Accept: 'text/html',
+          'Sec-Fetch-Mode': 'navigate'
+        }
+      },
+      (response) => {
+        response.resume();
+        resolve(response);
+      }
+    ).on('error', reject);
+  });
+  assert(callback.statusCode && [302, 303].includes(callback.statusCode));
+  redirect = new URL(callback.headers.location ?? '', ORIGIN);
+  if (redirect.pathname !== '/oauth/consent') {
+    return { redirect, client_id, proof };
+  }
+  const session = (callback.headers['set-cookie'] ?? [])
+    .map((value) => value.split(';')[0])
+    .join('; ');
+  const consent = await fetch(public_base + redirect.pathname, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { Origin: ORIGIN, Cookie: session, Accept: 'text/html' },
+    body: new URLSearchParams({
+      oauth_query: redirect.search.slice(1),
+      accept: 'true'
+    })
+  });
+  assert([302, 303].includes(consent.status), await consent.clone().text());
+  return {
+    redirect: new URL(consent.headers.get('location') ?? ''),
+    client_id,
+    proof
+  };
+}
+
+test('requires GitHub owner identity before authorizing a connector', async (t) => {
+  github_user = 19;
+  t.after(() => {
+    github_user = 17;
+  });
+  mockGithubExchange(t);
+
+  const { redirect } = await authorize();
+
+  assert.notEqual(redirect.origin, new URL(CALLBACK).origin);
+  assert.match(redirect.search, /error=/);
+});
+
+/**
+ * @param {Awaited<ReturnType<typeof authorize>>} flow
+ * @param {{proof?: string, with_resource?: boolean}} [options]
+ */
+async function exchange(
+  flow,
+  { proof = flow.proof, with_resource = true } = {}
+) {
+  const { redirect, client_id } = flow;
+  assert.equal(redirect.origin + redirect.pathname, CALLBACK, redirect.href);
+  assert.equal(redirect.searchParams.get('state'), 'client-state');
+  const code = redirect.searchParams.get('code');
+  assert(code);
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    client_id,
+    redirect_uri: CALLBACK,
+    code_verifier: proof
+  });
+  if (with_resource) {
+    body.set('resource', RESOURCE);
+  }
+  return fetch(public_base + '/auth/oauth2/token', { method: 'POST', body });
+}
+
+/**
+ * @param {string} token
+ * @param {object} message
+ */
+function callMcp(token, message) {
+  return fetch(public_base + '/mcp', {
+    method: 'POST',
+    headers: { ...HEADERS, Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...message })
+  });
+}
+
+test('attributes authenticated MCP calls to the OAuth client', async (t) => {
+  mockGithubExchange(t);
+  const flow = await authorize();
+  const response = await exchange(flow);
+  assert.equal(response.status, 200, await response.clone().text());
+  const { access_token } = await response.json();
+
+  const result = await callMcp(access_token, {
+    method: 'tools/call',
+    params: { name: 'claim', arguments: { id: 'hub-1' } }
+  });
+
+  assert.equal(result.status, 200, await result.clone().text());
+  const message = await result.json();
+  assert.deepEqual(JSON.parse(message.result.content[0].text).body, {
+    actor: `oauth-${flow.client_id}`
+  });
+});
+
+test('rejects an authorization code exchange with the wrong PKCE verifier', async (t) => {
+  mockGithubExchange(t);
+  const flow = await authorize();
+
+  const response = await exchange(flow, {
+    proof: randomBytes(32).toString('base64url')
+  });
+
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, 'invalid_grant');
+});
+
+test('refreshes an MCP access token after offline consent', async (t) => {
+  mockGithubExchange(t);
+  const flow = await authorize();
+  const token = await exchange(flow);
+  assert.equal(token.status, 200, await token.clone().text());
+  const { refresh_token } = await token.json();
+  assert(refresh_token);
+
+  const refreshed = await fetch(public_base + '/auth/oauth2/token', {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: flow.client_id,
+      refresh_token,
+      resource: RESOURCE
+    })
+  });
+
+  assert.equal(refreshed.status, 200, await refreshed.clone().text());
+  assert((await refreshed.json()).access_token);
+});
+
+test('binds tokens from connectors that omit resource to the MCP audience', async (t) => {
+  mockGithubExchange(t);
+  const flow = await authorize(false);
+  const token = await exchange(flow, { with_resource: false });
+  assert.equal(token.status, 200, await token.clone().text());
+  const { access_token } = await token.json();
+
+  const response = await callMcp(access_token, { method: 'tools/list' });
+
+  assert.equal(response.status, 200, await response.clone().text());
+  const message = await response.json();
+  assert.deepEqual(
+    message.result.tools
+      .map(/** @param {{name: string}} tool */ (tool) => tool.name)
+      .sort(),
+    [
+      'claim',
+      'close',
+      'comment',
+      'create',
+      'dep_add',
+      'dep_remove',
+      'list',
+      'ready',
+      'show',
+      'update'
+    ]
+  );
+});
+
+test('rejects an issued MCP token after the GitHub grant is revoked', async (t) => {
+  mockGithubExchange(t);
+  const flow = await authorize();
+  const token = await exchange(flow);
+  assert.equal(token.status, 200, await token.clone().text());
+  const { access_token } = await token.json();
+  github_user = 0;
+  t.after(() => {
+    github_user = 17;
+  });
+
+  const response = await callMcp(access_token, { method: 'tools/list' });
+
+  assert.equal(response.status, 401);
+});
+
+/** @param {TestContext} t */
+function mockGithubExchange(t) {
+  globalThis.fetch = async (...args) => {
+    const input = args[0];
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === 'https://github.com/login/oauth/access_token') {
+      return Response.json({
+        access_token: 'provider-test-token',
+        token_type: 'bearer',
+        scope: ''
+      });
+    }
+    return systemFetch(...args);
+  };
+  t.after(() => {
+    globalThis.fetch = systemFetch;
+  });
+}

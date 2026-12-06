@@ -1,0 +1,343 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  unlink,
+  writeFile
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+/** @import { TestContext } from 'node:test' */
+
+const SCRIPT = fileURLToPath(new URL('deploy.sh', import.meta.url));
+const SHA = 'a'.repeat(40);
+const REAL_FLOCK = spawnSync('flock', ['--version']).status === 0;
+
+/** @param {TestContext} t */
+async function fixture(t) {
+  const home = await mkdtemp(join(tmpdir(), 'beads-release-test-'));
+  const bin = join(home, 'bin');
+  const lock = join(home, 'services/example-sync/state/deploy.lock');
+  const root = join(home, 'services/beads-hub');
+  const config = join(home, '.config/beads-hub');
+  const deploy_config = join(config, 'deploy.env');
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(config, { recursive: true });
+  await mkdir(bin);
+  await writeFile(
+    deploy_config,
+    `BEADS_EXPECTED_HOST=hub.example.test\nBEADS_RELEASE_ORIGIN=https://git.example.test/org/beads-agent-control.git\nBEADS_SYNC_WINDOWS_UTC=0550-0700 1750-1900\nBEADS_SYNC_LOCK=${lock}\nBEADS_SYNC_UNIT=example-sync.service\n`,
+    {
+      mode: 0o600
+    }
+  );
+
+  /**
+   * @param {string} name
+   * @param {string} content
+   */
+  async function stub(name, content) {
+    await writeFile(join(bin, name), `#!/bin/bash\n${content}\n`, {
+      mode: 0o700
+    });
+  }
+
+  await Promise.all([
+    stub('uname', 'echo Linux'),
+    stub('tailscale', 'echo "$TEST_HOST."'),
+    stub('jq', 'cat'),
+    stub('date', 'echo "$TEST_UTC"'),
+    stub(
+      'stat',
+      'exec "$TEST_NODE" -p \'(require("node:fs").statSync(process.argv[1]).mode & 0o777).toString(8)\' "$3"'
+    ),
+    stub('git', 'echo reached-repo-check >&2; exit 42'),
+    stub(
+      'systemctl',
+      '[[ "$*" == "--user is-active --quiet example-sync.service" ]] || exit 98\n[[ "$TEST_SYNC" == active ]]'
+    )
+  ]);
+  if (!REAL_FLOCK) {
+    await stub('flock', '[[ $TEST_LOCK_HELD == 1 ]] && exit 75\nexit 0');
+  }
+
+  async function stubRepo() {
+    await stub(
+      'git',
+      `
+if [[ "$*" == 'rev-parse --show-toplevel' ]]; then echo "$HOME"; exit 0; fi
+[[ $1 == -C && $2 == "$HOME" ]] || exit 98
+shift 2
+case "$*" in
+  'remote get-url origin') echo https://git.example.test/org/beads-agent-control.git ;;
+  'symbolic-ref --quiet --short HEAD') echo "$TEST_BRANCH" ;;
+  'fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main') ;;
+  'rev-parse refs/remotes/origin/main') echo "$TEST_MAIN" ;;
+  "merge-base --is-ancestor $TEST_MAIN refs/remotes/origin/main") ;;
+  *) exit 98 ;;
+esac
+`
+    );
+  }
+
+  /**
+   * @param {{utc?: string, mode?: string, sha?: string, host?: string, branch?: string, sync?: string, held?: boolean, enable_public?: boolean, enable_board?: boolean}} [options]
+   */
+  function release({
+    utc = '0900',
+    mode = 'deploy',
+    sha = SHA,
+    host = 'hub.example.test',
+    branch = 'main',
+    sync = 'inactive',
+    held = false,
+    enable_public = false,
+    enable_board = false
+  } = {}) {
+    const args = [SCRIPT, mode, sha];
+    if (enable_public) args.push('--enable-public');
+    if (enable_board) args.push('--enable-board');
+    if (held && REAL_FLOCK) {
+      args.unshift(
+        '-c',
+        'exec 8<"$1"; flock -n -E 75 8 || exit $?; shift; bash "$@"',
+        'hold-lock',
+        lock
+      );
+    }
+    return spawnSync('bash', args, {
+      encoding: 'utf8',
+      timeout: 3000,
+      env: {
+        HOME: home,
+        PATH: bin + ':' + process.env.PATH,
+        TEST_NODE: process.execPath,
+        TEST_UTC: utc,
+        TEST_SYNC: sync,
+        TEST_HOST: host,
+        TEST_BRANCH: branch,
+        TEST_MAIN: SHA,
+        TEST_LOCK_HELD: held ? '1' : '0'
+      }
+    });
+  }
+  return { config, deploy_config, lock, root, release, stub, stubRepo };
+}
+
+test('refuses releases when deploy.env is missing', async (t) => {
+  const { deploy_config, release } = await fixture(t);
+  await unlink(deploy_config);
+
+  const result = release();
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /mode 0600 deploy.env/);
+});
+
+test('refuses releases when deploy.env is readable by other users', async (t) => {
+  const { deploy_config, release } = await fixture(t);
+  await chmod(deploy_config, 0o644);
+
+  const result = release();
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /mode 0600 deploy.env/);
+});
+
+test('allows private releases without public settings and validates the public opt-in', async (t) => {
+  const { deploy_config, release } = await fixture(t);
+
+  for (const mode of ['deploy', 'rollback']) {
+    assert.equal(release({ mode }).status, 42);
+  }
+
+  const host = await readFile(deploy_config, 'utf8');
+  const url = 'BEADS_PUBLIC_URL=https://hub.example.test\n';
+  const owner = 'BEADS_GITHUB_OWNER_ID=' + String(1) + '\n';
+  for (const settings of [url, owner]) {
+    await writeFile(deploy_config, host + settings);
+    const result = release({ enable_public: true });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /--enable-public requires/);
+  }
+
+  await writeFile(deploy_config, host + url + owner);
+  assert.equal(release({ enable_public: true }).status, 42);
+});
+
+test('refuses releases on a mismatched Tailscale node', async (t) => {
+  const { release } = await fixture(t);
+
+  const result = release({ host: 'other.example.test' });
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /does not match deploy.env/);
+});
+
+test('applies the private release and warehouse checks to the board opt-in', async (t) => {
+  const { release } = await fixture(t);
+
+  const allowed = release({ enable_board: true });
+  const guarded = release({ enable_board: true, sync: 'active' });
+
+  assert.equal(allowed.status, 42);
+  assert.match(allowed.stderr, /reached-repo-check/);
+  assert.equal(guarded.status, 1);
+  assert.match(guarded.stderr, /conflicting sync is active/);
+});
+
+test('refuses releases outside the main checkout', async (t) => {
+  const { root, release, stubRepo } = await fixture(t);
+  await stubRepo();
+
+  const result = release({ branch: 'feature' });
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /from a main checkout/);
+  await assert.rejects(stat(root), { code: 'ENOENT' });
+});
+
+test('refuses a deploy SHA older than the fetched main SHA', async (t) => {
+  const { root, release, stubRepo } = await fixture(t);
+  await stubRepo();
+
+  const result = release({ sha: 'b'.repeat(40) });
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /current full origin\/main SHA/);
+  await assert.rejects(stat(root), { code: 'ENOENT' });
+});
+
+test('refuses releases during both warehouse blackouts', async (t) => {
+  const { release } = await fixture(t);
+
+  const results = ['0550', '0659', '1750', '1859'].map((utc) =>
+    release({ utc })
+  );
+
+  for (const result of results) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /configured sync window/);
+  }
+});
+
+test('allows the times immediately outside both warehouse blackouts', async (t) => {
+  const { lock, release } = await fixture(t);
+
+  const results = ['0549', '0700', '1749', '1900'].map((utc) =>
+    release({ utc })
+  );
+
+  for (const result of results) {
+    assert.equal(result.status, 42);
+  }
+  await assert.rejects(stat(lock), { code: 'ENOENT' });
+});
+
+test('probes an unlocked existing warehouse lock without writing it', async (t) => {
+  const { lock, release } = await fixture(t);
+  await mkdir(join(lock, '..'), { recursive: true });
+  await writeFile(lock, 'fixture');
+  const before = await stat(lock);
+
+  const result = release();
+
+  const after = await stat(lock);
+  assert.equal(result.status, 42);
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.mtimeMs, before.mtimeMs);
+  assert.equal(await readFile(lock, 'utf8'), 'fixture');
+});
+
+test('refuses deploy and rollback while the warehouse lock is held', async (t) => {
+  const { lock, root, release } = await fixture(t);
+  await mkdir(join(lock, '..'), { recursive: true });
+  await writeFile(lock, 'fixture');
+
+  const results = ['deploy', 'rollback'].map((mode) =>
+    release({ mode, held: true })
+  );
+
+  for (const result of results) {
+    assert.equal(result.status, 75);
+    assert.match(result.stderr, /conflicting deploy is running/);
+  }
+  assert.equal(await readFile(lock, 'utf8'), 'fixture');
+  await assert.rejects(stat(root), { code: 'ENOENT' });
+});
+
+test('refuses deploy and rollback while warehouse sync overruns its window', async (t) => {
+  const { root, release } = await fixture(t);
+
+  const results = ['deploy', 'rollback'].map((mode) =>
+    release({ mode, sync: 'active' })
+  );
+
+  for (const result of results) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /conflicting sync is active/);
+  }
+  await assert.rejects(stat(root), { code: 'ENOENT' });
+});
+
+test('rechecks warehouse sync before activating a prepared release', async (t) => {
+  const { config, root, release, stub, stubRepo } = await fixture(t);
+  const binaries = join(root, 'bin');
+  const prepared = join(root, 'releases', SHA);
+  await mkdir(binaries, { recursive: true });
+  await mkdir(prepared, { recursive: true });
+  await writeFile(join(prepared, '.prepared'), '');
+  await writeFile(
+    join(binaries, 'bd'),
+    '#!/bin/bash\necho "bd version 1.3.4"\n',
+    { mode: 0o700 }
+  );
+  await writeFile(
+    join(binaries, 'dolt'),
+    `#!/bin/bash
+dolt_root="$HOME/.local/state/beads-hub/dolt-config"
+case "$*" in
+  'config --global --add versioncheck.disabled true')
+    [[ $DOLT_ROOT_PATH == "$dolt_root" ]] || exit 98
+    printf '%s\\n' true > "$dolt_root/versioncheck.disabled"
+    ;;
+  version)
+    echo 'dolt version 2.7.5'
+    if [[ $DOLT_ROOT_PATH != "$dolt_root" || ! -f $dolt_root/versioncheck.disabled ]]; then
+      echo 'A newer Dolt version is available'
+    fi
+    ;;
+  *) exit 98 ;;
+esac
+`,
+    { mode: 0o700 }
+  );
+  for (const name of ['core-tokens', 'gateway-token', 'automation.json']) {
+    await writeFile(join(config, name), 'fixture', { mode: 0o600 });
+  }
+  await stubRepo();
+  await stub(
+    'systemctl',
+    `
+[[ "$*" == "--user is-active --quiet example-sync.service" ]] || exit 98
+[[ -e "$HOME/sync-probed" ]] && exit 0
+touch "$HOME/sync-probed"
+exit 3
+`
+  );
+
+  const result = release({ mode: 'rollback' });
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /conflicting sync is active/);
+  await assert.rejects(stat(join(root, 'current')), { code: 'ENOENT' });
+});

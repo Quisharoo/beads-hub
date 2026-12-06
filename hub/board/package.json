@@ -1,0 +1,11 @@
+{
+  "name": "beads-hub-board",
+  "private": true,
+  "dependencies": {
+    "beads-ui": "0.12.6"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.1"
+  },
+  "type": "module"
+}

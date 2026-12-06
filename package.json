@@ -1,0 +1,30 @@
+{
+  "name": "beads-agent-control",
+  "private": true,
+  "description": "Self-hosted Beads hub and scoped gateways.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "scripts": {
+    "all": "npm run check:secrets && npm run lint && npm run tsc && npm run prettier:check && npm run test:hub",
+    "tsc": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint hub scripts",
+    "prettier:write": "prettier --write .",
+    "prettier:check": "prettier --check .",
+    "check:secrets": "node scripts/scan-secrets.js",
+    "test:hub": "node --test hub/*.spec.js hub/board/*.spec.js scripts/*.spec.js",
+    "hub:status": "bash hub/status.sh"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@trivago/prettier-plugin-sort-imports": "^6.0.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.19.1",
+    "eslint": "^9.39.1",
+    "eslint-plugin-jsdoc": "^61.4.1",
+    "globals": "^16.5.0",
+    "prettier": "^3.7.4",
+    "typescript": "^5.6.3"
+  }
+}

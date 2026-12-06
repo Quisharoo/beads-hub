@@ -1,0 +1,12 @@
+/node_modules
+tsconfig.tsbuildinfo
+.DS_Store
+.env*
+.beads/issues.jsonl
+
+# Dolt database files (added by bd init)
+.dolt/
+*.db
+
+# Local issue data
+.beads/

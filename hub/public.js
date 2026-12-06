@@ -1,0 +1,512 @@
+import {
+  getOAuthProviderApi,
+  oauthProvider,
+  oauthProviderAuthServerMetadata,
+  verifyOAuthQueryParams
+} from '@better-auth/oauth-provider';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { betterAuth } from 'better-auth';
+import { createAuthEndpoint } from 'better-auth/api';
+import { getMigrations } from 'better-auth/db/migration';
+import { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
+import { bearerToken, createGatewayApp } from './http.js';
+import { ACTOR, registerTools } from './tools.js';
+
+/**
+ * @import { Request as ExpressRequest, Response as ExpressResponse } from 'express'
+ * @import { OAuthOptions, Scope } from '@better-auth/oauth-provider'
+ * @import { github } from 'better-auth/social-providers'
+ * @import { Gateway } from './tools.js'
+ */
+
+const SCOPE = 'beads';
+const OAUTH_BASE = '/auth';
+const LOGIN = '/oauth/sign-in';
+const CONSENT = '/oauth/consent';
+const REGISTER = OAUTH_BASE + '/oauth2/register';
+const REDIRECTS = z.object({
+  redirect_uris: z.array(z.string()).min(1).max(8)
+});
+const GITHUB_ACCOUNT = z.looseObject({ id: z.number().int().positive() });
+/** @typedef {NonNullable<Awaited<ReturnType<ReturnType<typeof github>['getUserInfo']>>>['data']} GithubProfile */
+
+/**
+ * @typedef {{
+ *  origin: string, secret: string, github_client_id: string, github_client_secret: string,
+ *  owner_id: number, redirect_uris: string[], labels: Record<string, string>, database_path: string,
+ *  github_fetch?: typeof fetch
+ * }} PublicConfig
+ */
+
+/**
+ * @param {string} token
+ * @param {number} owner_id
+ * @param {typeof fetch} githubFetch
+ */
+async function verifyOwner(token, owner_id, githubFetch) {
+  try {
+    const response = await githubFetch('https://api.github.com/user', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json'
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000)
+    });
+    if (response.ok) {
+      const profile = GITHUB_ACCOUNT.parse(await response.json());
+      if (profile.id === owner_id) {
+        return profile;
+      }
+    }
+  } catch {
+    // Fail closed on upstream errors and malformed GitHub profiles.
+  }
+}
+
+/**
+ * Copy the provider status, headers, and cookies without logging OAuth data.
+ *
+ * @param {Response} result
+ * @param {ExpressResponse} response
+ * @param {boolean} [redirect_browser]
+ */
+async function sendOAuthResponse(result, response, redirect_browser = false) {
+  const headers = new Headers(result.headers);
+  let status = result.status;
+  let body = Buffer.from(await result.arrayBuffer());
+  if (
+    redirect_browser &&
+    result.ok &&
+    headers.get('Content-Type')?.startsWith('application/json')
+  ) {
+    const redirect = z
+      .object({ redirect: z.literal(true), url: z.string() })
+      .safeParse(JSON.parse(body.toString('utf8')));
+    if (redirect.success) {
+      status = 303;
+      headers.set('Location', redirect.data.url);
+      headers.delete('Content-Type');
+      headers.delete('Content-Length');
+      body = Buffer.alloc(0);
+    }
+  }
+  headers.forEach((value, key) => {
+    if (key !== 'set-cookie') {
+      response.set(key, value);
+    }
+  });
+  const cookies = result.headers.getSetCookie();
+  if (cookies.length) {
+    response.set('Set-Cookie', cookies);
+  }
+  response.status(status).send(body);
+}
+
+/** @param {string} text */
+function escapeAttribute(text) {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+/**
+ * @param {ExpressRequest} request
+ * @param {string} origin
+ * @param {string | undefined} raw_body
+ * @param {string} [path]
+ * @param {string} [content_type]
+ */
+function oauthRequest(
+  request,
+  origin,
+  raw_body,
+  path = request.originalUrl,
+  content_type = request.get('content-type')
+) {
+  // Resolve path against the configured origin without accepting an absolute request target.
+  const url = new URL(origin);
+  const query_at = path.indexOf('?');
+  url.pathname = query_at === -1 ? path : path.slice(0, query_at);
+  url.search = query_at === -1 ? '' : path.slice(query_at);
+  const headers = new Headers();
+  for (const key of [
+    'accept',
+    'authorization',
+    'cookie',
+    'origin',
+    'referer',
+    'sec-fetch-mode',
+    'sec-fetch-site'
+  ]) {
+    const value = request.get(key);
+    if (value) {
+      headers.set(key, value);
+    }
+  }
+  if (content_type) {
+    headers.set('content-type', content_type);
+  }
+  return new Request(url, { method: request.method, headers, body: raw_body });
+}
+
+/**
+ * @param {Gateway} gateway
+ * @param {PublicConfig} config
+ */
+export async function createPublicApp(gateway, config) {
+  const {
+    origin,
+    secret,
+    owner_id,
+    redirect_uris,
+    github_fetch: githubFetch = fetch
+  } = config;
+  const origin_url = new URL(origin);
+  if (
+    origin_url.protocol !== 'https:' ||
+    origin_url.origin !== origin ||
+    !/^[a-f\d]{64,}$/i.test(secret) ||
+    !Number.isSafeInteger(owner_id) ||
+    owner_id <= 0 ||
+    !config.github_client_id ||
+    !config.github_client_secret ||
+    redirect_uris.length === 0 ||
+    redirect_uris.some((uri) => {
+      const url = new URL(uri);
+      return (
+        url.protocol !== 'https:' || url.username || url.password || url.hash
+      );
+    }) ||
+    Object.values(config.labels).some((label) => !ACTOR.test(label))
+  ) {
+    throw new Error('Invalid public gateway configuration');
+  }
+
+  const resource = origin + '/mcp';
+  const allowed = new Set(redirect_uris);
+  /** @type {OAuthOptions<Scope[]>} */
+  const provider_options = {
+    loginPage: LOGIN,
+    consentPage: CONSENT,
+    scopes: [SCOPE, 'offline_access'],
+    grantTypes: ['authorization_code', 'refresh_token'],
+    accessTokenExpiresIn: 3600,
+    resources: [resource],
+    clientRegistrationDefaultResources: [resource],
+    clientRegistrationAllowedResources: [resource],
+    clientRegistrationDefaultScopes: [SCOPE, 'offline_access'],
+    clientRegistrationAllowedScopes: [SCOPE, 'offline_access'],
+    allowDynamicClientRegistration: true,
+    allowUnauthenticatedClientRegistration: true,
+    clientRegistrationRequirePKCE: true,
+    validateRedirectUri: (uri, _registered, matches) =>
+      matches && allowed.has(uri),
+    disableJwtPlugin: true
+  };
+  const database = new DatabaseSync(config.database_path);
+  database.exec('PRAGMA max_page_count = 8192');
+  const auth = betterAuth({
+    baseURL: origin,
+    basePath: OAUTH_BASE,
+    secret,
+    database,
+    trustedOrigins: [origin],
+    rateLimit: { enabled: false }, // The loopback gateway applies its own bounded per-client and listener budgets.
+    logger: { disabled: true },
+    account: { encryptOAuthTokens: true, accountLinking: { enabled: false } },
+    socialProviders: {
+      github: {
+        clientId: config.github_client_id,
+        clientSecret: config.github_client_secret,
+        disableDefaultScope: true,
+        async getUserInfo(tokens) {
+          const profile =
+            tokens.accessToken &&
+            (await verifyOwner(tokens.accessToken, owner_id, githubFetch));
+          if (!profile) {
+            return null;
+          }
+          const id = String(owner_id);
+          return {
+            user: {
+              name: 'Beads owner',
+              email: `github-${id}@users.noreply.github.com`,
+              emailVerified: true
+            },
+            // Better Auth uses the validated provider ID as the account subject.
+            data: /** @type {GithubProfile} */ ({ ...profile, id })
+          };
+        }
+      }
+    },
+    plugins: [
+      oauthProvider(provider_options),
+      {
+        id: 'beads-token-verifier',
+        endpoints: {
+          verifyHubToken: createAuthEndpoint.serverOnly(
+            {
+              method: 'POST',
+              body: z.object({ token: z.string() })
+            },
+            async (ctx) =>
+              ctx.json(
+                await getOAuthProviderApi(
+                  ctx,
+                  provider_options
+                ).requireActiveAccessToken(ctx.body.token)
+              )
+          )
+        }
+      }
+    ]
+  });
+  try {
+    const migrations = await getMigrations(auth.options);
+    await migrations.runMigrations();
+  } catch {
+    database.close();
+    throw new Error('OAuth database migration failed');
+  }
+
+  const app = createGatewayApp();
+  const metadata = oauthProviderAuthServerMetadata(auth);
+  const metadata_url = origin + '/.well-known/oauth-protected-resource/mcp';
+  app.get(
+    [
+      '/.well-known/oauth-authorization-server',
+      '/.well-known/oauth-authorization-server/auth'
+    ],
+    async (request, response) => {
+      await sendOAuthResponse(
+        await metadata(oauthRequest(request, origin, undefined)),
+        response
+      );
+    }
+  );
+  app.get(
+    [
+      '/.well-known/oauth-protected-resource/mcp',
+      '/.well-known/oauth-protected-resource'
+    ],
+    async (_request, response) => {
+      const result = await auth.api.getOAuthServerConfig();
+      response.json({
+        resource,
+        authorization_servers: [result.issuer],
+        scopes_supported: [SCOPE, 'offline_access'],
+        bearer_methods_supported: ['header']
+      });
+    }
+  );
+
+  app.get([LOGIN, CONSENT], async (request, response) => {
+    const query = new URL(request.originalUrl, origin).search.slice(1);
+    if (!(await verifyOAuthQueryParams(query, secret))) {
+      response.status(400).send('Invalid or expired authorization request.');
+      return;
+    }
+    const message =
+      request.path === LOGIN
+        ? 'Sign in with GitHub'
+        : 'Allow this client to use Beads Hub';
+    const action = request.path === LOGIN ? LOGIN : CONSENT;
+    const callback = new URLSearchParams(query).get('redirect_uri');
+    const consent =
+      action === CONSENT && callback && allowed.has(callback)
+        ? `<p>Read and update Beads issues through ${escapeAttribute(callback)}.</p>`
+        : '';
+    const buttons =
+      action === LOGIN
+        ? `<button>${message}</button>`
+        : '<button name="accept" value="true">Allow</button><button name="accept" value="false">Deny</button>';
+    response
+      .set({
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy':
+          "default-src 'none'; frame-ancestors 'none'; form-action 'self' https://github.com",
+        'Referrer-Policy': 'no-referrer'
+      })
+      .type('html')
+      .send(
+        `<!doctype html><title>Beads Hub</title><h1>${message}</h1>${consent}<form method="post" action="${action}"><input type="hidden" name="oauth_query" value="${escapeAttribute(query)}">${buttons}</form>`
+      );
+  });
+
+  app.post([LOGIN, CONSENT], async (request, response) => {
+    const form = new URLSearchParams(response.locals.raw_body.toString('utf8'));
+    const oauth_query = form.get('oauth_query');
+    if (
+      request.get('origin') !== origin ||
+      !oauth_query ||
+      !(await verifyOAuthQueryParams(oauth_query, secret))
+    ) {
+      response.status(400).send('Invalid or expired authorization request.');
+      return;
+    }
+    const login = request.path === LOGIN;
+    const body = login
+      ? { oauth_query, provider: 'github' }
+      : { oauth_query, accept: form.get('accept') === 'true' };
+    const path = login
+      ? OAUTH_BASE + '/sign-in/social'
+      : OAUTH_BASE + '/oauth2/consent';
+    const result = await auth.handler(
+      oauthRequest(
+        request,
+        origin,
+        JSON.stringify(body),
+        path,
+        'application/json'
+      )
+    );
+    await sendOAuthResponse(result, response, true);
+  });
+
+  app.get(OAUTH_BASE + '/oauth2/authorize', async (request, response) => {
+    const query = new URL(request.originalUrl, origin).searchParams;
+    if (!query.has('resource')) {
+      query.set('resource', resource);
+    }
+    const path = OAUTH_BASE + '/oauth2/authorize?' + query;
+    await sendOAuthResponse(
+      await auth.handler(oauthRequest(request, origin, undefined, path)),
+      response,
+      true
+    );
+  });
+  app.get(OAUTH_BASE + '/callback/github', async (request, response) => {
+    await sendOAuthResponse(
+      await auth.handler(oauthRequest(request, origin, undefined)),
+      response,
+      true
+    );
+  });
+  app.post(REGISTER, async (request, response) => {
+    const raw_body = response.locals.raw_body.toString('utf8');
+    try {
+      const registration = REDIRECTS.parse(JSON.parse(raw_body));
+      if (!registration.redirect_uris.every((uri) => allowed.has(uri))) {
+        throw new Error('Unknown redirect URI');
+      }
+    } catch {
+      response.status(400).json({ error: 'invalid_redirect_uri' });
+      return;
+    }
+    await sendOAuthResponse(
+      await auth.handler(oauthRequest(request, origin, raw_body)),
+      response
+    );
+  });
+  app.post(OAUTH_BASE + '/oauth2/token', async (request, response) => {
+    if (!request.is('application/x-www-form-urlencoded')) {
+      response.status(415).json({ error: 'invalid_request' });
+      return;
+    }
+    const parameters = new URLSearchParams(
+      response.locals.raw_body.toString('utf8')
+    );
+    if (!parameters.has('resource')) {
+      parameters.set('resource', resource);
+    }
+    await sendOAuthResponse(
+      await auth.handler(oauthRequest(request, origin, parameters.toString())),
+      response
+    );
+  });
+  app.post(OAUTH_BASE + '/oauth2/revoke', async (request, response) => {
+    const raw_body = response.locals.raw_body.toString('utf8');
+    await sendOAuthResponse(
+      await auth.handler(oauthRequest(request, origin, raw_body)),
+      response
+    );
+  });
+
+  app.all('/mcp', async (request, response) => {
+    /** @type {string | undefined} */
+    let client_id;
+    try {
+      const token = bearerToken(request);
+      if (token) {
+        const payload = await auth.api.verifyHubToken({ body: { token } });
+        const { sub, aud, scope } = payload;
+        if (
+          sub &&
+          (aud === resource ||
+            (Array.isArray(aud) && aud.includes(resource))) &&
+          typeof scope === 'string' &&
+          scope.split(' ').includes(SCOPE) &&
+          typeof payload.client_id === 'string' &&
+          ACTOR.test(payload.client_id) &&
+          !payload.cnf
+        ) {
+          const context = await auth.$context;
+          const accounts = await context.internalAdapter.findAccounts(sub);
+          const account = accounts.find(
+            (entry) =>
+              entry.providerId === 'github' &&
+              entry.accountId === String(owner_id)
+          );
+          if (account) {
+            const { accessToken } = await auth.api.getAccessToken({
+              body: { accountId: account.id, userId: sub }
+            });
+            if (
+              accessToken &&
+              (await verifyOwner(accessToken, owner_id, githubFetch))
+            ) {
+              client_id = payload.client_id;
+            }
+          }
+        }
+      }
+    } catch {
+      // Fail closed without emitting credentials or provider response details.
+    }
+    if (!client_id) {
+      response
+        .set('WWW-Authenticate', `Bearer resource_metadata="${metadata_url}"`)
+        .status(401)
+        .json({ error: 'unauthorized' });
+      return;
+    }
+    if (request.method !== 'POST') {
+      response.set('Allow', 'POST').status(405).end();
+      return;
+    }
+
+    let body;
+    try {
+      body = JSON.parse(response.locals.raw_body.toString('utf8'));
+    } catch {
+      response.status(400).json({
+        jsonrpc: '2.0',
+        error: { code: -32700, message: 'Parse error' },
+        id: null
+      });
+      return;
+    }
+    const server = new McpServer({ name: 'Beads Hub', version: '1.0.0' });
+    const actor = Object.hasOwn(config.labels, client_id)
+      ? config.labels[client_id]
+      : `oauth-${client_id}`;
+    registerTools(server, gateway, actor);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(request, response, body);
+    } finally {
+      await server.close();
+    }
+  });
+
+  return { app, close: () => database.close() };
+}
