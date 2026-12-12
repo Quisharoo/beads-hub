@@ -12,6 +12,6 @@
   configuration. Use placeholders in repository examples.
 - Use ECMAScript modules and JSDoc types for JavaScript. Test gateway and
   release behavior with Node's test runner.
-- Run `npm ci`, `npm ci --prefix hub --ignore-scripts`, and `npm run all` before
-  handoff. The aggregate check includes the secret scan and hub tests.
+- Run `npm run setup` and `npm run all` before handoff. The aggregate check
+  includes the secret scan and hub tests.
 - Leave `CHANGES.md` as historical upstream release notes.

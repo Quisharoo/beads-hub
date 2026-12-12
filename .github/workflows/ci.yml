@@ -27,13 +27,8 @@ jobs:
             package-lock.json
             hub/package-lock.json
             hub/board/package-lock.json
-      - name: Install
-        run: npm ci
-      - name: Install hub
-        run: npm ci --prefix hub --ignore-scripts
-      - name: Install board
-        working-directory: hub/board
-        run: npm ci --include=dev --ignore-scripts
+      - name: Install root, hub and board
+        run: npm run setup
       - name: Lint
         if: matrix.node-version == '24.x'
         run: npm run lint

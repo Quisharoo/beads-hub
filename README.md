@@ -59,10 +59,13 @@ hooks alone.
 Use Node.js 22.16 or newer. CI tests on Node 22 and 24.
 
 ```sh
-npm ci
-npm ci --prefix hub --ignore-scripts
+npm run setup
 npm run all
 ```
+
+Setup installs the locked dependencies for the root, hub and board. CI uses the
+same command. To reproduce just the board fallback checks with a local stand-in
+for the backend, run `node --test hub/board/unsupported-http.spec.js`.
 
 ## Viewers
 
