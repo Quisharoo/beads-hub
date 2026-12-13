@@ -43,11 +43,8 @@ concurrent backup shares that budget with the resident services.
 
 ## Local checks
 
-Run `npm ci` from the checkout for development tools, then
-`npm ci --prefix hub --ignore-scripts` for the gateway dependencies and
-`(cd hub/board && npm ci --include=dev --ignore-scripts)` for the board patch
-tests. Run `npm run all` for local checks. Releases install gateway dependencies
-from `hub/package-lock.json`.
+Run `npm run setup && npm run all` from the checkout. Releases install gateway
+dependencies from `hub/package-lock.json`.
 
 ## Private first release
 
@@ -310,7 +307,7 @@ to endpoints listed in `B9S_TRUSTED_DOLT_ENDPOINTS`, so set that to
   appended. Choose OAuth and automatic registration. Add the exact ChatGPT
   callback URI shown for the connection to the proxy redirect allowlist, then
   authenticate as the configured GitHub owner and approve.
-  [ChatGPT MCP settings](https://help.openai.com/en/articles/12584461-developer-mode-apps-and-full-mcp-connectors-in-chatgpt-beta)
+  [ChatGPT MCP settings](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
 - In Claude, open **Customize → Connectors → Add custom connector** and enter
   the same URL. Choose **Sign in now** and **Register automatically**. Finish
   GitHub login and consent, then enable the connector in conversation.

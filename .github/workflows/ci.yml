@@ -29,17 +29,10 @@ jobs:
             hub/board/package-lock.json
       - name: Install root, hub and board
         run: npm run setup
-      - name: Lint
+      # npm run all owns the list of checks; Node 22 only reruns the tests.
+      - name: Check
         if: matrix.node-version == '24.x'
-        run: npm run lint
-      - name: Types
-        if: matrix.node-version == '24.x'
-        run: npm run tsc
-      - name: Prettier
-        if: matrix.node-version == '24.x'
-        run: npm run prettier:check
-      - name: Scan secrets and host identifiers
-        if: matrix.node-version == '24.x'
-        run: npm run check:secrets
+        run: npm run all
       - name: Test hub
+        if: matrix.node-version != '24.x'
         run: npm run test:hub

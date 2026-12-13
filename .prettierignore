@@ -5,3 +5,5 @@ dist
 CHANGES.md
 dev-docs
 hub/.venv
+# Copied verbatim from Quisharoo/.github.
+.github/workflows/standard.yml
