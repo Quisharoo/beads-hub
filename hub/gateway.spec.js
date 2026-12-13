@@ -424,11 +424,25 @@ async function authorize(with_resource = true, resource = RESOURCE, approve) {
         body: new URLSearchParams({ oauth_query, proof: key })
       });
     assert.equal((await finish('wrong')).status, 410);
-    assert.equal((await finish()).status, 202);
+    const early = await finish();
+    assert.equal(early.status, 202);
+    const waiting = await early.text();
+    assert(
+      waiting.includes(code) &&
+        waiting.includes(url) &&
+        waiting.includes('checks automatically')
+    );
+    const digest = /data-digest="([a-f0-9]+)"/.exec(waiting)?.[1];
+    assert(digest);
+    const status = () =>
+      fetch(public_base + '/enroll/status', { method: 'POST', body: digest });
+    assert.equal((await status()).status, 202);
     await approve(url, code);
+    assert.equal((await status()).status, 200);
     const result = await finish();
     assert([302, 303].includes(result.status), await result.clone().text());
     assert.equal((await finish()).status, 410);
+    assert.equal((await status()).status, 410);
     redirect = new URL(result.headers.get('location') ?? '', ORIGIN);
     session = result.headers
       .getSetCookie()

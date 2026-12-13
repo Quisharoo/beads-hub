@@ -155,7 +155,7 @@ export function enrollment(
   /** @typedef {{digest:string,actor:string,source:string,kind:string,space?:string,created:number,expires:number,failure?:string,busy?:boolean,approved?:string[]}} Entry */
   /** @type {Map<string,Entry>} */
   const pending = new Map();
-  const alerts = notifications(directory, fetch, now);
+  const alerts = notifications(directory, origin + '/admin', fetch, now);
   const admin = administration(
     directory,
     spaces,
@@ -206,7 +206,7 @@ export function enrollment(
       for (const [id, e] of pending) {
         if (e.kind !== 'oauth' || e.digest !== digest || e.expires <= now())
           continue;
-        if (!e.approved) return 'pending';
+        if (!e.approved) return { url: origin + '/approve/' + id };
         pending.delete(id);
         return { actor: e.actor, tools: e.approved };
       }
@@ -217,6 +217,7 @@ export function enrollment(
     const digest = res.locals.raw_body.toString('utf8');
     for (const entry of pending.values()) {
       if (entry.digest !== digest || entry.expires <= now()) continue;
+      if (entry.kind === 'oauth' && entry.approved) return res.send('Approved');
       if (entry.failure) return res.status(409).send(entry.failure);
       return res.status(202).send('Waiting for owner approval.');
     }
@@ -370,7 +371,9 @@ export function enrollment(
       return res.status(400).send('Select at least one tool.');
     if (entry.space) {
       entry.approved = grants[entry.space];
-      return res.send('Approved. Return to the connector and press Continue.');
+      return res.send(
+        'Approved. Return to the connector to review consent. It will update automatically.'
+      );
     }
     entry.busy = true;
     try {

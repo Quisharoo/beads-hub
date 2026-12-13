@@ -30,10 +30,16 @@ async function optional(path) {
 }
 /**
  * @param {string} directory
+ * @param {string} adminUrl
  * @param {typeof fetch} [send]
  * @param {()=>number} [now]
  */
-export function notifications(directory, send = fetch, now = Date.now) {
+export function notifications(
+  directory,
+  adminUrl,
+  send = fetch,
+  now = Date.now
+) {
   const file = join(directory, 'ntfy-topic');
   let next = 0;
   let status = '';
@@ -54,10 +60,8 @@ export function notifications(directory, send = fetch, now = Date.now) {
         method: 'POST',
         redirect: 'error',
         signal: AbortSignal.timeout(5000),
-        headers: { Cache: 'no' },
-        body: test
-          ? 'Beads Hub test alert.'
-          : 'Beads Hub approval pending. Open your private admin bookmark.'
+        headers: { Cache: 'no', Click: adminUrl },
+        body: test ? 'Beads Hub test alert.' : 'Approval waiting'
       });
       await result.body?.cancel();
       if (!result.ok) throw new Error();
@@ -72,7 +76,7 @@ export function notifications(directory, send = fetch, now = Date.now) {
       const name = await topic();
       return name
         ? `<p>Subscribe in ntfy on ntfy.sh. Keep this topic private.</p><input readonly size="22" aria-label="Topic" value="${name}"><p>${status}</p><form method="post"><button name="action" value="test">Send test alert</button></form>`
-        : `<p>Off. Enabling sends generic alerts through ntfy.sh. Codes and links stay private.</p><form method="post"><button name="action" value="enable">Enable ntfy.sh</button></form>`;
+        : `<p>Off. Enabling sends generic alerts through ntfy.sh. Only the private admin link is included. Codes stay private.</p><form method="post"><button name="action" value="enable">Enable ntfy.sh</button></form>`;
     },
     async enable() {
       await writeFile(file, randomBytes(24).toString('hex') + '\n', {

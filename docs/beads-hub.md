@@ -524,8 +524,8 @@ before restarting automation. Use a single public issuer. Keep the separate
 GitHub listener off for this deployment. This mode uses `oauth/join.sqlite` and
 requires no social provider. Connect to `/household/mcp` or `/mcp`, request a
 code, match the space and code on the private page, approve the selected tools,
-then Continue and Allow. The subject, client and audience must all match on each
-MCP call.
+then wait for consent and select Allow. The subject, client and audience must
+all match on each MCP call.
 
 ## Create a space
 
@@ -564,15 +564,16 @@ also require the same origin. Keep port 10000 off Funnel.
    external service. The hub creates a random topic in the private configuration
    directory. Treat it as a password. Subscribe to that topic in the ntfy phone
    app using ntfy.sh. Use **Send test alert** to check delivery.
-2. Open your bookmark for each alert. Match the 12 characters with the device
+2. Tap the alert or open your bookmark. Match the 12 characters with the device
    requesting access. Deny unfamiliar requests. Select the space and tools, then
    approve. For OAuth, return to the requesting browser to finish.
 3. Expand an entry under Saved grants to review access. To revoke the whole
    entry, tick the confirmation and press **Revoke**. The next request must
    authenticate again. After concurrent registry changes, refresh and recheck.
 
-Alerts contain only a generic message, with no identity, link or code. The
-service can observe timing and source address. New requests share one alert per
-minute. Check the pending list directly if notifications fail. Provider
-acceptance does not confirm delivery to a phone. To disable alerts, move
-`ntfy-topic` outside the configuration directory and keep it private.
+Alerts contain “Approval waiting” and the private admin URL. No identity, space,
+approval link or code is sent. The service can observe timing and source
+address. New requests share one alert per minute. Check the pending list
+directly if notifications fail. Provider acceptance does not confirm delivery to
+a phone. To disable alerts, move `ntfy-topic` outside the configuration
+directory and keep it private.
