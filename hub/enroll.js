@@ -233,7 +233,10 @@ export function enrollment(
       // fails the origin check below. same-origin keeps the real origin.
       'Referrer-Policy': 'same-origin'
     });
-    if (req.get('host') !== host + ':10000')
+    // Serve rewrites Host on Unix backends and sets the original authority
+    // itself. Only trust this header on the private socket checked above.
+    const authority = req.headersDistinct['x-forwarded-host'];
+    if (authority?.length !== 1 || authority[0] !== host + ':10000')
       return res
         .status(403)
         .send(
