@@ -3,6 +3,10 @@
 You need the hub's DNS name from its owner. Run this with the name filled in. It
 does not wait for approval.
 
+First run `ls ~/.config/beads-hub/*.gateway.token`. If a token exists for a
+different hub, stop and ask the owner: the installer sends it to the host you
+name.
+
 ```sh
 export BEADS_HUB_HOST=hub.example.test
 installer=$(curl -qfsS "https://$BEADS_HUB_HOST/install") &&
@@ -15,9 +19,8 @@ the approval link and match code. Once they approve, run the same block again.
 Then check access with `bdh health`. Pick work with `bdh ready`, claim it with
 `bdh update <id> --claim` and finish with `bdh close <id> --reason "<outcome>"`.
 
-The client needs Bash, curl, tar and standard macOS or Linux utilities on arm64
-or x86-64. Install Python 3 for attribution, Node.js for setup hooks and
-sha256sum or shasum for verification. The client generates its own key, and an
+The installer requires curl, Python 3, Node.js, tar and sha256sum or shasum, on
+arm64 or x86-64 macOS or Linux. The client generates its own key, and an
 interrupted install resumes with the same one. Set `BEADS_CLIENT_NAME` to
 override the hostname. Before enrolling a revoked client again, remove its
 gateway token.
@@ -38,9 +41,9 @@ agents to the checkout's local `.beads` database. Put Node.js, Python 3 and
 
 Set `BEADS_HUB_SSH_TARGET` and `BEADS_HUB_HOST`, then run
 `scripts/connect-machine.sh <name>` and `bdh ready`. The wrapper pins the
-project and uses the machine's gateway token. Assign a specific issue with
-`bdh update <id> --status in_progress --assignee <client-name>`, record
-decisions and PR links with `bdh comments add <id> "<note>"`, and close with
+project and uses the machine's gateway token. Claim a specific issue with
+`bdh update <id> --claim`, record decisions and PR links with
+`bdh comments add <id> "<note>"`, and close with
 `bdh close <id> --reason "<outcome>"`. Use `npm run hub:status` for the queue
 and PRs. Set `BD_BIN` if your verified CLI is installed under another name. Its
 blocked section shows explicitly blocked issues. Ready work excludes issues with
