@@ -21,7 +21,9 @@ The owner checks the machine name and code on the private link and taps
 **Approve** within ten minutes. Set `BEADS_CLIENT_NAME` to override the hostname.
 Agents can use `bash -c "$installer" install --no-wait` and rerun after exit 75.
 Reruns reuse the key. For [cloud containers](docs/beads-hub.md#cloud-containers),
-save the approved key as `BEADS_CLOUD_TOKEN` and run the installer at startup.
+save the approved key as `BEADS_CLOUD_TOKEN` and set `BEADS_HUB_HOST` to the DNS
+name. In trusted projects, run the latest `bdh setup` and commit the hooks.
+Claude Code and Codex then install the client in the background at session start.
 
 `bdh health` reads one ready item and reports access, versions and metrics.
 Use `bdh self-check --verbose` for all scopes. Write means issue updates.
@@ -35,7 +37,7 @@ agents to the checkout's local `.beads` database. Run `bdh setup` inside the
 checkout instead. It adds hub guidance to `AGENTS.md` and installs Claude Code
 and Codex session-start and compaction hooks, once each. Review the files before
 committing, then restart the agent (in Codex, trust the hooks with `/hooks`).
-Node.js must be on the agent's PATH.
+Put Node.js, Python 3 and `$HOME/.local/bin` on the agent’s PATH.
 
 `connect-machine.sh` also installs two helpers:
 
@@ -96,10 +98,8 @@ operation lists. The CLI gateway stamps the machine identity and excludes
 issue deletion and sweeping. Automation and the optional OAuth MCP endpoint
 share the validated [tool table](hub/tools.js).
 
-Releases are immutable directories named by the full `origin/main` SHA. Deploy
-prepares and tests a release, then switches a `current` symlink; rollback
-switches it back to an already prepared SHA. The database, OAuth state and
-secrets live outside the release, so a rollback changes code only.
+Each release uses a full `origin/main` SHA. Deploy tests it before switching
+the `current` symlink. Rollback points it back to a prepared release.
 
 ## develop
 

@@ -2,11 +2,20 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile
+} from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { enrollment } from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
 
@@ -94,6 +103,14 @@ esac
     join(bin, 'curl'),
     `#!/bin/bash
 set -eu
+if [[ $* == *"https://hub.example.test/install/v2" ]]; then
+  [[ ! \${BEADS_CLOUD_TOKEN+x} ]]
+  echo fetch >> "$HOME/downloads"
+  while [[ ! -e $HOME/release && $SECONDS -lt 10 ]]; do /bin/sleep 0.05; done
+  [[ -e $HOME/release ]]
+  cat "$HOME/portable"
+  exit
+fi
 if [[ $* == *"https://hub.example.test/enroll"* ]]; then
   touch "$HOME/requested"
   [[ ! -e $HOME/approved ]]
@@ -154,6 +171,60 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     assert.ok(!(result.stdout + result.stderr).includes(key));
   }
   await assert.rejects(readFile(saved), { code: 'ENOENT' });
+  // Releases contain hub/ and scripts/ only. Generate the hooks just as
+  // an installed client would, in a checkout separate from the client home.
+  const checkout = join(directory, 'checkout');
+  await mkdir(checkout);
+  assert.equal(
+    spawnSync('git', ['init', '-q', '--template='], { cwd: checkout }).status,
+    0
+  );
+  const setup = join(bin, 'beads-agent-setup.mjs');
+  await copyFile(
+    new URL('../scripts/beads-agent-setup.js', import.meta.url),
+    setup
+  );
+  const generated = spawnSync(process.execPath, [setup, 'setup'], {
+    cwd: checkout,
+    env,
+    encoding: 'utf8'
+  });
+  assert.equal(generated.status, 0, generated.stderr);
+  await writeFile(join(directory, 'portable'), portable);
+  const startHook = (/** @type {string} */ file, token = key) => {
+    const settings = JSON.parse(readFileSync(join(checkout, file), 'utf8'));
+    const { command } = settings.hooks.SessionStart[0].hooks[0];
+    const run = spawnSync('/bin/sh', ['-c', command], {
+      encoding: 'utf8',
+      cwd: checkout,
+      timeout: 5000,
+      env: {
+        ...env,
+        BEADS_HUB_HOST: host,
+        BEADS_CLOUD_TOKEN: token,
+        EXPECTED_KEY: key,
+        TEST_NAME: 'cloud-default'
+      }
+    });
+    assert.equal(run.status, 0);
+    assert.ok(!run.stdout && !run.stderr);
+  };
+  const claude = '.claude/settings.json';
+  const codex = '.codex/hooks.json';
+  startHook(claude, '');
+  startHook(codex, 'invalid');
+  await assert.rejects(readFile(join(directory, 'downloads')), {
+    code: 'ENOENT'
+  });
+  startHook(claude);
+  startHook(codex);
+  await writeFile(join(directory, 'release'), '');
+  const wrapper = join(bin, 'bdh');
+  for (let i = 0; i < 100 && !existsSync(wrapper); i++) await delay(50);
+  assert.ok(existsSync(wrapper));
+  assert.ok((await readFile(saved, 'utf8')).trim() === key);
+  startHook(codex);
+  assert.equal(await readFile(join(directory, 'downloads'), 'utf8'), 'fetch\n');
   for (let i = 0; i < 2; i++) {
     const run = cloud(key, key);
     assert.equal(run.status, 0, run.stderr);
