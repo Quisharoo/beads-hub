@@ -65,18 +65,25 @@ def digest(value):
 
 
 def identity(machine, env, process, ancestor_tool):
-    tool = ancestor_tool or next(
+    explicit = env.get("BEADS_CALLER")
+    caller = explicit or ancestor_tool or next(
         (name for name, keys in AGENT_ENV.items() if any(env.get(k) for k in keys)), "shell")
-    session = next((env[k] for k in AGENT_ENV.get(tool, ())[:2] if env.get(k)), None)
+    # Custom service names belong in metadata, never in the bearer suffix.
+    tool = caller if caller in AGENT_ENV else "shell"
+    session = env.get("BEADS_CALLER_SESSION")
+    if not session and not explicit:
+        session = next((env[k] for k in AGENT_ENV.get(tool, ())[:2] if env.get(k)), None)
     rex_label = next((env[k].strip() for k in REX_LABELS if env.get(k, "").strip()), None)
-    if rex_label:
+    if env.get("BEADS_CALLER_SESSION"):
+        label = digest(caller + "\0" + session)
+    elif rex_label:
         label = re.sub(r"[^\w.-]+", "-", rex_label, flags=re.ASCII).strip("-")
         if label != rex_label or len(label) > 80:
             label = f"{label[:64] or 'rex'}-{digest(rex_label)}"
     else:
         fallback = f"{process.pid}/{process.started}" if process else str(os.getppid())
         label = digest(session or env.get("REX_SESSION") or fallback)
-    metadata = {"machine": machine, "caller": tool}
+    metadata = {"machine": machine, "caller": caller}
     if session:
         metadata["session"] = session
     return f"{machine}/{tool}/{label}", metadata
@@ -297,7 +304,7 @@ def main(machine, binary, args):
     if os.environ.get("BEADS_HUB_SESSION_TOKEN"):
         # The gateway derives the lease holder from the credential, ignoring --actor.
         nonce = hashlib.sha256(actor.encode()).hexdigest()
-        tool = metadata["caller"]
+        tool = actor.split("/")[1]
         os.environ["BEADS_HUB_LEASE"] = f".{tool}.{nonce}"
         # bd checks the local actor before sending a close. Existing workers
         # can finish old claims while new ones use the gateway session hash.

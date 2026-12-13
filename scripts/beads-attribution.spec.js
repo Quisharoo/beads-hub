@@ -260,3 +260,17 @@ with TemporaryDirectory() as directory:
     assert not prior(["update", "job-1", "--claim"], actor, path)
 `);
 });
+
+test('explicit caller metadata wins over nested agents without expanding lease tools', () => {
+  python(`
+env = {"BEADS_CALLER":"grok","BEADS_CALLER_SESSION":"job-42","CODEX_THREAD_ID":"outer","REX_LABEL":"shared"}
+actor, metadata = m["identity"]("desk",env,None,"codex")
+assert actor.startswith("desk/grok/")
+assert metadata == {"machine":"desk","caller":"grok","session":"job-42"}
+env["BEADS_CALLER"] = "custom-service"
+actor, metadata = m["identity"]("desk",env,None,"codex")
+assert actor.startswith("desk/shell/") and metadata["caller"] == "custom-service"
+del env["BEADS_CALLER_SESSION"]
+assert "session" not in m["identity"]("desk",env,None,"codex")[1]
+`);
+});
