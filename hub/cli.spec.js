@@ -112,6 +112,7 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
   for (const [path, body] of /** @type {const} */ ([
     ['issues', { Sender: 'other' }],
     ['issues/job-1', { patch: { Assignee: 'other' } }],
+    ['issues/job-1', { patch: { assignee: '' } }],
     [
       'issues/job-1',
       { force_assignee_transfer: true, patch: { assignee: 'desk' } }
@@ -209,6 +210,38 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     await (await call('issues/job-1:claim', 'POST', lease)).json()
   ).body.actor;
   assert.match(holder, /^desk\/shell\/[a-f0-9]{12}$/);
+  const release = (credential = lease, body = {}) =>
+    call(
+      'issues/job-1:release',
+      'POST',
+      credential,
+      'workspace',
+      JSON.stringify(body)
+    );
+  assert.equal((await (await release()).json()).body.actor, holder);
+  const own = await release(lease, { expected_assignee: holder });
+  assert.equal(own.status, 200);
+  assert.deepEqual((await own.json()).body, {
+    actor: holder,
+    expected_assignee: holder
+  });
+  const other = token + '.shell.' + randomBytes(32).toString('hex');
+  assert.equal(
+    (await release(other, { expected_assignee: holder })).status,
+    400
+  );
+  assert.equal(
+    (await release(token, { expected_assignee: holder })).status,
+    400
+  );
+  for (const body of [
+    { expected_assignee: 'desk' },
+    { expected_assignee: '' },
+    { expected_assignee: null },
+    { expected_assignee: holder, Expected_Assignee: 'desk' },
+    { expected_assignee: holder, force: true }
+  ])
+    assert.equal((await release(lease, body)).status, 400);
   assert.equal(
     (await (await call('issues/job-1:heartbeat', 'POST', lease)).json()).body
       .actor,
