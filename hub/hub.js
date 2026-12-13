@@ -1,17 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { createAutomationApp } from './automation.js';
+import { createAutomationApp, mountTasks } from './automation.js';
 import { mountCli } from './cli.js';
 import { enrollment, identityRoute, listenPrivate } from './enroll.js';
-import { householdTools, mountHousehold } from './household.js';
+import { mountHousehold } from './household.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
-import { createGateway, workTools } from './tools.js';
+import { loadSpaces } from './spaces.js';
 
 async function main() {
   const [mode] = process.argv.slice(2);
@@ -23,32 +22,15 @@ async function main() {
     throw new Error('BEADS_CONFIG_DIR is required');
   }
   const state = join(homedir(), '.local/state/beads-hub');
-  const metadata = join(state, 'workspace/.beads/metadata.json');
-  const { project_id } = z
-    .object({ project_id: z.string() })
-    .parse(JSON.parse(await readFile(metadata, 'utf8')));
-  const gateway = createGateway(directory, project_id);
-  let household;
-  if (
-    (mode === 'automation' || process.env.BEADS_PUBLIC_HOUSEHOLD === '1') &&
-    existsSync(join(directory, 'household.json'))
-  ) {
-    const home = z
-      .object({
-        project_id: z.uuid(),
-        dolt_database: z.literal('beads_household'),
-        dolt_mode: z.literal('server'),
-        dolt_server_port: z.literal(18130)
-      })
-      .parse(
-        JSON.parse(
-          await readFile(join(state, 'household/.beads/metadata.json'), 'utf8')
-        )
-      );
-    if (home.project_id === project_id)
-      throw new Error('Duplicate board project');
-    household = createGateway(directory, home.project_id, 'household');
-  }
+  const { spaces, project_id } = await loadSpaces(
+    state,
+    directory,
+    mode === 'automation' || process.env.BEADS_PUBLIC_HOUSEHOLD === '1',
+    mode === 'automation'
+  );
+  const gateway = spaces[0].gateway;
+  const household = spaces.find((s) => s.name === 'household')?.gateway;
+  const custom = spaces.filter((s) => !['work', 'household'].includes(s.name));
   if (mode === 'automation') {
     const app = createAutomationApp(
       gateway,
@@ -56,6 +38,8 @@ async function main() {
     );
     if (household)
       mountHousehold(app, household, join(directory, 'household.json'));
+    for (const space of custom)
+      mountTasks(app, join(directory, 'automation.json'), space);
     mountCli(app, directory, project_id);
     const binary = join(homedir(), 'services/beads-hub/bin/bd');
     app.locals.coreVersion = execFileSync(binary, ['--version'], {
@@ -71,22 +55,19 @@ async function main() {
     );
     if (config !== undefined) {
       const settings = JSON.parse(config);
-      /** @type {Record<string,string[]>} */
-      const spaces = household
-        ? { work: workTools, household: householdTools }
-        : { work: workTools };
       const listener = enrollment(
         app,
         directory,
         project_id,
         settings,
         Date.now,
-        spaces
+        Object.fromEntries(spaces.map((s) => [s.name, s.tools]))
       );
       if (settings.redirect_uris) {
         const { createPublicApp } = await import('./public.js');
         await createPublicApp(gateway, {
           app: listener,
+          custom,
           approval: listener.approval,
           household,
           origin: 'https://' + settings.host,

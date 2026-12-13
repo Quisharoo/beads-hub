@@ -40,7 +40,7 @@ const GITHUB_ACCOUNT = z.looseObject({ id: z.number().int().positive() });
  *  origin: string, secret: string, github_client_id?: string, github_client_secret?: string,
  *  approval?:Approval,app?:import("express").Express,
  *  owner_id?: number, redirect_uris: string[], labels: Record<string, string>, database_path: string,
- *  household?: Gateway, github_fetch?: typeof fetch
+ *  custom?:import("./spaces.js").Space[],household?: Gateway, github_fetch?: typeof fetch
  * }} PublicConfig
  */
 
@@ -196,6 +196,16 @@ export async function createPublicApp(gateway, config) {
   const resource = origin + '/mcp';
   const home = origin + '/household/mcp';
   const resources = config.household ? [resource, home] : [resource];
+  const names = new Map([
+    [resource, 'work'],
+    [home, 'household']
+  ]);
+  for (const space of config.custom ?? []) {
+    if (!approval) throw new Error('Custom spaces require approval');
+    const url = origin + '/' + space.name + '/mcp';
+    resources.push(url);
+    names.set(url, space.name);
+  }
   const allowed = new Set(redirect_uris);
   /** @type {OAuthOptions<Scope[]>} */
   const provider_options = {
@@ -355,10 +365,9 @@ export async function createPublicApp(gateway, config) {
         : 'Allow this client to use Beads Hub';
     const action = request.path === LOGIN ? LOGIN : CONSENT;
     const callback = new URLSearchParams(query).get('redirect_uri');
-    const board =
-      new URLSearchParams(query).get('resource') === home
-        ? 'household'
-        : 'work';
+    const board = names.get(
+      new URLSearchParams(query).get('resource') ?? resource
+    );
     const consent =
       action === CONSENT && callback && allowed.has(callback)
         ? `<p>Read and update the ${board} board through ${escapeAttribute(callback)}.</p>`
@@ -403,7 +412,8 @@ export async function createPublicApp(gateway, config) {
         params.getAll('resource').length !== 1
       )
         return response.sendStatus(400);
-      const space = audience === home ? 'household' : 'work';
+      const space = names.get(audience);
+      if (!space) return response.sendStatus(400);
       const proof = form.get('proof');
       const nonce = proof ?? randomBytes(32).toString('hex');
       const digest = createHash('sha256')
@@ -528,8 +538,9 @@ export async function createPublicApp(gateway, config) {
    * @param {string} path
    * @param {Gateway} board
    * @param {typeof registerHousehold | typeof registerTools} register
+   * @param {string[]} [ceiling]
    */
-  function mount(path, board, register) {
+  function mount(path, board, register, ceiling) {
     const audience = origin + path;
     const discovery = metadata_path + path;
     app.get(
@@ -620,12 +631,19 @@ export async function createPublicApp(gateway, config) {
         ? config.labels[client_id]
         : `oauth-${client_id}`;
       await serveMcp(request, response, (server) =>
-        register(server, board, approvedActor ?? actor, tools)
+        register(
+          server,
+          board,
+          approvedActor ?? actor,
+          ceiling ? ceiling.filter((t) => tools?.includes(t)) : tools
+        )
       );
     });
   }
   mount('/mcp', gateway, registerTools);
   if (config.household)
     mount('/household/mcp', config.household, registerHousehold);
+  for (const space of config.custom ?? [])
+    mount('/' + space.name + '/mcp', space.gateway, registerTools, space.tools);
   return { app, close: () => database.close() };
 }

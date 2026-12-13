@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { z } from 'zod';
 
 /** @import { CallToolResult } from '@modelcontextprotocol/sdk/types.js' */
@@ -29,14 +28,13 @@ export class ToolError extends Error {
 }
 
 /**
- * @param {string} directory
+ * @param {string} tokenFile
  * @param {string} project_id
- * @param {'work'|'household'} [board]
+ * @param {number} port
  * @returns {Gateway}
  */
-export function createGateway(directory, project_id, board = 'work') {
-  const household = board === 'household';
-  const base = household ? 'http://127.0.0.1:18136' : 'http://127.0.0.1:18131';
+export function createGateway(tokenFile, project_id, port) {
+  const base = 'http://127.0.0.1:' + port;
   if (!project_id) {
     throw new Error('Beads project ID is required');
   }
@@ -49,12 +47,7 @@ export function createGateway(directory, project_id, board = 'work') {
     }
     let result;
     try {
-      const token = (
-        await readFile(
-          join(directory, household ? 'household-token' : 'gateway-token'),
-          'utf8'
-        )
-      ).trim();
+      const token = (await readFile(tokenFile, 'utf8')).trim();
       if (!token) {
         throw new Error('Empty gateway token');
       }
