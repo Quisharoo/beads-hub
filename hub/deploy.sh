@@ -76,7 +76,7 @@ check_release_conflicts() {
       if (( lock_status == 75 )); then
         echo 'Beads Hub release refused: conflicting deploy is running.' >&2
       else
-        echo 'Beads Hub release refused: warehouse lock probe failed.' >&2
+        echo 'Beads Hub release refused: lock probe failed.' >&2
       fi
       return "$lock_status"
     fi
@@ -143,6 +143,7 @@ if [[ $mode == deploy ]]; then
       cd "$stage/release"
       npm ci --prefix hub --omit=dev --ignore-scripts --no-audit --no-fund
       "$node_path" --test hub/*.spec.js
+      bash hub/prepare-core.sh "$stage/release" "$stage"
       ln -s "$node_path" node
       touch .prepared
     )
@@ -168,6 +169,9 @@ public_unit=beads-hub-public.service
 backup_unit=beads-hub-backup.service
 timer=beads-hub-backup.timer
 all_units=(beads-hub.slice "${services[@]}" "$public_unit" "$backup_unit" "$timer")
+reclaim_unit=beads-hub-reclaim.service
+reclaim_timer=beads-hub-reclaim.timer
+release_units=("$reclaim_unit" "$reclaim_timer" beads-hub-household.service beads-hub-space@.service)
 prior_public_active=0
 prior_public_enabled=0
 if [[ -n $prior ]]; then
@@ -178,6 +182,7 @@ fi
 restore_prior() {
   switch_release "$prior" || return
   systemctl --user start "${services[@]}" "$timer" || return
+  start_reclaim || return
   if (( prior_public_enabled )); then
     systemctl --user enable "$public_unit" || return
   else
@@ -193,7 +198,7 @@ switch_release() {
   for unit in "${all_units[@]}"; do
     install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
   done
-  for unit in beads-hub-household.service beads-hub-space@.service; do
+  for unit in "${release_units[@]}"; do
     if [[ -f $root/$target/hub/units/$unit ]]; then
       install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
     else
@@ -205,11 +210,26 @@ switch_release() {
   systemctl --user daemon-reload
 }
 
+stop_reclaim() {
+  if [[ -f $units/$reclaim_timer ]]; then
+    systemctl --user disable --now "$reclaim_timer" || return
+    systemctl --user stop "$reclaim_unit"
+  fi
+}
+
+start_reclaim() {
+  if [[ -f $units/$reclaim_timer ]]; then
+    systemctl --user enable --now "$reclaim_timer" || return
+    systemctl --user is-active --quiet "$reclaim_timer"
+  fi
+}
+
 rollback_activation() {
   local status=$?
   trap - EXIT
   if (( status != 0 )); then
     echo 'Activation failed. Restoring the previous release.' >&2
+    stop_reclaim || true
     systemctl --user stop "$timer" "$backup_unit" "$public_unit" "${services[@]}" || true
     if [[ -n $prior ]]; then
       if ! restore_prior; then
@@ -217,7 +237,7 @@ rollback_activation() {
       fi
     else
       systemctl --user disable "$timer" "$public_unit" "${services[@]}" || true
-      for unit in "${all_units[@]}"; do rm -f -- "$units/$unit"; done
+      for unit in "${all_units[@]}" "${release_units[@]}"; do rm -f -- "$units/$unit"; done
       rm -f -- "$root/current"
       systemctl --user daemon-reload
     fi
@@ -231,6 +251,9 @@ check_release_conflicts
 for unit in "${all_units[@]}"; do [[ -f $release/hub/units/$unit ]]; done
 trap rollback_activation EXIT
 
+# Stop the timer while its installed unit files still exist; the target release
+# may not ship them.
+stop_reclaim
 switch_release "releases/$sha"
 systemctl --user stop "$timer" "$backup_unit"
 if [[ $option != --enable-public ]]; then
@@ -290,8 +313,15 @@ if [[ -f $config/household.json && -f $release/hub/household.js ]]; then
   [[ $(curl -sS -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:18133/household/tools/list) == 401 ]]
   [[ $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18133/household/mcp) == 401 ]]
 fi
+if [[ -f $units/$reclaim_timer ]]; then
+  {
+    printf 'header = "Authorization: Bearer %s"\n' "$(< "$config/gateway-token")"
+  } | curl --config - -fsS 'http://127.0.0.1:18131/v0/beads/context' |
+    jq -e '.capabilities | index("issues.heartbeat") != null' >/dev/null
+fi
 systemctl --user start "$backup_unit"
 systemctl --user enable "${services[@]}" "$timer"
+start_reclaim
 printf '%s\n' "$sha" > "$stage/deployed"
 mv -Tf "$stage/deployed" "$root/deployed"
 printf 'Beads Hub release %s active\n' "$sha"

@@ -1,0 +1,125 @@
+--- a/cmd/bd/serve.go
++++ b/cmd/bd/serve.go
+@@ -299,6 +299,7 @@
+ 		return serveListen(opts, httpapi.Config{
+ 			Reader:            roles.reader,
+ 			Claimer:           roles.claimer,
++			Heartbeat:         store.HeartbeatIssue,
+ 			BatchCloser:       roles.batchCloser,
+ 			ReadyClaimer:      roles.readyClaimer,
+ 			Releaser:          roles.releaser,
+--- a/internal/httpapi/server.go
++++ b/internal/httpapi/server.go
+@@ -186,6 +186,9 @@
+ 	// server, so a rebuild would buy nothing.
+ 	Reader  issueops.Reader
+ 	Claimer issueops.Claimer
++
++	// Heartbeat refreshes the lease through the same store as Claim.
++	Heartbeat func(context.Context, string, string) error
+ 	// BatchCloser closes many issues as one transaction, behind
+ 	// POST /v0/beads/issues:batchClose. It is its own field rather than a mode
+ 	// of Lifecycle for the role's reason: the request is the transaction
+--- a/internal/httpapi/routes.go
++++ b/internal/httpapi/routes.go
+@@ -533,6 +533,16 @@
+ 		handler:      (*Server).handleRelease,
+ 	},
+ 	{
++		op:           "heartbeatIssue",
++		method:       http.MethodPost,
++		pattern:      customMethodPattern,
++		specPath:     "/v0/beads/issues/{id}:heartbeat",
++		customMethod: ":heartbeat",
++		capability:   "issues.heartbeat",
++		implemented:  true,
++		handler:      (*Server).handleHeartbeat,
++	},
++	{
+ 		op:     OpCloseIssue,
+ 		method: http.MethodPost,
+ 		// The second row on the shared wildcard, and the reason the dispatcher
+--- /dev/null
++++ b/internal/httpapi/heartbeat_hub.go
+@@ -0,0 +1,81 @@
++package httpapi
++
++import (
++	"context"
++
++	"errors"
++	"net/http"
++	"time"
++
++	"github.com/steveyegge/beads/internal/storage"
++	"github.com/steveyegge/beads/internal/storage/uow"
++	"github.com/steveyegge/beads/internal/types"
++	"github.com/steveyegge/beads/issueops"
++)
++
++// Backport the heartbeat operation from v1.4 to serve the v1.3.4 store.
++// The shared dispatcher applies the bearer, host and project checks.
++func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
++	if !s.requireNoQuery(w, r) || !s.requireJSONContent(w, r) {
++		return
++	}
++	actor, ok := s.claimActor(w, r)
++	if !ok {
++		return
++	}
++	id := r.PathValue(customMethodIDValue)
++	ctx := r.Context()
++	rd, err := s.reader(r)
++	if err != nil {
++		s.failErr(w, r, err)
++		return
++	}
++	req := issueops.GetRequest{ID: id}
++	before, err := rd.Get(ctx, req)
++	if err != nil {
++		s.failReadErr(w, r, err)
++		return
++	}
++	if err := s.refreshLease(r, id, actor); err != nil {
++		switch {
++		case errors.Is(err, storage.ErrAlreadyClaimed):
++			s.fail(w, r, newResult(CodeAlreadyClaimed, "another actor holds this lease"))
++		case errors.Is(err, storage.ErrNotClaimable):
++			s.fail(w, r, newResult(CodeNotClaimable, "actor holds no lease on this issue"))
++		default:
++			s.failErr(w, r, err)
++		}
++		return
++	}
++	after, err := rd.Get(ctx, req)
++	if err != nil {
++		s.failReadErr(w, r, err)
++		return
++	}
++	if after.Status != types.StatusInProgress || after.LeaseExpiresAt == nil || after.Assignee != before.Assignee {
++		s.fail(w, r, newResult(CodeNotClaimable, "claim ended during heartbeat"))
++		return
++	}
++	writeJSON(w, struct {
++		ID             string     `json:"id"`
++		Holder         string     `json:"holder"`
++		HeartbeatAt    *time.Time `json:"heartbeat_at"`
++		LeaseExpiresAt *time.Time `json:"lease_expires_at"`
++		Rearmed        bool       `json:"rearmed"`
++	}{id, after.Assignee, after.HeartbeatAt, after.LeaseExpiresAt, before.LeaseExpiresAt == nil})
++}
++
++func (s *Server) refreshLease(r *http.Request, id, actor string) error {
++	ctx := r.Context()
++	if s.provider != nil {
++		p := timedProvider{inner: s.provider, rec: requestInfo(ctx)}
++		_, err := uow.RunTxEphemeral(ctx, p, func(ctx context.Context, uw uow.UnitOfWork) (struct{}, error) {
++			return struct{}{}, uw.IssueUseCase().Heartbeat(ctx, id, actor)
++		})
++		return err
++	}
++	if s.cfg.Heartbeat == nil {
++		return errors.New("heartbeat store is unavailable")
++	}
++	return s.cfg.Heartbeat(ctx, id, actor)
++}

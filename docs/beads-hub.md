@@ -53,10 +53,16 @@ dependencies from `hub/package-lock.json`.
    [Dolt v2.7.5](https://github.com/dolthub/dolt/releases/tag/v2.7.5) binaries
    at `~/services/beads-hub/bin/bd` and `~/services/beads-hub/bin/dolt`. Verify
    the upstream checksums. Confirm Node.js 22.16+ (24 LTS recommended), npm, jq,
-   curl, flock and the systemd user manager are available. The release installs
-   the locked hub package dependencies and runs its tests before activation.
-   Before checking the pinned Dolt version, it disables update notices in the
-   hub’s isolated Dolt config under `~/.local/state/beads-hub/dolt-config`.
+   curl, flock, patch, Go 1.26.5+ with toolchain downloads enabled and the
+   systemd user manager are available. Release preparation installs the locked
+   hub dependencies, runs the gateway tests, and builds the HTTP core from the
+   checksum-pinned Beads v1.3.4 source (`hub/prepare-core.sh`). The build adds
+   the HTTP heartbeat operation over the existing lease transaction
+   (`hub/core-heartbeat.patch`). The core units run `current/core/bd` and use
+   the same workspace, host allowlist and gateway token registry; the stock
+   `bin/bd` handles workspace initialization and administrative commands. Before
+   checking the pinned Dolt version, it disables update notices in the hub’s
+   isolated Dolt config under `~/.local/state/beads-hub/dolt-config`.
 2. Create `~/.config/beads-hub` mode 0700 on the hub host. Copy the structure of
    [deploy.env.example](../hub/deploy.env.example) to an operator-owned, mode
    0600 `~/.config/beads-hub/deploy.env`. Use literal assignments without quotes
@@ -88,13 +94,13 @@ dependencies from `hub/package-lock.json`.
 
 3. SSH to the hub host, then deploy manually from the beads-hub checkout on
    `main` with the canonical GitHub remote. The host keeps that checkout at its
-   original clone path, `~/code/beads-agent-control`. The script fetches
-   `origin/main` again before accepting the requested full SHA. The default
-   starts Dolt, core, automation, a backup and the nightly timer. The public
-   unit is installed, stopped and disabled.
+   clone path. The script fetches `origin/main` again before accepting the
+   requested full SHA. The default starts Dolt, core, automation, a backup and
+   the nightly timer, and the reclaim timer. The public unit is installed,
+   stopped and disabled.
 
    ```bash
-   cd ~/code/beads-agent-control
+   cd ~/code/beads-hub
    git switch main
    git fetch origin main
    release_sha=$(git rev-parse origin/main)
@@ -124,7 +130,18 @@ dependencies from `hub/package-lock.json`.
    release rollback. Public OAuth stores its local client, consent, and token
    state in `~/.local/state/beads-hub/oauth/oauth.sqlite`. The same explicit
    public flag is required to keep MCP enabled on rollback. An activation
-   failure restores the prior public unit state.
+   failure restores the prior public unit state and the prior release’s reclaim
+   timer. Rolling back to a release before the timer removes its units.
+
+The reclaim timer checks every two minutes. It runs
+`bd reclaim --older-than 10m` against the hub workspace. Claims have a
+five-minute lease, then a ten-minute grace period before they are eligible to
+return to open. The service loads `deploy.env`, so the timer honors the same
+optional `BEADS_SYNC_WINDOWS_UTC`, `BEADS_SYNC_LOCK` and `BEADS_SYNC_UNIT`
+constraints as releases: it skips configured windows and runs only when it can
+take a shared lock on the release lock and any configured lock file. Check it
+with `systemctl --user list-timers beads-hub-reclaim.timer` and
+`journalctl --user -u beads-hub-reclaim.service`.
 
 ## Optional public MCP release
 
@@ -331,7 +348,10 @@ and session when the environment identifies Codex or Claude. Other tools and
 services can set `BEADS_CALLER` and optionally `BEADS_CALLER_SESSION`. Set these
 explicitly when launching one agent inside another. Existing issues claimed with
 `bdh update ID --claim` record `metadata.claimed_via`; machine lease ownership
-is unchanged. Read attribution with `bdh show ID --json`.
+is unchanged. Read attribution with `bdh show ID --json`. A leased claim starts
+one detached heartbeat per bead and actor; the worker refreshes the lease once a
+minute while the nearest agent ancestor is alive. Shell claims follow the parent
+shell.
 
 ## Optional public CLI installation
 
