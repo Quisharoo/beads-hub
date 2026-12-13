@@ -143,7 +143,11 @@ take a shared lock on the release lock and any configured lock file. Check it
 with `systemctl --user list-timers beads-hub-reclaim.timer` and
 `journalctl --user -u beads-hub-reclaim.service`.
 
-## Optional public MCP release
+## Optional standalone GitHub OAuth listener
+
+For the installer listener with owner approval, use
+[ChatGPT and Claude](#chatgpt-and-claude) instead. Keep this standalone listener
+disabled when using approval codes.
 
 Set `BEADS_PUBLIC_URL` and `BEADS_GITHUB_OWNER_ID` in `deploy.env` before a
 release with `--enable-public`.
@@ -283,30 +287,38 @@ to endpoints listed in `B9S_TRUSTED_DOLT_ENDPOINTS`, so set that to
 
 ## ChatGPT and Claude
 
-- In ChatGPT, enable developer mode where the workspace supports custom MCP
-  writes. Create a custom app with the configured public origin with `/mcp`
-  appended. Choose OAuth and automatic registration. Add the exact ChatGPT
-  callback URI shown for the connection to the proxy redirect allowlist, then
-  authenticate as the configured GitHub owner and approve.
-  [ChatGPT MCP settings](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
-- In Claude, open **Customize → Connectors → Add custom connector** and enter
-  the same URL. Choose **Sign in now** and **Register automatically**. Finish
-  GitHub login and consent, then enable the connector in conversation.
-  Organisation owners start in **Organization settings → Connectors**.
-  [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
-- The actor defaults to the authenticated OAuth registration ID with an `oauth-`
-  prefix. Use separate disposable test calls and their journal entries to
-  identify the registration IDs. Map them to labels such as `chatgpt` or
-  `claude-web` in `BEADS_OAUTH_CLIENT_LABELS`, and restart the public service. A
-  reconnect can register a new ID.
+Use [approval codes](#approval-codes-for-people-agents-and-apps) on the
+installer listener. Allowlist the exact callback URI displayed by the connector.
+OAuth uses automatic registration and the owner's approval. No GitHub login is
+needed.
+
+1. In ChatGPT developer mode create a custom app, or add a custom connector in
+   Claude. Use OAuth and automatic registration. Enter
+   `https://<host>/household/mcp` for household or `https://<host>/mcp` for
+   work. Connect each space separately.
+2. Keep the connection tab open. On the owner's device with Tailscale on, open
+   the alert or private `https://<host>:10000/admin` page. Match the space and
+   12-character code. Review the requested tools and approve only those needed.
+3. Return to the connection tab, wait for consent and select **Allow**. The
+   server assigns the actor and checks the grant on every call. Refresh the
+   connector's tools after an update. Reconnect and approve again to add
+   permissions to an existing grant.
+
+Under **Phone alerts**, enable ntfy.sh if desired. With ntfy installed, use
+**Subscribe on this phone** or scan the locally generated QR code on another
+device. If the phone does not handle
+[ntfy links](https://docs.ntfy.sh/subscribe/phone/#ntfy-links), expand manual
+setup and enter the topic in ntfy. Keep the topic and QR private. Send a test
+alert to verify delivery.
 
 ## Revocation and recovery
 
 Replace `automation.json` atomically with the revoked entry removed. The gateway
 reads both registries for every request. Revoke a CLI machine with
 `scripts/disconnect-machine.sh <name>` or atomically remove its entire
-`cli.json` entry. For OAuth, disconnect the connector and revoke the GitHub
-OAuth App grant to invalidate its GitHub sessions.
+`cli.json` entry. For code-approved OAuth, revoke the saved grant on the private
+admin page and disconnect the connector. Only the standalone GitHub listener
+uses a GitHub OAuth App grant.
 
 In `~/.local/state/beads-hub/dolt/beads_hub`, inspect `dolt log` and
 `dolt diff <parent> <commit>`. Correlate issue history with the gateway journal.
@@ -458,14 +470,11 @@ per board. Use the same actor name across registries if needed. Never copy a key
 between boards. The server chooses the project, upstream token and actor.
 Tailnet household access needs no public listener, enrollment or OAuth changes.
 
-For optional owner-only ChatGPT access, provision this board first. Set
-`BEADS_PUBLIC_HOUSEHOLD=1` in the operator's `hub.env` and follow the public MCP
-release instructions. Use the same OAuth registration flow with
-`https://<host>/household/mcp`. Approve only a consent page naming the household
-board. This resource offers add, list, done, plan_meal and shopping_list. A
-token for one board cannot be used on the other. The work endpoint remains
-`/mcp`, including for clients that omit the resource at authorization. Remove
-the flag and restart the public service to withdraw the household route.
+For [ChatGPT and Claude](#chatgpt-and-claude), provision this board first, then
+restart automation. The installer listener exposes the household resource when
+the board is configured and code approval is enabled. A work token cannot access
+household or vice versa. The separate standalone GitHub listener requires
+`BEADS_PUBLIC_HOUSEHOLD=1` in `hub.env` to expose this resource.
 
 Provision once on the service host with Dolt running. Check the new paths and
 database are unused. In a fresh Bash shell as the service user run
@@ -497,7 +506,15 @@ newline in the mode 0600 `household.json` registry. For example
 {
   "kitchen": {
     "sha256": "<64 lowercase hex characters>",
-    "tools": ["add", "list", "done", "plan_meal", "shopping_list"]
+    "tools": [
+      "add",
+      "list",
+      "done",
+      "plan_meal",
+      "shopping_list",
+      "edit",
+      "reopen"
+    ]
   }
 }
 ```
@@ -514,18 +531,31 @@ access. Send `Authorization: Bearer <key>` and JSON on every POST. Keep the key
 out of browser code. Use Streamable HTTP MCP at `/mcp` or send the arguments
 directly to `/tools/<name>` under that base.
 
-| Tool          | Example arguments                                                |
-| ------------- | ---------------------------------------------------------------- |
-| add           | `{"title":"Milk","shopping":true}` (omit shopping for a to-do)   |
-| list          | `{}`                                                             |
-| done          | `{"id":"home-abc"}`                                              |
-| plan_meal     | `{"date":"2027-01-03","title":"Soup","ingredients":["Carrots"]}` |
-| shopping_list | `{}`                                                             |
+| Tool          | Example arguments                                                              |
+| ------------- | ------------------------------------------------------------------------------ |
+| add           | `{"title":"Milk","shopping":true}` (omit shopping for a to-do)                 |
+| add           | `{"items":["Milk","Eggs","Bread"],"shopping":true,"idempotency_key":"trip-1"}` |
+| list          | `{"kind":"shopping","status":"open","search":"milk"}`                          |
+| done          | `{"id":"home-abc"}`                                                            |
+| done          | `{"title":"Eggs"}`                                                             |
+| edit          | `{"id":"home-abc","title":"Rye bread"}`                                        |
+| reopen        | `{"id":"home-abc"}`                                                            |
+| plan_meal     | `{"date":"2027-01-03","title":"Soup","ingredients":["Carrots"]}`               |
+| shopping_list | `{}`                                                                           |
 
 For both lists, pass `next_cursor` back as `cursor` until absent, including
 after an empty filtered page. Shopping entries with an `id` can be marked done
 individually. Ingredients with a `meal_id` disappear when that meal is done.
-After an uncertain write, check the list before retrying.
+List defaults to open. Filter by status (open or closed), kind (todo, shopping
+or meal) and case-insensitive text in titles or descriptions. Done closes
+without deleting. An exact title ignores case and must match one open item. For
+multiple matches, ask which candidate and pass its ID.
+
+Add takes one title or 1–40 titles in a single transaction. For add and
+plan_meal use a fresh optional `idempotency_key` per request. Retrying identical
+input as the same actor returns the original receipt, even after edits. Changed
+input conflicts. Without a key, check the list after an uncertain write before
+retrying.
 
 ## Approval codes for people, agents and apps
 

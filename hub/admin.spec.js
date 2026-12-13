@@ -41,6 +41,11 @@ test('alerts are opt-in, generic, bounded and independent of provider failures',
     Cache: 'no',
     Click: 'https://hub.example.test:10000/admin'
   });
+  const panel = await alerts.panel();
+  const link = calls[0].url.replace('https:', 'ntfy:');
+  assert(panel.includes(`href="${link}">Subscribe on this phone</a>`));
+  assert.match(panel, /<svg .*<path /);
+  assert(!panel.includes('https://'));
   time = 60000;
   await alerts.notify();
   assert.equal(calls.length, 2);

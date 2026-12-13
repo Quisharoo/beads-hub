@@ -3,10 +3,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { renderSVG } from 'uqr';
 import { z } from 'zod';
 import { ACTOR } from './tools.js';
 
-const style = `body{font:1rem/1.5 system-ui;margin:auto;padding:1rem;max-width:38rem;color:#17283b;overflow-wrap:anywhere}h2{font-size:1.2rem;margin:1.6rem 0 .4rem}ul{padding:0;list-style:none}li,fieldset,details{margin:.65rem 0;padding:.8rem;border:1px solid #c9d6de;border-radius:.7rem}hr{display:none}strong{font: bold 1.2rem monospace}summary,a,label,button{cursor:pointer;display:block;padding:.65rem 0}button,input{font:inherit}button{background:#115c54;color:white;border:0;border-radius:.55rem;width:100%;margin:.4rem 0}button[value=deny],button[value=revoke]{background:#922942}input[type=checkbox]{width:1.2rem;height:1.2rem;vertical-align:middle;margin-right:.6rem}input[readonly]{width:95%;padding:.4rem}`;
+const style = `.qr{max-width:16rem}body{font:1rem/1.5 system-ui;margin:auto;padding:1rem;max-width:38rem;color:#17283b;overflow-wrap:anywhere}h2{font-size:1.2rem;margin:1.6rem 0 .4rem}ul{padding:0;list-style:none}li,fieldset,details{margin:.65rem 0;padding:.8rem;border:1px solid #c9d6de;border-radius:.7rem}hr{display:none}strong{font: bold 1.2rem monospace}summary,a,label,button{cursor:pointer;display:block;padding:.65rem 0}button,input{font:inherit}button{background:#115c54;color:white;border:0;border-radius:.55rem;width:100%;margin:.4rem 0}button[value=deny],button[value=revoke]{background:#922942}input[type=checkbox]{width:1.2rem;height:1.2rem;vertical-align:middle;margin-right:.6rem}input[readonly]{-webkit-user-select:all;user-select:all;width:95%;padding:.4rem}`;
 export const ownerStyleHash = createHash('sha256')
   .update(style)
   .digest('base64');
@@ -74,8 +75,9 @@ export function notifications(
     notify,
     async panel() {
       const name = await topic();
+      const link = 'ntfy://ntfy.sh/' + name;
       return name
-        ? `<p>Subscribe in ntfy on ntfy.sh. Keep this topic private.</p><input readonly size="22" aria-label="Topic" value="${name}"><p>${status}</p><form method="post"><button name="action" value="test">Send test alert</button></form>`
+        ? `<a href="${link}">Subscribe on this phone</a><p>Or scan with a phone that supports ntfy links. Keep this code private.</p><div class="qr">${renderSVG(link, { border: 4 })}</div><details><summary>Link didn’t open? Manual setup on ntfy.sh</summary><input readonly size="22" aria-label="Topic" value="${name}"></details><p>${status}</p><form method="post"><button name="action" value="test">Send test alert</button></form>`
         : `<p>Off. Enabling sends generic alerts through ntfy.sh. Only the private admin link is included. Codes stay private.</p><form method="post"><button name="action" value="enable">Enable ntfy.sh</button></form>`;
     },
     async enable() {
