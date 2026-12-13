@@ -4,102 +4,17 @@ A private, central, auditable job board for a fleet of AI coding agents, so they
 
 ## use
 
-Set up the host with the [hub runbook](docs/beads-hub.md).
-
-Replace `hub.example.test` with the owner's host. In a restricted cloud environment,
-allow that host, `github.com` and `release-assets.githubusercontent.com` on HTTPS
-port 443 once. A proxy 403 can mean the host is missing from the allowlist.
+Set up the host with the [hub runbook](docs/beads-hub.md), then run this on each machine with your hub's DNS name:
 
 ```sh
 installer=$(curl -qfsS https://hub.example.test/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-For a [verified dry run](docs/beads-hub.md#verify-the-installer), use `/install/v2`.
-Its SHA-256 is `f147f2fc51f796a00bb75741b0f5ff66d0ef8387dd627fcebf0021b386ae109e`.
-
-The owner checks the machine name and code on the private link and taps
-**Approve** within ten minutes. Set `BEADS_CLIENT_NAME` to override the hostname.
-Agents can use `bash -c "$installer" install --no-wait` and rerun after exit 75.
-Reruns reuse the key. For [cloud containers](docs/beads-hub.md#cloud-containers),
-save the approved key as `BEADS_CLOUD_TOKEN` and set `BEADS_HUB_HOST` to the DNS
-name. In trusted projects, run the latest `bdh setup` and commit the hooks.
-Claude Code and Codex then install the client in the background at session start.
-
-`bdh health` reads one ready item and reports access, versions and metrics.
-Use `bdh self-check --verbose` for all scopes. Write means issue updates.
-
-For a private-only installation, follow the [client setup](docs/beads-hub.md).
-Use `bdh` wherever you would use `bd`, for example `bdh update <id> --claim`.
-The hub operator can revoke a client with `./scripts/disconnect-machine.sh <name>`.
-
-Never run plain `bd setup` in a hub-connected repository: upstream hooks route
-agents to the checkout's local `.beads` database. Run `bdh setup` inside the
-checkout instead. It adds hub guidance to `AGENTS.md` and installs Claude Code
-and Codex session-start and compaction hooks, once each. Review the files before
-committing, then restart the agent (in Codex, trust the hooks with `/hooks`).
-Put Node.js, Python 3 and `$HOME/.local/bin` on the agent’s PATH.
-
-`connect-machine.sh` also installs two helpers:
-
-- `beads-task-hook start` claims the task in `BEADS_TASK` when a session starts,
-  for example `BEADS_TASK=hub-abc codex "<prompt>"`. Register it as a
-  `SessionStart` hook. It never blocks or fails the session.
-- `beads-close-merged [--dry-run]` closes open tasks whose linked pull requests
-  have all merged. Link one with `bdh update <id> --set-metadata pr=123`, plus
-  `repo` or `BEADS_DEFAULT_PR_REPO`. Run it from one always-on machine.
+The owner approves the private link within ten minutes. Agents can run `bash -c "$installer" install --no-wait` and rerun after exit 75. Use `bdh` in place of `bd`, and set up a checkout with `bdh setup`, never `bd setup`, which points agents at a local database. See the runbook for [client commands](docs/beads-hub.md#cli-and-automation-clients), [cloud containers](docs/beads-hub.md#cloud-containers) and [installer verification](docs/beads-hub.md#verify-the-installer).
 
 ## how it works
 
-Autonomous coding agents run on several machines and in the cloud. Without one
-shared list of work:
-
-- each agent sees only its own local copy of the work
-- two agents pick up the same job
-- nobody can tell what is claimed, stuck or finished
-- the record of who changed what can't be trusted
-
-So the list has to live in one place that every agent can reach. That place
-must not be open to the internet by default, and no client should be able to
-claim to be someone else.
-
-The hub has this shape:
-
-- **One central host holds the state.** A versioned database records the
-  history of every change, and a task API runs on top of it.
-- **Private by default.** Each service listens on localhost. An operator can
-  publish the installer and CLI gateway. Approval stays on the private network.
-- **A scoped gateway sits in front.** Each client has its own key, stored only
-  as a hash, with its own list of allowed operations. The server records which
-  client made each change from the key, not from anything the caller says.
-- **Each machine runs a thin client.** A setup script installs a verified client
-  and gives the machine its own credential, and hooks remind each agent to
-  check the shared list when a session starts.
-- **Some tasks update themselves.** A task linked to code changes closes once
-  those changes merge.
-- **Deploys are swaps, and rollback is code-only.** Each release is a frozen
-  copy of one exact code version, and going live means switching a pointer to
-  it. Data lives outside the releases, so rolling back never touches it.
-- **Each service has a resource cap.** Memory and CPU limits keep the hub from
-  starving other jobs on the same host.
-
-The trade-offs are deliberate. One host is simple to run but is a single point
-of failure, backed up nightly. The hub is assembled from off-the-shelf parts
-joined by scripts, which keeps it small, but each part brings its own upgrades.
-
-It is built with [Beads](https://github.com/gastownhall/beads) for the task queue,
-[Dolt](https://github.com/dolthub/dolt) for the versioned database,
-[Tailscale](https://tailscale.com) for the private network, and Node.js for the
-gateways.
-
-Dolt and the Beads server listen only on loopback. Tailscale Serve and Funnel
-are the only ingress, so the tailnet policy decides who can reach what. Only the hub holds core tokens.
-The native CLI and automation API use separate SHA-256 token registries and
-operation lists. The CLI gateway stamps the machine identity and excludes
-issue deletion and sweeping. Automation and the optional OAuth MCP endpoint
-share the validated [tool table](hub/tools.js).
-
-Each release uses a full `origin/main` SHA. Deploy tests it before switching
-the `current` symlink. Rollback points it back to a prepared release.
+One host holds a versioned [Beads](https://github.com/gastownhall/beads) and [Dolt](https://github.com/dolthub/dolt) database that listens only on loopback, reached through gateways over [Tailscale](https://tailscale.com). Each client has its own key with limited operations, and the server records who changed what from that key, not from what the caller says. One host is simple to run but is a single point of failure, so it is backed up nightly.
 
 ## develop
 
@@ -109,10 +24,6 @@ Node.js 22.16 or newer.
 npm run setup && npm run all
 ```
 
-`all` runs the secret scan, ESLint, TypeScript, Prettier and the hub tests.
-
 ## license
 
-MIT, see [LICENSE](LICENSE). This repository began as a fork of Maximilian
-Antoni's [beads-ui](https://github.com/mantoni/beads-ui), whose notice the
-license keeps.
+MIT, see [LICENSE](LICENSE). Forked from Maximilian Antoni's [beads-ui](https://github.com/mantoni/beads-ui).

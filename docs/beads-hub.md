@@ -238,6 +238,25 @@ active dependencies. Automation sends JSON and its bearer to
 `https://<hub-dns-name>:10443/tools/<tool>` via POST. For example,
 `/tools/ready` accepts `{"limit":5}`. The registry key is its actor.
 
+Run `bdh setup` inside each checkout. It adds hub guidance to `AGENTS.md` and
+installs Claude Code and Codex session-start and compaction hooks, once each.
+Review the files before committing, then restart the agent (in Codex, trust the
+hooks with `/hooks`). Never run plain `bd setup` there: upstream hooks route
+agents to the checkout's local `.beads` database. Put Node.js, Python 3 and
+`$HOME/.local/bin` on the agent's PATH.
+
+`bdh health` reads one ready item and reports access, versions and metrics. Use
+`bdh self-check --verbose` for all scopes. Write means issue updates.
+
+`connect-machine.sh` also installs two helpers:
+
+- `beads-task-hook start` claims the task in `BEADS_TASK` when a session starts,
+  for example `BEADS_TASK=hub-abc codex "<prompt>"`. Register it as a
+  `SessionStart` hook. It never blocks or fails the session.
+- `beads-close-merged [--dry-run]` closes open tasks whose linked pull requests
+  have all merged. Link one with `bdh update <id> --set-metadata pr=123`, plus
+  `repo` or `BEADS_DEFAULT_PR_REPO`. Run it from one always-on machine.
+
 ## Read-only graph access
 
 The v1.4.0-rc.4 HTTP client refuses the reads behind `bd graph --all`,
@@ -386,17 +405,18 @@ only if it does not exist. Deploy normally, then enable the separate listener.
 tailscale funnel --bg --https=443 http://127.0.0.1:18135
 ```
 
-Give clients the command in the README with your HTTPS host substituted. The
-client needs Bash, curl, tar and standard macOS or Linux utilities on arm64 or
-x86-64. Install Python 3 for attribution, Node.js for setup hooks and sha256sum
-or shasum for verification. The client generates its own key. The approval queue
-holds its digest and proposed name. Links expire after ten minutes or on gateway
-restart. The owner checks the code on a signed-in tailnet device before
-approving the new client. An interrupted install can resume with the same key.
-Revoke on the hub using `scripts/disconnect-machine.sh <client-name>` and remove
-the corresponding gateway token on the client before enrolling again. To disable
-public CLI access, turn off the 443 Funnel, move enroll.json aside and restart
-the automation service. Existing private access remains available.
+Give clients the command in the README with your HTTPS host substituted. Set
+`BEADS_CLIENT_NAME` to override the hostname. The client needs Bash, curl, tar
+and standard macOS or Linux utilities on arm64 or x86-64. Install Python 3 for
+attribution, Node.js for setup hooks and sha256sum or shasum for verification.
+The client generates its own key. The approval queue holds its digest and
+proposed name. Links expire after ten minutes or on gateway restart. The owner
+checks the code on a signed-in tailnet device before approving the new client.
+An interrupted install can resume with the same key. Revoke on the hub using
+`scripts/disconnect-machine.sh <client-name>` and remove the corresponding
+gateway token on the client before enrolling again. To disable public CLI
+access, turn off the 443 Funnel, move enroll.json aside and restart the
+automation service. Existing private access remains available.
 
 ## Cloud containers
 
@@ -428,10 +448,10 @@ without delete or sweep. Keep the secret away from untrusted jobs.
 
 ## Verify the installer
 
-Use the owner’s DNS name and the SHA-256 in the README. This checks the
-host-independent installer before running it. The installer checks the upstream
-archive separately. Helper files come from the trusted hub over authenticated
-HTTPS and are outside the installer digest.
+Use the owner’s DNS name and the SHA-256 below. This checks the host-independent
+installer before running it. The installer checks the upstream archive
+separately. Helper files come from the trusted hub over authenticated HTTPS and
+are outside the installer digest.
 
 ```sh
 export BEADS_HUB_HOST=hub.example.test
@@ -455,8 +475,9 @@ choose a unique `BEADS_CLIENT_NAME`. An expired link or gateway restart requires
 a new link. Keep the pending key private.
 
 Allow outbound HTTPS on port 443 to the hub and, for binary downloads,
-`github.com` and `release-assets.githubusercontent.com`. Existing private
-clients can also use port 10000. Set `export PATH="$HOME/.local/bin:$PATH"`.
+`github.com` and `release-assets.githubusercontent.com`. A proxy 403 can mean a
+host is missing from a cloud environment's allowlist. Existing private clients
+can also use port 10000. Set `export PATH="$HOME/.local/bin:$PATH"`.
 Installation disables anonymous bd metrics for the local user. The supported
 pair is core 1.3.4 and client 1.4.0-rc.4. The older CLI lacks `connect`. The
 gateway reads the deployed core version at startup. A mismatch fails
