@@ -9,6 +9,7 @@ checkout.
 | 18131             | Beads v1.3.4 HTTP  | None                   |
 | 18132             | MCP and OAuth      | Funnel HTTPS on 443    |
 | 18133             | CLI and automation | Tailnet HTTPS on 10443 |
+| 18136             | Household HTTP     | None                   |
 | serve.sock        | Private gateway    | Tailnet HTTPS on 10000 |
 
 Keep core credentials on the hub. Only the gateway and an optional local
@@ -33,11 +34,12 @@ missing lock file is skipped. Existing locks are probed read-only with
 | Core       |      256M |      25% |
 | Public     |      192M |      25% |
 | Automation |      128M |      25% |
+| Household  |      128M |      25% |
 | Backup     |      256M |      25% |
 
 All units run in `beads-hub.slice` with a shared `MemoryMax=1152M`. The private
-resident unit ceilings add up to 1152 MiB. A concurrent backup shares that
-budget with the resident services.
+resident unit ceilings add up to 1152 MiB. The optional household core and
+backups share that budget with the resident services.
 
 ## Local checks
 
@@ -430,3 +432,71 @@ Installation disables anonymous bd metrics for the local user. The supported
 pair is core 1.3.4 and client 1.4.0-rc.4. The older CLI lacks `connect`. The
 gateway reads the deployed core version at startup. A mismatch fails
 `bdh self-check`. Redeploy the pinned core and rerun the installer.
+
+## Optional household board
+
+The tailnet gateway serves a second Beads database on a separate authenticated
+loopback core. Each board has its own registry. Grant a front door one fresh key
+per board. Use the same actor name across registries if needed. Never copy a key
+between boards. The server chooses the project, upstream token and actor.
+Household access needs no public listener, enrollment or OAuth changes.
+
+Provision once on the service host with Dolt running. Check the new paths and
+database are unused. In a fresh Bash shell as the service user run
+
+```bash
+set -eC
+umask 077
+config="$HOME/.config/beads-hub"
+state="$HOME/.local/state/beads-hub"
+test ! -e "$state/dolt/beads_household"
+mkdir "$state/household"
+cd "$state/household"
+git init -q
+"$HOME/services/beads-hub/bin/bd" init --server --external --server-port 18130 \
+  --skip-hooks --skip-agents --prefix home --database beads_household
+openssl rand -hex 32 > "$config/household-token"
+printf '{}\n' > "$config/household.json"
+```
+
+Deploy normally. The release probes the second core and both gateway routes.
+Backups include the second database under `household` beside the work snapshot.
+
+Give each front door a unique actor and a random 32-byte bearer (64 hex
+characters). Store the bearer in the front door's secret store. Keep the core
+token on the hub. Put only the SHA-256 digest of the bearer text without a
+newline in the mode 0600 `household.json` registry. For example
+
+```json
+{
+  "kitchen": {
+    "sha256": "<64 lowercase hex characters>",
+    "tools": ["add", "list", "done", "plan_meal", "shopping_list"]
+  }
+}
+```
+
+Limit the tools array as needed. To revoke one actor, run the following in
+`~/.config/beads-hub` as the sole writer. Both routes recheck every request.
+
+```bash
+(umask 077 && tmp=$(mktemp ./household.XXXXXXXX) && jq 'del(.kitchen)' household.json > "$tmp" && mv "$tmp" household.json)
+```
+
+Call `https://<host>:10443/household` from a trusted backend with tailnet
+access. Send `Authorization: Bearer <key>` and JSON on every POST. Keep the key
+out of browser code. Use Streamable HTTP MCP at `/mcp` or send the arguments
+directly to `/tools/<name>` under that base.
+
+| Tool          | Example arguments                                                |
+| ------------- | ---------------------------------------------------------------- |
+| add           | `{"title":"Milk","shopping":true}` (omit shopping for a to-do)   |
+| list          | `{}`                                                             |
+| done          | `{"id":"home-abc"}`                                              |
+| plan_meal     | `{"date":"2027-01-03","title":"Soup","ingredients":["Carrots"]}` |
+| shopping_list | `{}`                                                             |
+
+For both lists, pass `next_cursor` back as `cursor` until absent, including
+after an empty filtered page. Shopping entries with an `id` can be marked done
+individually. Ingredients with a `meal_id` disappear when that meal is done.
+After an uncertain write, check the list before retrying.
