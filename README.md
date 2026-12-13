@@ -1,12 +1,58 @@
 # beads hub
 
-A self-hosted Beads task queue on Dolt that coding agents on several machines share over Tailscale.
+A private, central, auditable job board for a fleet of AI coding agents, so they
+coordinate instead of colliding.
+
+## the problem
+
+Autonomous coding agents run on several machines and in the cloud. Without one
+shared list of work:
+
+- each agent sees only its own local copy of the work
+- two agents pick up the same job
+- nobody can tell what is claimed, stuck or finished
+- the record of who changed what can't be trusted
+
+So the list has to live in one place that every agent can reach. That place
+must not be open to the internet by default, and no client should be able to
+claim to be someone else.
+
+## the shape
+
+- **One central host holds the state.** A versioned database records the
+  history of every change, and a task API runs on top of it.
+- **It is reachable only over a private network.** Every service listens on
+  localhost, and a private mesh VPN is the only way in, so network membership
+  decides who can connect.
+- **A scoped gateway sits in front.** Each client has its own key, stored only
+  as a hash, with its own list of allowed operations. The server records which
+  client made each change from the key, not from anything the caller says.
+- **Each machine runs a thin client.** A setup script installs a verified client
+  and gives the machine its own credential, and hooks remind each agent to
+  check the shared list when a session starts.
+- **Some tasks update themselves.** A task linked to code changes closes once
+  those changes merge.
+- **Deploys are swaps, and rollback is code-only.** Each release is a frozen
+  copy of one exact code version, and going live means switching a pointer to
+  it. Data lives outside the releases, so rolling back never touches it.
+- **Each service has a resource cap.** Memory and CPU limits keep the hub from
+  starving other jobs on the same host.
+
+The trade-offs are deliberate. One host is simple to run but is a single point
+of failure, backed up nightly. The hub is assembled from off-the-shelf parts
+joined by scripts, which keeps it small, but each part brings its own upgrades.
+
+## built with
+
+[Beads](https://github.com/gastownhall/beads) for the task queue,
+[Dolt](https://github.com/dolthub/dolt) for the versioned database,
+[Tailscale](https://tailscale.com) for the private network, and Node.js for the
+gateways.
 
 ## use
 
 The [hub runbook](docs/beads-hub.md) sets up the hub host: binaries, secrets,
-release, Tailscale routes, backups and the optional browser board and public MCP
-endpoint.
+release, Tailscale routes, backups and the optional public MCP endpoint.
 
 To connect a client machine, give it a name and point it at the hub. Off the
 hub, `BEADS_HUB_SSH_TARGET` is the SSH destination that issues the client's
@@ -40,10 +86,6 @@ Node.js must be on the agent's PATH.
 - `beads-close-merged [--dry-run]` closes open tasks whose linked pull requests
   have all merged. Link one with `bdh update <id> --set-metadata pr=123`, plus
   `repo` or `BEADS_DEFAULT_PR_REPO`. Run it from one always-on machine.
-
-[b9s](https://github.com/vanderheijden86/b9s) and
-[btui](https://github.com/AndreasDellrud/beads-tui) can view the queue; check
-their backend needs against your connection first.
 
 ## how it works
 
