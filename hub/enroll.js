@@ -5,14 +5,14 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { authenticate } from './automation.js';
-import { mountCli } from './cli.js';
+import { cliTools, mountCli } from './cli.js';
 import {
   bearerToken,
   clientAddress,
   createGatewayApp,
   createGatewayServer
 } from './http.js';
-import { ACTOR } from './tools.js';
+import { ACTOR, workTools } from './tools.js';
 
 /** @import { Express } from 'express' */
 
@@ -92,13 +92,15 @@ export function identityRoute(app, directory, project) {
  * @param {string} project
  * @param {unknown} config
  * @param {()=>number} [now]
+ * @param {Record<string,string[]>} [spaces]
  */
 export function enrollment(
   privateApp,
   directory,
   project,
   config,
-  now = Date.now
+  now = Date.now,
+  spaces = { work: workTools }
 ) {
   const { host, owner } = settings.parse(config);
   const origin = 'https://' + host + ':10000';
@@ -144,8 +146,49 @@ export function enrollment(
       .type('text')
       .send(await readFile(new URL(file, scripts), 'utf8'));
   });
-  /** @type {Map<string,{digest:string,actor:string,source:string,created:number,expires:number,failure?:string,busy?:boolean}>} */
+  /** @typedef {{digest:string,actor:string,source:string,kind:string,space?:string,created:number,expires:number,failure?:string,busy?:boolean,approved?:string[]}} Entry */
+  /** @type {Map<string,Entry>} */
   const pending = new Map();
+  /** @param {Omit<Entry,'created'|'expires'>} request */
+  function enqueue(request) {
+    for (const [id, e] of pending)
+      if (!e.busy && e.expires <= now()) pending.delete(id);
+    if (
+      [...pending.values()].filter((e) => e.source === request.source).length >=
+      3
+    )
+      return;
+    if (pending.size >= 256) {
+      const oldest = [...pending].find(([, e]) => !e.busy);
+      if (!oldest) return;
+      pending.delete(oldest[0]);
+    }
+    const id = randomBytes(16).toString('hex');
+    pending.set(id, { ...request, created: now(), expires: now() + 600000 });
+    return origin + '/approve/' + id;
+  }
+  /** @type {import('./public.js').Approval} */
+  const approval = {
+    start(source, digest, space) {
+      if (!Object.hasOwn(spaces, space)) return;
+      return enqueue({
+        source,
+        digest,
+        space,
+        kind: 'oauth',
+        actor: 'oauth-' + randomBytes(12).toString('hex')
+      });
+    },
+    consume(digest) {
+      for (const [id, e] of pending) {
+        if (e.kind !== 'oauth' || e.digest !== digest || e.expires <= now())
+          continue;
+        if (!e.approved) return 'pending';
+        pending.delete(id);
+        return { actor: e.actor, tools: e.approved };
+      }
+    }
+  };
   app.post('/enroll/status', (_req, res) => {
     res.set('Cache-Control', 'no-store').type('text');
     const digest = res.locals.raw_body.toString('utf8');
@@ -161,7 +204,13 @@ export function enrollment(
   app.post('/enroll', async (req, res) => {
     res.set('Cache-Control', 'no-store').type('text');
     const digest = res.locals.raw_body.toString('utf8');
-    const proposed = req.get('X-Beads-Client');
+    const kind = req.get('X-Beads-Kind') ?? 'machine';
+    if (!['machine', 'cloud', 'person', 'agent', 'app'].includes(kind))
+      return res.sendStatus(400);
+    const proposed =
+      kind === 'cloud'
+        ? 'cloud-' + digest.slice(0, 12)
+        : req.get('X-Beads-Client');
     if (!/^[a-f0-9]{64}$/.test(digest))
       return res
         .status(400)
@@ -180,7 +229,7 @@ export function enrollment(
         await readFile(join(directory, 'cli.json'), 'utf8')
       );
       if (
-        /^(cloud-|oauth-)/i.test(proposed) ||
+        (kind !== 'cloud' && /^(cloud-|oauth-)/i.test(proposed)) ||
         Object.keys(registry).some(
           (name) => name.toLowerCase() === proposed.toLowerCase()
         )
@@ -194,33 +243,26 @@ export function enrollment(
     const source = clientAddress(req);
     for (const [id, entry] of pending) {
       if (!entry.busy && entry.expires <= now()) pending.delete(id);
-      else if (entry.digest === digest) {
+      else if (entry.kind !== 'oauth' && entry.digest === digest) {
         if (
           entry.busy ||
-          (!entry.failure && (!proposed || proposed === entry.actor))
+          (!entry.failure &&
+            entry.kind === kind &&
+            (!proposed || proposed === entry.actor))
         )
           return res.send(origin + '/approve/' + id);
         pending.delete(id);
       }
     }
-    if ([...pending.values()].filter((e) => e.source === source).length >= 3)
-      return res
-        .status(429)
-        .send('Too many pending requests from this network.');
-    if (pending.size >= 256) {
-      const oldest = [...pending].find(([, entry]) => !entry.busy);
-      if (!oldest) return res.sendStatus(429);
-      pending.delete(oldest[0]);
-    }
-    const id = randomBytes(16).toString('hex');
-    pending.set(id, {
-      digest,
-      actor: proposed ?? 'client-' + id.slice(0, 12),
+    const url = enqueue({
       source,
-      created: now(),
-      expires: now() + 600000
+      digest,
+      kind,
+      actor: proposed ?? kind + '-' + randomBytes(6).toString('hex')
     });
-    return res.send(origin + '/approve/' + id);
+    return url
+      ? res.send(url)
+      : res.status(429).send('Too many pending requests from this network.');
   });
   privateApp.all('/approve/:id', async (req, res) => {
     // The TCP listener is still used for bearer-authorized automation.
@@ -250,18 +292,36 @@ export function enrollment(
         );
     const id = req.params.id;
     const entry = pending.get(id);
-    if (!entry || entry.failure || entry.busy || entry.expires <= now())
+    if (
+      !entry ||
+      entry.approved ||
+      entry.failure ||
+      entry.busy ||
+      entry.expires <= now()
+    )
       return res
         .status(410)
         .send(
           'Approval expired, used or replaced. Rerun the installer to check access or request a new link.'
         );
     const { actor, digest } = entry;
+    const cli = entry.kind === 'machine' || entry.kind === 'cloud';
+    const choices = entry.space
+      ? { [entry.space]: spaces[entry.space] }
+      : cli
+        ? { work: cliTools }
+        : spaces;
+    const fields = Object.entries(choices)
+      .map(
+        ([name, tools]) =>
+          `<fieldset><legend>${name}</legend>${tools.map((tool) => `<label><input type="checkbox" name="${name}" value="${tool}" ${cli || entry.space ? 'checked' : ''}>${tool}</label> `).join('')}</fieldset>`
+      )
+      .join('');
     if (req.method === 'GET')
       return res
         .type('html')
         .send(
-          `<meta name="viewport" content="width=device-width"><h1>Connect ${actor}?</h1><p>Requested at ${new Date(entry.created).toISOString()} from ${entry.source}</p><p>Match this code to your installer: <strong>${digest.slice(0, 12)}</strong>. Only approve a machine you requested. It can read and update shared tasks and memories, including closing tasks. No delete or sweep.</p><form method="post"><button>Approve ${actor}</button></form>`
+          `<meta name="viewport" content="width=device-width"><h1>Connect ${actor}?</h1><p>Requested at ${new Date(entry.created).toISOString()} from ${entry.source}</p><p>Match this code to your ${entry.kind}: <strong>${digest.slice(0, 12)}</strong>. Only approve requests you initiated. Selected tools may read or change data. No delete or sweep.</p><form method="post">${fields}<button>Approve ${actor}</button></form>`
         );
     if (req.method !== 'POST' || req.get('origin') !== origin)
       return res
@@ -269,6 +329,19 @@ export function enrollment(
         .send(
           'Invalid form origin or method. Reopen the original link and submit in the same browser.'
         );
+    const form = new URLSearchParams(res.locals.raw_body.toString('utf8'));
+    const grants = Object.fromEntries(
+      Object.entries(choices).map(([name, tools]) => [
+        name,
+        tools.filter((tool) => form.getAll(name).includes(tool))
+      ])
+    );
+    if (!Object.values(grants).some((tools) => tools.length))
+      return res.status(400).send('Select at least one tool.');
+    if (entry.space) {
+      entry.approved = grants[entry.space];
+      return res.send('Approved. Return to the connector and press Continue.');
+    }
     entry.busy = true;
     try {
       await promisify(execFile)(
@@ -277,7 +350,12 @@ export function enrollment(
           new URL('register.sh', import.meta.url).pathname,
           directory,
           actor,
-          digest
+          digest,
+          JSON.stringify({
+            kind: entry.kind,
+            tools: cli ? grants.work : [],
+            grants: cli ? {} : grants
+          })
         ],
         { timeout: 10000 }
       );
@@ -295,5 +373,5 @@ export function enrollment(
       .type('text')
       .send('Approved ' + actor + '. Rerun the installer if it exited.');
   });
-  return app;
+  return Object.assign(app, { approval });
 }

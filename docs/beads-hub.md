@@ -372,29 +372,26 @@ Use one identity per trusted environment. Every job with the secret can read
 shared tasks and update them under that name. Normal client scopes apply,
 without delete or sweep. Keep the secret away from untrusted jobs.
 
-1. In a fresh home with no existing token, set
-   `export BEADS_CLIENT_NAME=cloud-default` (choose a unique `cloud-` name). Run
-   the README installer without `BEADS_CLOUD_TOKEN`. Give the owner the private
-   approval link and match code. After approval check that `bdh health` shows
-   the expected name.
-2. Use the environment's secret settings to save the contents of
-   `~/.config/beads-hub/cloud-default.gateway.token` without the trailing
-   newline as `BEADS_CLOUD_TOKEN`. Use a secure file input. Never print the key,
-   paste it in chat or include it in a startup script. In the same settings
-   change, set `BEADS_HUB_HOST` to the hub DNS name and put `$HOME/.local/bin`
-   on PATH for sessions. Alternatively the setup script can write the nonsecret
-   DNS name to `~/.config/beads-hub/host` without reading the key. Keep the
-   hostname out of Git. Use only trusted checkouts and enable their hooks. Run
-   the current `bdh setup` once per project and commit the generated hook files,
-   including `.claude/hooks/beads-cloud.py` used by both agents. SessionStart
-   launches a detached installer. The first prompt may appear before
-   installation finishes. Missing tokens and existing installations skip
-   bootstrap. Failed downloads retry on the next session start. When the
-   portable installer changes, refresh the SHA-256 in the generator and
-   regenerate the project hooks.
+1. Set `BEADS_HUB_HOST` and run `scripts/join.sh cloud ./cloud.key` on a trusted
+   machine. Match the code on the private owner page. Approve the work CLI
+   scopes the job needs. The server assigns a unique cloud name.
+2. Use the environment's secret settings to save the contents of `./cloud.key`
+   without the trailing newline as `BEADS_CLOUD_TOKEN`. Use a secure file input.
+   Never print the key, paste it in chat or include it in a startup script. In
+   the same settings change, set `BEADS_HUB_HOST` to the hub DNS name and put
+   `$HOME/.local/bin` on PATH for sessions. Alternatively the setup script can
+   write the nonsecret DNS name to `~/.config/beads-hub/host` without reading
+   the key. Keep the hostname out of Git. Use only trusted checkouts and enable
+   their hooks. Run the current `bdh setup` once per project and commit the
+   generated hook files, including `.claude/hooks/beads-cloud.py` used by both
+   agents. SessionStart launches a detached installer. The first prompt may
+   appear before installation finishes. Missing tokens and existing
+   installations skip bootstrap. Failed downloads retry on the next session
+   start. When the portable installer changes, refresh the SHA-256 in the
+   generator and regenerate the project hooks.
 3. Check `bdh health` in a fresh container. A rejected secret stops installation
    without asking for approval. On the hub run
-   `./scripts/disconnect-machine.sh cloud-default` to revoke all copies, then
+   `./scripts/disconnect-machine.sh <assigned-name>` to revoke all copies, then
    remove the environment secret. Other identities keep working.
 
 ## Verify the installer
@@ -509,3 +506,23 @@ For both lists, pass `next_cursor` back as `cursor` until absent, including
 after an empty filtered page. Shopping entries with an `id` can be marked done
 individually. Ingredients with a `meal_id` disappear when that meal is done.
 After an uncertain write, check the list before retrying.
+
+## Approval codes for people, agents and apps
+
+Run `BEADS_HUB_HOST=hub.example.test scripts/join.sh app ./app.key` (or
+substitute `person` or `agent`). Keep the key file private. Match the 12
+characters on the owner's Tailscale device within ten minutes. Select only the
+needed tools under each space. Use the file contents as a bearer on the private
+tool routes. No CLI scopes are issued for these clients. Machine installers and
+cloud keys use work CLI scopes.
+
+For OAuth with code approval on the installer listener, add an exact
+`redirect_uris` array to enroll.json, for example
+`["https://chatgpt.com/connector_platform_oauth_redirect"]`. Supply a fresh
+private hex signing secret (32 random bytes, mode 0600) in `oauth-signing-key`
+before restarting automation. Use a single public issuer. Keep the separate
+GitHub listener off for this deployment. This mode uses `oauth/join.sqlite` and
+requires no social provider. Connect to `/household/mcp` or `/mcp`, request a
+code, match the space and code on the private page, approve the selected tools,
+then Continue and Allow. The subject, client and audience must all match on each
+MCP call.

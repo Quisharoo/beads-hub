@@ -36,7 +36,7 @@ test('one-time enrollment separates public requests from owner consent', async (
     { host, owner },
     () => time
   );
-  /** @param {typeof app} listener */
+  /** @param {typeof privateApp} listener */
   async function start(listener) {
     const server = createGatewayServer(listener).listen(0, LOOPBACK);
     t.after(() => {
@@ -348,7 +348,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
         }
       )
         .on('error', reject)
-        .end();
+        .end(method === 'POST' ? 'work=context&work=issues.update' : undefined);
     });
   }
   assert.equal(await approve(gateway), 404);

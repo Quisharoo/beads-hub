@@ -53,6 +53,7 @@ const routes = Object.entries({
   operation
 }));
 
+export const cliTools = routes.map((route) => route.operation);
 /**
  * Core 1.3.4 has distinct create, update and batch envelopes. Walk only
  * those envelopes. User metadata and issue text are opaque to core.

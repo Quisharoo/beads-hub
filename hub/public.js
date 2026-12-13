@@ -6,11 +6,13 @@ import {
 } from '@better-auth/oauth-provider';
 import { betterAuth } from 'better-auth';
 import { createAuthEndpoint } from 'better-auth/api';
+import { setSessionCookie } from 'better-auth/cookies';
 import { getMigrations } from 'better-auth/db/migration';
+import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { registerHousehold } from './household.js';
-import { bearerToken, createGatewayApp } from './http.js';
+import { bearerToken, clientAddress, createGatewayApp } from './http.js';
 import { serveMcp } from './mcp.js';
 import { ACTOR, registerTools } from './tools.js';
 
@@ -21,6 +23,7 @@ import { ACTOR, registerTools } from './tools.js';
  * @import { Gateway } from './tools.js'
  */
 
+/** @typedef {{start:(source:string,digest:string,space:string)=>string|undefined,consume:(digest:string)=>{actor:string,tools:string[]}|'pending'|undefined}} Approval */
 const SCOPE = 'beads';
 const OAUTH_BASE = '/auth';
 const LOGIN = '/oauth/sign-in';
@@ -34,8 +37,9 @@ const GITHUB_ACCOUNT = z.looseObject({ id: z.number().int().positive() });
 
 /**
  * @typedef {{
- *  origin: string, secret: string, github_client_id: string, github_client_secret: string,
- *  owner_id: number, redirect_uris: string[], labels: Record<string, string>, database_path: string,
+ *  origin: string, secret: string, github_client_id?: string, github_client_secret?: string,
+ *  approval?:Approval,app?:import("express").Express,
+ *  owner_id?: number, redirect_uris: string[], labels: Record<string, string>, database_path: string,
  *  household?: Gateway, github_fetch?: typeof fetch
  * }} PublicConfig
  */
@@ -162,7 +166,8 @@ export async function createPublicApp(gateway, config) {
   const {
     origin,
     secret,
-    owner_id,
+    owner_id = 0,
+    approval,
     redirect_uris,
     github_fetch: githubFetch = fetch
   } = config;
@@ -171,10 +176,11 @@ export async function createPublicApp(gateway, config) {
     origin_url.protocol !== 'https:' ||
     origin_url.origin !== origin ||
     !/^[a-f\d]{64,}$/i.test(secret) ||
-    !Number.isSafeInteger(owner_id) ||
-    owner_id <= 0 ||
-    !config.github_client_id ||
-    !config.github_client_secret ||
+    (!approval &&
+      (!Number.isSafeInteger(owner_id) ||
+        owner_id <= 0 ||
+        !config.github_client_id ||
+        !config.github_client_secret)) ||
     redirect_uris.length === 0 ||
     redirect_uris.some((uri) => {
       const url = new URL(uri);
@@ -221,36 +227,76 @@ export async function createPublicApp(gateway, config) {
     rateLimit: { enabled: false }, // The loopback gateway applies its own bounded per-client and listener budgets.
     logger: { disabled: true },
     account: { encryptOAuthTokens: true, accountLinking: { enabled: false } },
-    socialProviders: {
-      github: {
-        clientId: config.github_client_id,
-        clientSecret: config.github_client_secret,
-        disableDefaultScope: true,
-        async getUserInfo(tokens) {
-          const profile =
-            tokens.accessToken &&
-            (await verifyOwner(tokens.accessToken, owner_id, githubFetch));
-          if (!profile) {
-            return null;
+    socialProviders: approval
+      ? {}
+      : {
+          github: {
+            clientId: config.github_client_id ?? '',
+            clientSecret: config.github_client_secret ?? '',
+            disableDefaultScope: true,
+            async getUserInfo(tokens) {
+              const profile =
+                tokens.accessToken &&
+                (await verifyOwner(tokens.accessToken, owner_id, githubFetch));
+              if (!profile) {
+                return null;
+              }
+              const id = String(owner_id);
+              return {
+                user: {
+                  name: 'Beads owner',
+                  email: `github-${id}@users.noreply.github.com`,
+                  emailVerified: true
+                },
+                // Better Auth uses the validated provider ID as the account subject.
+                data: /** @type {GithubProfile} */ ({ ...profile, id })
+              };
+            }
           }
-          const id = String(owner_id);
-          return {
-            user: {
-              name: 'Beads owner',
-              email: `github-${id}@users.noreply.github.com`,
-              emailVerified: true
-            },
-            // Better Auth uses the validated provider ID as the account subject.
-            data: /** @type {GithubProfile} */ ({ ...profile, id })
-          };
-        }
-      }
-    },
+        },
     plugins: [
       oauthProvider(provider_options),
       {
         id: 'beads-token-verifier',
         endpoints: {
+          // Only the adapter below can reach this endpoint. Never forward /auth/*.
+          completeApproval: createAuthEndpoint(
+            '/complete-approval',
+            {
+              method: 'POST',
+              body: z.object({
+                actor: z.string(),
+                tools: z.array(z.string()),
+                oauth_query: z.string()
+              })
+            },
+            async (ctx) => {
+              if (!approval) throw new Error('Approval disabled');
+              const { actor, tools, oauth_query } = ctx.body;
+              const query = new URLSearchParams(oauth_query);
+              const adapter = ctx.context.internalAdapter;
+              const user = await adapter.createUser(
+                {
+                  name: actor,
+                  email: actor + '@hub.invalid',
+                  emailVerified: false
+                },
+                { method: 'anonymous' }
+              );
+              database
+                .prepare('INSERT INTO hub_grants VALUES(?,?,?,?,?)')
+                .run(
+                  user.id,
+                  actor,
+                  query.get('client_id'),
+                  query.get('resource'),
+                  JSON.stringify(tools)
+                );
+              const session = await adapter.createSession(user.id);
+              await setSessionCookie(ctx, { session, user });
+              return ctx.json({ success: true });
+            }
+          ),
           verifyHubToken: createAuthEndpoint.serverOnly(
             {
               method: 'POST',
@@ -271,12 +317,16 @@ export async function createPublicApp(gateway, config) {
   try {
     const migrations = await getMigrations(auth.options);
     await migrations.runMigrations();
+    if (approval)
+      database.exec(
+        'CREATE TABLE IF NOT EXISTS hub_grants(subject TEXT PRIMARY KEY, actor TEXT UNIQUE, client TEXT NOT NULL, audience TEXT NOT NULL, tools TEXT NOT NULL)'
+      );
   } catch {
     database.close();
     throw new Error('OAuth database migration failed');
   }
 
-  const app = createGatewayApp();
+  const app = config.app ?? createGatewayApp();
   const metadata = oauthProviderAuthServerMetadata(auth);
   const metadata_path = '/.well-known/oauth-protected-resource';
   app.get(
@@ -299,7 +349,9 @@ export async function createPublicApp(gateway, config) {
     }
     const message =
       request.path === LOGIN
-        ? 'Sign in with GitHub'
+        ? approval
+          ? 'Request owner approval'
+          : 'Sign in with GitHub'
         : 'Allow this client to use Beads Hub';
     const action = request.path === LOGIN ? LOGIN : CONSENT;
     const callback = new URLSearchParams(query).get('redirect_uri');
@@ -311,6 +363,9 @@ export async function createPublicApp(gateway, config) {
       action === CONSENT && callback && allowed.has(callback)
         ? `<p>Read and update the ${board} board through ${escapeAttribute(callback)}.</p>`
         : '';
+    const allowedOrigins = [...allowed]
+      .map((uri) => new URL(uri).origin)
+      .join(' ');
     const buttons =
       action === LOGIN
         ? `<button>${message}</button>`
@@ -318,9 +373,8 @@ export async function createPublicApp(gateway, config) {
     response
       .set({
         'Cache-Control': 'no-store',
-        'Content-Security-Policy':
-          "default-src 'none'; frame-ancestors 'none'; form-action 'self' https://github.com",
-        'Referrer-Policy': 'no-referrer'
+        'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'; form-action 'self' https://github.com ${allowedOrigins}`,
+        'Referrer-Policy': 'same-origin'
       })
       .type('html')
       .send(
@@ -340,6 +394,56 @@ export async function createPublicApp(gateway, config) {
       return;
     }
     const login = request.path === LOGIN;
+    if (login && approval) {
+      const params = new URLSearchParams(oauth_query);
+      const audience = params.get('resource');
+      if (
+        !audience ||
+        !resources.includes(audience) ||
+        params.getAll('resource').length !== 1
+      )
+        return response.sendStatus(400);
+      const space = audience === home ? 'household' : 'work';
+      const proof = form.get('proof');
+      const nonce = proof ?? randomBytes(32).toString('hex');
+      const digest = createHash('sha256')
+        .update(nonce + '\n' + oauth_query)
+        .digest('hex');
+      response.set({
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy':
+          "default-src 'none'; frame-ancestors 'none'; form-action 'self'",
+        'Referrer-Policy': 'same-origin'
+      });
+      if (!proof) {
+        const url = approval.start(clientAddress(request), digest, space);
+        if (!url) return response.sendStatus(429);
+        return response
+          .type('html')
+          .send(
+            `<meta name="viewport" content="width=device-width"><h1>Connect ${space}</h1><p>Match <strong>${digest.slice(0, 12)}</strong> on the <a href="${url}" target="_blank" rel="noreferrer">owner’s Tailscale device</a>. After approval, continue here.</p><form method="post"><input type="hidden" name="oauth_query" value="${escapeAttribute(oauth_query)}"><input type="hidden" name="proof" value="${nonce}"><button>Continue</button></form>`
+          );
+      }
+      const grant = approval.consume(digest);
+      if (!grant) return response.sendStatus(410);
+      if (grant === 'pending')
+        return response
+          .status(202)
+          .send('Waiting for approval. Go back and press Continue again.');
+      return sendOAuthResponse(
+        await auth.handler(
+          oauthRequest(
+            request,
+            origin,
+            JSON.stringify({ ...grant, oauth_query }),
+            OAUTH_BASE + '/complete-approval',
+            'application/json'
+          )
+        ),
+        response,
+        true
+      );
+    }
     const body = login
       ? { oauth_query, provider: 'github' }
       : { oauth_query, accept: form.get('accept') === 'true' };
@@ -367,6 +471,8 @@ export async function createPublicApp(gateway, config) {
     if (!query.has('resource')) {
       query.set('resource', resource);
     }
+    if (approval && !query.get('prompt')?.split(' ').includes('none'))
+      query.set('prompt', 'login consent');
     const path = OAUTH_BASE + '/oauth2/authorize?' + query;
     await sendOAuthResponse(
       await auth.handler(oauthRequest(request, origin, undefined, path)),
@@ -374,13 +480,14 @@ export async function createPublicApp(gateway, config) {
       true
     );
   });
-  app.get(OAUTH_BASE + '/callback/github', async (request, response) => {
-    await sendOAuthResponse(
-      await auth.handler(oauthRequest(request, origin, undefined)),
-      response,
-      true
-    );
-  });
+  if (!approval)
+    app.get(OAUTH_BASE + '/callback/github', async (request, response) => {
+      await sendOAuthResponse(
+        await auth.handler(oauthRequest(request, origin, undefined)),
+        response,
+        true
+      );
+    });
   app.post(REGISTER, async (request, response) => {
     const raw_body = response.locals.raw_body.toString('utf8');
     try {
@@ -440,6 +547,10 @@ export async function createPublicApp(gateway, config) {
     app.all(path, async (request, response) => {
       /** @type {string | undefined} */
       let client_id;
+      /** @type {string[]|undefined} */
+      let tools;
+      /** @type {string|undefined} */
+      let approvedActor;
       try {
         const token = bearerToken(request);
         if (token) {
@@ -457,22 +568,37 @@ export async function createPublicApp(gateway, config) {
             ACTOR.test(payload.client_id) &&
             !payload.cnf
           ) {
-            const context = await auth.$context;
-            const accounts = await context.internalAdapter.findAccounts(sub);
-            const account = accounts.find(
-              (entry) =>
-                entry.providerId === 'github' &&
-                entry.accountId === String(owner_id)
-            );
-            if (account) {
-              const { accessToken } = await auth.api.getAccessToken({
-                body: { accountId: account.id, userId: sub }
-              });
-              if (
-                accessToken &&
-                (await verifyOwner(accessToken, owner_id, githubFetch))
-              ) {
+            if (approval) {
+              const grant = database
+                .prepare(
+                  'SELECT actor, tools FROM hub_grants WHERE subject=? AND client=? AND audience=?'
+                )
+                .get(sub, payload.client_id, audience);
+              if (grant) {
+                tools = z
+                  .array(z.string())
+                  .parse(JSON.parse(String(grant.tools)));
+                approvedActor = String(grant.actor);
                 client_id = payload.client_id;
+              }
+            } else {
+              const context = await auth.$context;
+              const accounts = await context.internalAdapter.findAccounts(sub);
+              const account = accounts.find(
+                (entry) =>
+                  entry.providerId === 'github' &&
+                  entry.accountId === String(owner_id)
+              );
+              if (account) {
+                const { accessToken } = await auth.api.getAccessToken({
+                  body: { accountId: account.id, userId: sub }
+                });
+                if (
+                  accessToken &&
+                  (await verifyOwner(accessToken, owner_id, githubFetch))
+                ) {
+                  client_id = payload.client_id;
+                }
               }
             }
           }
@@ -494,7 +620,7 @@ export async function createPublicApp(gateway, config) {
         ? config.labels[client_id]
         : `oauth-${client_id}`;
       await serveMcp(request, response, (server) =>
-        register(server, board, actor)
+        register(server, board, approvedActor ?? actor, tools)
       );
     });
   }

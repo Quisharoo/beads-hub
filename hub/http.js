@@ -121,7 +121,9 @@ export function createGatewayApp({
         }
       }
     }
-    const enrolling = request.path === '/enroll';
+    const enrolling =
+      request.path === '/enroll' ||
+      (request.method === 'POST' && request.path === '/oauth/sign-in');
     while (enrollments.length && enrollments[0].at <= now - WINDOW)
       enrollments.shift();
     const count = counts.get(address) ?? 0;
