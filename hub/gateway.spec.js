@@ -590,7 +590,7 @@ test('binds owner consent and tokens to one board', async (t) => {
     result.result.tools.map(
       /** @param {{name:string}} tool */ (tool) => tool.name
     ),
-    ['add', 'list', 'done', 'plan_meal', 'shopping_list']
+    ['add', 'list', 'done', 'plan_meal', 'shopping_list', 'edit', 'reopen']
   );
   for (const name of ['list', 'show', 'done']) {
     const reply = await (
@@ -604,10 +604,7 @@ test('binds owner consent and tokens to one board', async (t) => {
       )
     ).json();
     if (name === 'list')
-      assert.equal(
-        JSON.parse(reply.result.content[0].text).items[0].id,
-        'home-1'
-      );
+      assert.equal(reply.result.structuredContent.items[0].id, 'home-1');
     else assert(reply.error || reply.result.isError);
   }
   const refresh = await fetch(public_base + '/auth/oauth2/token', {
