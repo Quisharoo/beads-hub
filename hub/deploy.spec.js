@@ -111,7 +111,7 @@ esac
    * Runs deploy.sh and resolves when it exits. Rejects, killing the script, if
    * it hangs past HANG_MS or the test is cancelled.
    *
-   * @param {{utc?: string, mode?: string, sha?: string, host?: string, branch?: string, sync?: string, held?: boolean, enable_public?: boolean, enable_board?: boolean}} [options]
+   * @param {{utc?: string, mode?: string, sha?: string, host?: string, branch?: string, sync?: string, held?: boolean, enable_public?: boolean}} [options]
    * @returns {Promise<{status: number | null, signal: NodeJS.Signals | null, stdout: string, stderr: string}>}
    */
   function release({
@@ -122,12 +122,10 @@ esac
     branch = 'main',
     sync = 'inactive',
     held = false,
-    enable_public = false,
-    enable_board = false
+    enable_public = false
   } = {}) {
     const args = [SCRIPT, mode, sha];
     if (enable_public) args.push('--enable-public');
-    if (enable_board) args.push('--enable-board');
     if (held && REAL_FLOCK) {
       args.unshift(
         '-c',
@@ -212,18 +210,6 @@ test('refuses releases on a mismatched Tailscale node', async (t) => {
 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /does not match deploy.env/);
-});
-
-test('applies the private release and warehouse checks to the board opt-in', async (t) => {
-  const { release } = await fixture(t);
-
-  const allowed = await release({ enable_board: true });
-  const guarded = await release({ enable_board: true, sync: 'active' });
-
-  assert.equal(allowed.status, 42);
-  assert.match(allowed.stderr, /reached-repo-check/);
-  assert.equal(guarded.status, 1);
-  assert.match(guarded.stderr, /conflicting sync is active/);
 });
 
 test('refuses releases outside the main checkout', async (t) => {

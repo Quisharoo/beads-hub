@@ -2,8 +2,8 @@
 set -euo pipefail
 
 [[ $# -ge 2 && $# -le 3 && $1 =~ ^(deploy|rollback)$ && $2 =~ ^[0-9a-f]{40}$ &&
-   ( $# == 2 || $3 == --enable-public || $3 == --enable-board ) ]] || {
-  echo 'Usage: deploy.sh (deploy|rollback) <full-main-sha> [--enable-public|--enable-board]' >&2
+   ( $# == 2 || $3 == --enable-public ) ]] || {
+  echo 'Usage: deploy.sh (deploy|rollback) <full-main-sha> [--enable-public]' >&2
   exit 2
 }
 mode=$1 sha=$2 option=${3:-}
@@ -162,25 +162,14 @@ fi
 
 services=(beads-hub-dolt.service beads-hub-core.service beads-hub-automation.service)
 public_unit=beads-hub-public.service
-board_unit=beads-hub-board.service
 backup_unit=beads-hub-backup.service
 timer=beads-hub-backup.timer
 all_units=(beads-hub.slice "${services[@]}" "$public_unit" "$backup_unit" "$timer")
 prior_public_active=0
 prior_public_enabled=0
-prior_board_active=0
-prior_board_enabled=0
 if [[ -n $prior ]]; then
   if systemctl --user is-active --quiet "$public_unit"; then prior_public_active=1; fi
   if systemctl --user is-enabled --quiet "$public_unit"; then prior_public_enabled=1; fi
-  if systemctl --user is-active --quiet "$board_unit"; then prior_board_active=1; fi
-  if systemctl --user is-enabled --quiet "$board_unit"; then prior_board_enabled=1; fi
-fi
-if [[ $option == --enable-board ]]; then
-  [[ -f $release/hub/units/$board_unit ]]
-  if [[ ! -x $release/board/bin/bd ]]; then
-    bash "$release/hub/prepare-board.sh" "$release" "$stage"
-  fi
 fi
 
 restore_prior() {
@@ -194,12 +183,6 @@ restore_prior() {
   if (( prior_public_active )); then
     systemctl --user start "$public_unit" || return
   fi
-  if (( prior_board_enabled )); then
-    systemctl --user enable "$board_unit" || return
-  fi
-  if (( prior_board_active )); then
-    systemctl --user start "$board_unit" || return
-  fi
 }
 
 switch_release() {
@@ -207,11 +190,6 @@ switch_release() {
   for unit in "${all_units[@]}"; do
     install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
   done
-  if [[ -f $root/$target/hub/units/$board_unit ]]; then
-    install -m 644 "$root/$target/hub/units/$board_unit" "$units/$board_unit" || return
-  else
-    rm -f -- "$units/$board_unit" || return
-  fi
   ln -sf "$target" "$stage/current" || return
   mv -Tf "$stage/current" "$root/current" || return
   systemctl --user daemon-reload
@@ -222,9 +200,6 @@ rollback_activation() {
   trap - EXIT
   if (( status != 0 )); then
     echo 'Activation failed. Restoring the previous release.' >&2
-    if [[ -f $units/$board_unit ]]; then
-      systemctl --user disable --now "$board_unit" || true
-    fi
     systemctl --user stop "$timer" "$backup_unit" "$public_unit" "${services[@]}" || true
     if [[ -n $prior ]]; then
       if ! restore_prior; then
@@ -233,7 +208,6 @@ rollback_activation() {
     else
       systemctl --user disable "$timer" "$public_unit" "${services[@]}" || true
       for unit in "${all_units[@]}"; do rm -f -- "$units/$unit"; done
-      rm -f -- "$units/$board_unit"
       rm -f -- "$root/current"
       systemctl --user daemon-reload
     fi
@@ -247,9 +221,6 @@ check_release_conflicts
 for unit in "${all_units[@]}"; do [[ -f $release/hub/units/$unit ]]; done
 trap rollback_activation EXIT
 
-if [[ -f $units/$board_unit ]]; then
-  systemctl --user disable --now "$board_unit"
-fi
 switch_release "releases/$sha"
 systemctl --user stop "$timer" "$backup_unit"
 if [[ $option != --enable-public ]]; then
@@ -290,13 +261,6 @@ automation_status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
   'http://127.0.0.1:18133/tools/ready')
 [[ $automation_status == 401 ]]
 systemctl --user start "$backup_unit"
-if [[ $option == --enable-board ]]; then
-  bash "$release/hub/connect-board.sh"
-  systemctl --user start "$board_unit"
-  curl --retry 5 --retry-connrefused --retry-delay 1 -fsS \
-    'http://127.0.0.1:18134/healthz' >/dev/null
-  systemctl --user enable "$board_unit"
-fi
 systemctl --user enable "${services[@]}" "$timer"
 printf '%s\n' "$sha" > "$stage/deployed"
 mv -Tf "$stage/deployed" "$root/deployed"

@@ -9,7 +9,6 @@ checkout.
 | 18131             | Beads v1.3.4 HTTP      | Tailnet HTTPS on 10000 |
 | 18132             | MCP and OAuth          | Funnel HTTPS on 443    |
 | 18133             | Scoped automation HTTP | Tailnet HTTPS on 10443 |
-| 18134             | Optional Beads browser | Tailnet HTTPS on 8446  |
 
 Core tokens grant every upstream operation, including delete and sweep. CLI
 actors are caller asserted. Restrict core access to trusted CLI clients with
@@ -35,11 +34,10 @@ missing lock file is skipped. Existing locks are probed read-only with
 | Public     |      192M |      25% |
 | Automation |      128M |      25% |
 | Backup     |      256M |      25% |
-| Board      |      192M |      25% |
 
-All units run in `beads-hub.slice` with a shared `MemoryMax=1344M` (1.3125 GiB).
-The resident unit ceilings with the board enabled add up to 1344 MiB. A
-concurrent backup shares that budget with the resident services.
+All units run in `beads-hub.slice` with a shared `MemoryMax=1152M`. The private
+resident unit ceilings add up to 1152 MiB. A concurrent backup shares that
+budget with the resident services.
 
 ## Local checks
 
@@ -92,8 +90,7 @@ dependencies from `hub/package-lock.json`.
    original clone path, `~/code/beads-agent-control`. The script fetches
    `origin/main` again before accepting the requested full SHA. The default
    starts Dolt, core, automation, a backup and the nightly timer. The public
-   unit is installed, stopped and disabled. The optional board also defaults to
-   off.
+   unit is installed, stopped and disabled.
 
    ```bash
    cd ~/code/beads-agent-control
@@ -127,50 +124,6 @@ dependencies from `hub/package-lock.json`.
    state in `~/.local/state/beads-hub/oauth/oauth.sqlite`. The same explicit
    public flag is required to keep MCP enabled on rollback. An activation
    failure restores the prior public unit state.
-
-## Optional tailnet browser
-
-Pass `--enable-board` as the release option on a deploy or rollback. Use it in
-place of `--enable-public`. The release installs upstream beads-ui 0.12.6 from
-the integrity-locked npm dependency with lifecycle scripts disabled. It restores
-the frontend source from the installed package's source map, applies the
-version-specific [patch](../hub/board/unsupported-http.patch), and rebuilds the
-bundle with locked esbuild. A patch or build failure stops release preparation
-before activation. The upstream MIT license stays in the package. The release
-checks the Linux amd64 Beads 1.4.0-rc.4 archive against a pinned SHA-256 before
-installing the separate board client. The core stays on Beads 1.3.4.
-
-Deployment creates a dedicated board credential on the hub host and registers it
-under the same lock used for core-token maintenance. The board client reads it
-locally and connects to the loopback core API in a project-pinned workspace
-under `~/.local/state/beads-hub/board-workspace`. Mutations use actor
-`beads-board`. Disabling the unit preserves its local connection and credential
-for the next opt-in.
-
-After the unit passes its loopback health check, compare Serve and Funnel status
-before and after adding the dedicated private route.
-
-```bash
-sudo -n tailscale serve status
-sudo -n tailscale funnel status
-sudo -n tailscale serve --bg --https=8446 http://127.0.0.1:18134
-sudo -n tailscale serve status
-sudo -n tailscale funnel status
-```
-
-Open `https://<hub-dns-name>:8446/` and select **Issues** to list and edit hub
-tasks. The board has no app login. Any device permitted to reach the route by
-tailnet policy can edit or delete issues. The service checks the browser
-WebSocket origin and accepts page requests on the configured host and local
-health address. Keep this route tailnet-only.
-
-When the core reports that it lacks `blocked.list`, the **Board** tab labels
-dependency blockage as unavailable and keeps issues explicitly set to Blocked in
-that lane. When the HTTP backend reports that it lacks epic eligibility, the
-**Epics** tab lists epic records and labels progress and close eligibility as
-unavailable. Other load errors still appear as errors. For edits made elsewhere,
-reload the page to fetch fresh data. To remove the board route independently of
-a release, run `sudo -n tailscale serve --https=8446 off`.
 
 ## Optional public MCP release
 

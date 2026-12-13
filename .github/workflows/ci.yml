@@ -26,8 +26,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             hub/package-lock.json
-            hub/board/package-lock.json
-      - name: Install root, hub and board
+      - name: Install root and hub
         run: npm run setup
       # npm run all owns the list of checks; Node 22 only reruns the tests.
       - name: Check

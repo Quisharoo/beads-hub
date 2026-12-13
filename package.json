@@ -7,14 +7,14 @@
     "node": ">=22.16.0"
   },
   "scripts": {
-    "setup": "npm ci && npm ci --prefix hub --ignore-scripts && npm ci --prefix hub/board --include=dev --ignore-scripts",
+    "setup": "npm ci && npm ci --prefix hub --ignore-scripts",
     "all": "npm run check:secrets && npm run lint && npm run tsc && npm run prettier:check && npm run test:hub",
     "tsc": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint hub scripts",
     "prettier:write": "prettier --write .",
     "prettier:check": "prettier --check .",
     "check:secrets": "node scripts/scan-secrets.js",
-    "test:hub": "node --test hub/*.spec.js hub/board/*.spec.js scripts/*.spec.js",
+    "test:hub": "node --test hub/*.spec.js scripts/*.spec.js",
     "hub:status": "bash hub/status.sh"
   },
   "devDependencies": {
