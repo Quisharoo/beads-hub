@@ -261,7 +261,9 @@ fi
 automation_status=$(curl --retry 5 --retry-connrefused --retry-delay 1 -sS -o /dev/null -w '%{http_code}' -X POST \
   'http://127.0.0.1:18133/tools/ready')
 [[ $automation_status == 401 ]]
-if [[ -f $config/enroll.json ]]; then
+# Only older rollback targets lack the enrollment listener. Every new
+# deployment with enrollment configured must pass both probes.
+if [[ -f $config/enroll.json && ( $mode == deploy || -f $release/hub/enroll.js ) ]]; then
   curl -fsS http://127.0.0.1:18135/install | bash -n
   [[ $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18135/v0/beads/context) == 401 ]]
 fi
