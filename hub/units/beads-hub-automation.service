@@ -5,6 +5,9 @@ Wants=beads-hub-household.service
 After=beads-hub-core.service beads-hub-household.service
 
 [Service]
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=15s
 WorkingDirectory=%h/services/beads-hub/current
 Environment=BEADS_CONFIG_DIR=%h/.config/beads-hub
 ExecStart=%h/services/beads-hub/current/node %h/services/beads-hub/current/hub/hub.js automation
