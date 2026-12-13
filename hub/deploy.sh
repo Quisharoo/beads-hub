@@ -251,8 +251,10 @@ check_release_conflicts
 for unit in "${all_units[@]}"; do [[ -f $release/hub/units/$unit ]]; done
 trap rollback_activation EXIT
 
-switch_release "releases/$sha"
+# Stop the timer while its installed unit files still exist; the target release
+# may not ship them.
 stop_reclaim
+switch_release "releases/$sha"
 systemctl --user stop "$timer" "$backup_unit"
 if [[ $option != --enable-public ]]; then
   systemctl --user disable --now "$public_unit"
