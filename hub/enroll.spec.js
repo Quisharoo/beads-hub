@@ -84,7 +84,7 @@ echo 'test-client workspace context ready.list issues.update' > "$out"
 `,
     { mode: 0o700 }
   );
-  await writeFile(join(bin, 'sleep'), '#!/bin/bash\\nexit 0\\n', {
+  await writeFile(join(bin, 'sleep'), '#!/bin/bash\nexit 0\n', {
     mode: 0o700
   });
   for (let i = 0; i < 2; i++) {
