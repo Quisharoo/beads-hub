@@ -4,8 +4,7 @@ A private, central, auditable job board for a fleet of AI coding agents, so they
 
 ## use
 
-The [hub runbook](docs/beads-hub.md) sets up the hub host: binaries, secrets,
-release, Tailscale routes, backups and the optional public MCP endpoint.
+Set up the host with the [hub runbook](docs/beads-hub.md).
 
 Replace `hub.example.test` with the owner's host. In a restricted cloud environment,
 allow that host, `github.com` and `release-assets.githubusercontent.com` on HTTPS
@@ -16,12 +15,13 @@ installer=$(curl -qfsS https://hub.example.test/install) && bash -c "$installer"
 ```
 
 For a [verified dry run](docs/beads-hub.md#verify-the-installer), use `/install/v2`.
-Its SHA-256 is `05a5681f35db25f00231dc1a26029206ce42a8a8783604801783d5e6725a9346`.
+Its SHA-256 is `0c73ec7b6a6d964ec892795a6ae2ff3b95a3abf72a9a76416777d1b9ab91fbff`.
 
 The owner checks the machine name and code on the private link and taps
 **Approve** within ten minutes. Set `BEADS_CLIENT_NAME` to override the hostname.
 Agents can use `bash -c "$installer" install --no-wait` and rerun after exit 75.
-The same key resumes approval. Existing clients need no new approval.
+Reruns reuse the key. For [cloud containers](docs/beads-hub.md#cloud-containers),
+save the approved key as `BEADS_CLOUD_TOKEN` and run the installer at startup.
 
 `bdh health` reads one ready item and reports access, versions and metrics.
 Use `bdh self-check --verbose` for all scopes. Write means issue updates.

@@ -39,6 +39,12 @@ network_error() {
   echo "Cannot reach $1. Allow $1 in the cloud environment's allowed domains, check HTTPS and rerun." >&2
   exit 1
 }
+cloud_key=${BEADS_CLOUD_TOKEN-}
+if [[ ${BEADS_CLOUD_TOKEN+x} && ! $cloud_key =~ ^[a-f0-9]{64}$ ]]; then
+  echo 'Invalid BEADS_CLOUD_TOKEN. Save the approved cloud key as a secret.' >&2
+  exit 1
+fi
+unset BEADS_CLOUD_TOKEN
 install -d -m 700 "$config" "$client"
 mkdir -p "$bin"
 stage=$(mktemp -d "$config/.connect.XXXXXXXX")
@@ -56,10 +62,17 @@ fi
 pending="$config/enrolling.token"
 if [[ -f ${files[0]} ]]; then
   token_file=${files[0]}
+  if [[ -n $cloud_key && $(cat "$token_file") != "$cloud_key" ]]; then
+    echo 'BEADS_CLOUD_TOKEN conflicts with the installed client. Use a fresh home directory.' >&2
+    exit 1
+  fi
   if grep -Fq "https://$host:10000" "$client/.beads/http_target.json" 2>/dev/null &&
     curl -qsS --max-time 4 "https://$host:10000/identity" >/dev/null 2>&1; then
     endpoint=$host:10000
   fi
+elif [[ -n $cloud_key ]]; then
+  token_file=$stage/cloud
+  printf '%s\n' "$cloud_key" > "$token_file"
 else
   token_file=$pending
   if [[ ! -f $pending ]]; then
@@ -112,7 +125,9 @@ if [[ $status == 401 && $token_file == "$pending" ]]; then
 fi
 if [[ $status != 200 ]]; then
   case $status in
-    401) if [[ $token_file == "$pending" ]]; then
+    401) if [[ -n $cloud_key ]]; then
+           echo 'BEADS_CLOUD_TOKEN refused. Check the environment secret and revocation with the owner.' >&2
+         elif [[ $token_file == "$pending" ]]; then
            echo 'No approval received before expiry. Rerun for a new link and have the owner check the code.' >&2
          else echo 'Stored machine token refused. Ask the owner to check revocation or restore access.' >&2; fi ;;
     403) network_error "$endpoint" ;;
@@ -123,7 +138,14 @@ if [[ $status != 200 ]]; then
 fi
 read -r name project_id _ <<< "$(cat "$stage/identity")"
 [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$ && -n $project_id ]] || { echo "Invalid identity response. Check the hub URL and cloud allowlist for $host." >&2; exit 1; }
-if [[ $token_file == "$pending" ]]; then
+if [[ -n $cloud_key && $name != cloud-?* ]]; then
+  echo 'BEADS_CLOUD_TOKEN must belong to a cloud- client.' >&2
+  exit 1
+fi
+if [[ $token_file == "$stage/cloud" ]]; then
+  token_file="$config/$name.gateway.token"
+  ln "$stage/cloud" "$token_file"
+elif [[ $token_file == "$pending" ]]; then
   token_file="$config/$name.gateway.token"
   mv "$pending" "$token_file"
 fi
