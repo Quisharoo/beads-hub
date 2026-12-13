@@ -36,6 +36,18 @@ agents to the checkout's local `.beads` database. Put Node.js, Python 3 and
 `bdh health` reads one ready item and reports access, versions and metrics. Use
 `bdh self-check --verbose` for all scopes. Write means issue updates.
 
+To require a done-when on every `bdh create` from this machine, turn on the
+native Beads create validation:
+
+```sh
+touch ~/.local/share/beads-hub/client/.beads/config.yaml
+bdh config set validation.on-create error
+```
+
+Creates then need `--acceptance`, and bugs need a `## Steps to Reproduce`
+section. It runs in the client, so MCP and raw HTTP creates are not checked. Use
+`warn` to try it first, or `none` to turn it off.
+
 ## Private network install
 
 Set `BEADS_HUB_SSH_TARGET` and `BEADS_HUB_HOST`, then run
