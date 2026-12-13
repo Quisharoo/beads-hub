@@ -138,7 +138,7 @@ if [[ $mode == deploy ]]; then
     node_path=$(realpath "$(command -v node)")
     "$node_path" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 16)) process.exit(1)'
     mkdir "$stage/release"
-    git -C "$repo" archive "$sha" hub scripts | tar -xf - -C "$stage/release"
+    git -C "$repo" archive "$sha" hub scripts docs/client.md | tar -xf - -C "$stage/release"
     (
       cd "$stage/release"
       npm ci --prefix hub --omit=dev --ignore-scripts --no-audit --no-fund
@@ -156,6 +156,28 @@ if [[ $mode == deploy ]]; then
   fi
 fi
 [[ -f $release/.prepared ]]
+if [[ $mode == deploy && -f $config/enroll.json ]]; then
+  installer_sha=$(sed -nE 's/^  printf .* ([a-f0-9]{64}) .*/\1/p' "$release/docs/client.md")
+  [[ $installer_sha =~ ^[a-f0-9]{64}$ ]]
+  consumers="$config/cloud-hook-repos"
+  [[ -f $consumers ]] || {
+    echo 'List cloud hook consumers (owner/repo per line) in cloud-hook-repos. Use an empty file for none.' >&2
+    exit 1
+  }
+  "$release/node" "$release/scripts/beads-agent-setup.js" print-cloud-hook > "$stage/expected-hook"
+  while IFS= read -r consumer || [[ -n $consumer ]]; do
+    [[ $consumer =~ ^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || {
+      echo 'Invalid owner/repo in cloud-hook-repos.' >&2
+      exit 1
+    }
+    gh api -H 'Accept: application/vnd.github.raw+json' \
+      "repos/$consumer/contents/.claude/hooks/beads-cloud.py?ref=main" </dev/null > "$stage/current-hook"
+    cmp -s "$stage/expected-hook" "$stage/current-hook" || {
+      echo "Stale cloud hook in $consumer. Land the generated .claude/hooks/beads-cloud.py before deploying." >&2
+      exit 1
+    }
+  done < "$consumers"
+fi
 prior=
 if [[ -L $root/current ]]; then
   prior=$(readlink "$root/current")
@@ -300,7 +322,7 @@ if [[ -f $config/enroll.json && ( $mode == deploy || -f $release/hub/enroll.js )
   curl -fsS http://127.0.0.1:18135/install | bash -n
   if [[ $mode == deploy ]]; then
     curl -fsS http://127.0.0.1:18135/install/v2 -o "$stage/installer"
-    printf '%s  %s\n' 966a2f1fc94c73ae4a60382f4c860d5a3c4009641288181a35bb7c7c87097a5a "$stage/installer" | sha256sum --check
+    printf '%s  %s\n' "$installer_sha" "$stage/installer" | sha256sum --check
   fi
   [[ $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18135/v0/beads/context) == 401 ]]
 fi

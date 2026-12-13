@@ -57,7 +57,7 @@ import sys
 home = Path.home()
 config = home / ".config/beads-hub"
 binary = home / ".local/bin/bdh"
-digest = "2bebb409e08ca975d652935cff67d782eeb4fc3d3a42576e91b95b30897bb0e3"
+digest = "b218553fd690225353167df236944fd11b7e130e4bccff038705e103b84eada0"
 
 
 def install():
@@ -71,9 +71,12 @@ def install():
             return
         env = os.environ.copy()
         key = env.pop("BEADS_CLOUD_TOKEN")
+        download = env.copy()
+        if proxy := env.get("BEADS_HUB_PROXY"):
+            download.update(https_proxy=proxy, HTTPS_PROXY=proxy, no_proxy="", NO_PROXY="")
         script = subprocess.check_output(
             ["curl", "-qfsS", "--max-time", "15", f"https://{host}/install/v2"],
-            env=env,
+            env=download,
         )
         own = b"${setupDigest}  beads-agent-setup.js"
         if script.count(own) != 1:
@@ -358,7 +361,9 @@ function runHook(agent, event) {
 
 const [action, agent, event, ...extra] = process.argv.slice(2);
 try {
-  if (action === 'setup' && agent === undefined) {
+  if (action === 'print-cloud-hook') {
+    process.stdout.write(CLOUD_SCRIPT);
+  } else if (action === 'setup' && agent === undefined) {
     setup();
   } else if (
     action === 'agent-hook' &&

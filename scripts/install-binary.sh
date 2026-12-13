@@ -26,7 +26,14 @@ if [[ ! $version =~ ^bd\ version\ 1\.4\.0-rc\.4([[:space:]]|$) ]]; then
   if command -v sha256sum >/dev/null; then check=(sha256sum); else check=(shasum -a 256); fi
   archive="beads_1.4.0-rc.4_${platform}.tar.gz"
   curl -qfsSL --retry 2 --max-time 180 "https://github.com/gastownhall/beads/releases/download/v1.4.0-rc.4/$archive" -o "$stage/$archive" || { echo "Allow github.com and release-assets.githubusercontent.com on HTTPS and retry." >&2; exit 1; }
-  (cd "$stage" && printf '%s  %s\n' "$sha" "$archive" | "${check[@]}" -c - && tar -xzf "$archive" bd)
+  (cd "$stage" && printf '%s  %s\n' "$sha" "$archive" | "${check[@]}" -c - && tar --no-same-owner -xzf "$archive" bd)
   install -m 755 "$stage/bd" "$bin/bd-hub"
 fi
 (cd "$client" && "$bin/bd-hub" metrics off >/dev/null)
+# curl and Go prefer different cases. Scope the override to hub traffic.
+use_hub_proxy() {
+  if [[ -n ${BEADS_HUB_PROXY:-} ]]; then
+    export HTTPS_PROXY="$BEADS_HUB_PROXY" https_proxy="$BEADS_HUB_PROXY"
+    unset NO_PROXY no_proxy
+  fi
+}

@@ -55,6 +55,27 @@ const assets = [
   'beads-close-merged'
 ];
 
+/** @param {string} [host] */
+export async function renderInstaller(host = '${BEADS_HUB_HOST:-}') {
+  const template = await readFile(new URL('install.sh', scripts), 'utf8');
+  const binary = await readFile(new URL('install-binary.sh', scripts), 'utf8');
+  const wrapper = await readFile(
+    new URL('install-wrapper.sh', scripts),
+    'utf8'
+  );
+  const manifest = await Promise.all(
+    assets.map(async (file) => {
+      const bytes = await readFile(new URL(file, scripts));
+      return createHash('sha256').update(bytes).digest('hex') + '  ' + file;
+    })
+  );
+  return template
+    .replace('# CLIENT_DIGESTS', manifest.join('\n'))
+    .replace('# INSTALL_WRAPPER', () => wrapper)
+    .replace('HUB_HOST_PLACEHOLDER', host)
+    .replace('# INSTALL_BINARY', () => binary);
+}
+
 /**
  * @param {Express} app
  * @param {string} directory
@@ -115,31 +136,9 @@ export function enrollment(
   identityRoute(app, directory, project);
   mountCli(app, directory, project);
   app.get(['/install', '/install/v2'], async (req, res) => {
-    const template = await readFile(new URL('install.sh', scripts), 'utf8');
-    const binary = await readFile(
-      new URL('install-binary.sh', scripts),
-      'utf8'
-    );
-    const wrapper = await readFile(
-      new URL('install-wrapper.sh', scripts),
-      'utf8'
-    );
-    const manifest = await Promise.all(
-      assets.map(async (file) => {
-        const bytes = await readFile(new URL(file, scripts));
-        return createHash('sha256').update(bytes).digest('hex') + '  ' + file;
-      })
-    );
-    res.type('text').send(
-      template
-        .replace('# CLIENT_DIGESTS', manifest.join('\n'))
-        .replace('# INSTALL_WRAPPER', () => wrapper)
-        .replace(
-          'HUB_HOST_PLACEHOLDER',
-          req.path === '/install' ? host : '${BEADS_HUB_HOST:-}'
-        )
-        .replace('# INSTALL_BINARY', () => binary)
-    );
+    res
+      .type('text')
+      .send(await renderInstaller(req.path === '/install' ? host : undefined));
   });
   app.get('/client/:file', async (req, res) => {
     const file = req.params.file;
