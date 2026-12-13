@@ -2,4 +2,4 @@
 Description=Shared memory budget for Beads Hub
 
 [Slice]
-MemoryMax=1344M
+MemoryMax=1152M
