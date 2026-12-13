@@ -16,7 +16,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { enrollment, listenPrivate } from './enroll.js';
+import {
+  NO_CONVENTIONS,
+  clientRelease,
+  enrollment,
+  listenPrivate
+} from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
 
 test('one-time enrollment separates public requests from owner consent', async (t) => {
@@ -155,7 +160,7 @@ fi
 if [[ $out == */identity ]]; then
   if [[ -e $HOME/approved || -n \${EXPECTED_KEY:-} ]]; then echo 200; else echo 401; fi
 fi
-echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core=\${TEST_CORE:-1.3.4}" > "$out"
+echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core=\${TEST_CORE:-1.3.4} client=\${TEST_RELEASE:-}" > "$out"
 `,
     { mode: 0o700 }
   );
@@ -170,7 +175,8 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     HTTPS_PROXY: 'http://default.test',
     no_proxy: '*',
     NO_PROXY: '*',
-    BEADS_CLIENT_NAME: 'workstation'
+    BEADS_CLIENT_NAME: 'workstation',
+    TEST_RELEASE: await clientRelease()
   };
   const key = randomBytes(32).toString('hex');
   const cloud = (value = key, expected = '', name = 'cloud-default') =>
@@ -349,6 +355,26 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   });
   assert.equal(mismatch.status, 1);
   assert.match(mismatch.stderr, /version=mismatch/);
+  const timed = spawnSync(join(bin, 'bdh'), ['health'], {
+    env,
+    encoding: 'utf8'
+  });
+  assert.equal(timed.status, 0, timed.stderr);
+  assert.match(timed.stdout, / wrapper=current$/m);
+  assert.match(
+    timed.stderr,
+    /^timing identity=\d+\.\d\ds local=\d+\.\d\ds ready=\d+\.\d\ds$/m
+  );
+  const stale = spawnSync(join(bin, 'bdh'), ['health'], {
+    env: { ...env, TEST_RELEASE: 'newer' },
+    encoding: 'utf8'
+  });
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stdout, / wrapper=stale$/m);
+  assert.match(
+    stale.stderr,
+    /wrapper=stale .*curl -qfsS https:\/\/hub\.example\.test\/install\)/
+  );
   const token = randomBytes(32).toString('hex');
   const digest = createHash('sha256').update(token).digest('hex');
   const headers = { Authorization: 'Bearer ' + token };
@@ -551,4 +577,48 @@ test('enrollment budgets group networks, preserve retries and evict oldest', asy
     ).status,
     410
   );
+});
+
+test('the hub serves its own join guide and owner conventions', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'join-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const token = randomBytes(32).toString('hex');
+  const sha256 = createHash('sha256').update(token).digest('hex');
+  await writeFile(
+    join(directory, 'cli.json'),
+    JSON.stringify({ laptop: { sha256, tools: ['context'] } })
+  );
+  const privateApp = createGatewayApp();
+  privateApp.locals.coreVersion = '1.3.4';
+  const app = enrollment(privateApp, directory, 'workspace', {
+    host: 'hub.owner.test',
+    owner: 'operator@example.test'
+  });
+  const server = createGatewayServer(app).listen(0, LOOPBACK);
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr === 'object');
+  const gateway = 'http://' + LOOPBACK + ':' + addr.port;
+
+  const guide = await (await fetch(gateway + '/join')).text();
+  assert.match(guide, /export BEADS_HUB_HOST=hub\.owner\.test/);
+  assert.ok(!guide.includes('hub.example.test'));
+  assert.match(guide, /bdh conventions/);
+
+  const headers = { Authorization: 'Bearer ' + token };
+  assert.equal((await fetch(gateway + '/conventions')).status, 401);
+  const none = await fetch(gateway + '/conventions', { headers });
+  assert.equal(none.status, 404);
+  assert.equal(await none.text(), NO_CONVENTIONS);
+  await copyFile(
+    new URL('conventions.md.example', import.meta.url),
+    join(directory, 'conventions.md')
+  );
+  const published = await fetch(gateway + '/conventions', { headers });
+  assert.equal(published.status, 200);
+  assert.match(await published.text(), /^# Conventions/);
 });

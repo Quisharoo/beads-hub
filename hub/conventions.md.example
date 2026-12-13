@@ -1,0 +1,6 @@
+# Conventions
+
+- Priority: P1 users hit now, P2 red CI or agent friction, P3 polish, P4 nice to have.
+- Labels: one area (for example `app`, `ci`, `ops`) plus a source when known.
+- Type: start incidents as `task`; switch to `bug` once triage finds a defect.
+- Every create needs `--acceptance "<done when>"`.

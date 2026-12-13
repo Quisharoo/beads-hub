@@ -55,14 +55,37 @@ const assets = [
   'beads-close-merged'
 ];
 
+const releaseFiles = [
+  'install.sh',
+  'install-binary.sh',
+  'install-wrapper.sh',
+  ...assets
+];
+
+/**
+ * One digest over every client file. The installed bdh keeps the digest it
+ * was built from, so health can tell a machine its wrapper is out of date.
+ */
+export async function clientRelease() {
+  const hash = createHash('sha256');
+  for (const file of releaseFiles) {
+    const bytes = await readFile(new URL(file, scripts), 'utf8');
+    // The setup script pins the installer, which embeds this digest. Hash it
+    // without that pin, as refresh-installer.js does, to avoid a cycle.
+    hash
+      .update(file + '\0')
+      .update(bytes.replace(/(?<=^digest = ")[a-f0-9]{64}/m, '0'.repeat(64)));
+  }
+  return hash.digest('hex');
+}
+
 /** @param {string} [host] */
 export async function renderInstaller(host = '${BEADS_HUB_HOST:-}') {
   const template = await readFile(new URL('install.sh', scripts), 'utf8');
   const binary = await readFile(new URL('install-binary.sh', scripts), 'utf8');
-  const wrapper = await readFile(
-    new URL('install-wrapper.sh', scripts),
-    'utf8'
-  );
+  const wrapper = (
+    await readFile(new URL('install-wrapper.sh', scripts), 'utf8')
+  ).replace('CLIENT_RELEASE_PLACEHOLDER', await clientRelease());
   const manifest = await Promise.all(
     assets.map(async (file) => {
       const bytes = await readFile(new URL(file, scripts));
@@ -95,19 +118,68 @@ export function identityRoute(app, directory, project) {
         .send(
           'Invalid CLI credential. Rerun the installer or ask the owner to restore access.'
         );
-    return res
-      .type('text')
-      .send(
-        [
-          client.actor,
-          project,
-          ...client.tools,
-          ...(req.query.versions === '1'
-            ? ['core=' + app.locals.coreVersion]
-            : [])
-        ].join(' ')
-      );
+    return res.type('text').send(
+      [
+        client.actor,
+        project,
+        ...client.tools,
+        // Version 1 clients parse everything after core= as the version.
+        ...(req.query.versions === '1' || req.query.versions === '2'
+          ? ['core=' + app.locals.coreVersion]
+          : []),
+        ...(req.query.versions === '2'
+          ? ['client=' + (await clientRelease())]
+          : [])
+      ].join(' ')
+    );
   });
+}
+
+/**
+ * Owner-written conventions (labels, priorities, areas) for this hub. Agents
+ * read them with `bdh conventions` before filing work.
+ *
+ * @param {Express} app
+ * @param {string} directory
+ */
+export function conventionsRoute(app, directory) {
+  app.get('/conventions', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (
+      !(await authenticate(join(directory, 'cli.json'), bearerToken(req), true))
+    )
+      return res
+        .status(401)
+        .send(
+          'Invalid CLI credential. Rerun the installer or ask the owner to restore access.'
+        );
+    const text = await readFile(
+      join(directory, 'conventions.md'),
+      'utf8'
+    ).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (text === undefined)
+      return res.status(404).type('text').send(NO_CONVENTIONS);
+    return res.type('text/markdown').send(text);
+  });
+}
+
+export const NO_CONVENTIONS =
+  'This hub publishes no conventions. Ask the owner to add conventions.md to the hub config directory.\n';
+
+/**
+ * The client guide with this hub's DNS name filled in, so the owner can hand
+ * out one link instead of a name, a guide and a convention list.
+ *
+ * @param {string} host
+ */
+export async function renderJoin(host) {
+  const guide = await readFile(
+    new URL('../docs/client.md', import.meta.url),
+    'utf8'
+  );
+  return guide.replaceAll('hub.example.test', host);
 }
 
 /**
@@ -134,7 +206,11 @@ export function enrollment(
   const app = createGatewayApp();
   app.locals.coreVersion = privateApp.locals.coreVersion;
   identityRoute(app, directory, project);
+  conventionsRoute(app, directory);
   mountCli(app, directory, project);
+  app.get('/join', async (req, res) => {
+    res.type('text/markdown').send(await renderJoin(host));
+  });
   app.get(['/install', '/install/v2'], async (req, res) => {
     res
       .type('text')
