@@ -87,8 +87,9 @@ dependencies from `hub/package-lock.json`.
    token from at least 32 random bytes, hex encoded. Use an empty JSON object
    for automation until a client exists.
 
-3. SSH to the hub host, then deploy manually from the beads-agent-control
-   checkout on `main` with the canonical GitHub remote. The script fetches
+3. SSH to the hub host, then deploy manually from the beads-hub checkout on
+   `main` with the canonical GitHub remote. The host keeps that checkout at its
+   original clone path, `~/code/beads-agent-control`. The script fetches
    `origin/main` again before accepting the requested full SHA. The default
    starts Dolt, core, automation, a backup and the nightly timer. The public
    unit is installed, stopped and disabled. The optional board also defaults to

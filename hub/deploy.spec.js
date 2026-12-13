@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmod,
   mkdir,
@@ -18,9 +18,27 @@ import { fileURLToPath } from 'node:url';
 
 /** @import { TestContext } from 'node:test' */
 
+/**
+ * Runs one release at a time; a held-lock run must not race another holder.
+ *
+ * @template T, R
+ * @param {T[]} items
+ * @param {(item: T) => Promise<R>} run
+ */
+async function inSequence(items, run) {
+  /** @type {R[]} */
+  const results = [];
+  for (const item of items) results.push(await run(item));
+  return results;
+}
+
 const SCRIPT = fileURLToPath(new URL('deploy.sh', import.meta.url));
 const SHA = 'a'.repeat(40);
 const REAL_FLOCK = spawnSync('flock', ['--version']).status === 0;
+// Bounds a hung deploy.sh only. A run finishes when the script exits, so a
+// slow machine never fails a run that would pass; this just stops a hang from
+// holding CI until the job times out.
+const HANG_MS = 120_000;
 
 /** @param {TestContext} t */
 async function fixture(t) {
@@ -90,7 +108,11 @@ esac
   }
 
   /**
+   * Runs deploy.sh and resolves when it exits. Rejects, killing the script, if
+   * it hangs past HANG_MS or the test is cancelled.
+   *
    * @param {{utc?: string, mode?: string, sha?: string, host?: string, branch?: string, sync?: string, held?: boolean, enable_public?: boolean, enable_board?: boolean}} [options]
+   * @returns {Promise<{status: number | null, signal: NodeJS.Signals | null, stdout: string, stderr: string}>}
    */
   function release({
     utc = '0900',
@@ -114,9 +136,8 @@ esac
         lock
       );
     }
-    return spawnSync('bash', args, {
-      encoding: 'utf8',
-      timeout: 3000,
+    const child = spawn('bash', args, {
+      signal: AbortSignal.any([t.signal, AbortSignal.timeout(HANG_MS)]),
       env: {
         HOME: home,
         PATH: bin + ':' + process.env.PATH,
@@ -129,6 +150,16 @@ esac
         TEST_LOCK_HELD: held ? '1' : '0'
       }
     });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk));
+    child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+    return new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (status, signal) =>
+        resolve({ status, signal, stdout, stderr })
+      );
+    });
   }
   return { config, deploy_config, lock, root, release, stub, stubRepo };
 }
@@ -137,7 +168,7 @@ test('refuses releases when deploy.env is missing', async (t) => {
   const { deploy_config, release } = await fixture(t);
   await unlink(deploy_config);
 
-  const result = release();
+  const result = await release();
 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /mode 0600 deploy.env/);
@@ -147,7 +178,7 @@ test('refuses releases when deploy.env is readable by other users', async (t) =>
   const { deploy_config, release } = await fixture(t);
   await chmod(deploy_config, 0o644);
 
-  const result = release();
+  const result = await release();
 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /mode 0600 deploy.env/);
@@ -157,7 +188,7 @@ test('allows private releases without public settings and validates the public o
   const { deploy_config, release } = await fixture(t);
 
   for (const mode of ['deploy', 'rollback']) {
-    assert.equal(release({ mode }).status, 42);
+    assert.equal((await release({ mode })).status, 42);
   }
 
   const host = await readFile(deploy_config, 'utf8');
@@ -165,19 +196,19 @@ test('allows private releases without public settings and validates the public o
   const owner = 'BEADS_GITHUB_OWNER_ID=' + String(1) + '\n';
   for (const settings of [url, owner]) {
     await writeFile(deploy_config, host + settings);
-    const result = release({ enable_public: true });
+    const result = await release({ enable_public: true });
     assert.equal(result.status, 2);
     assert.match(result.stderr, /--enable-public requires/);
   }
 
   await writeFile(deploy_config, host + url + owner);
-  assert.equal(release({ enable_public: true }).status, 42);
+  assert.equal((await release({ enable_public: true })).status, 42);
 });
 
 test('refuses releases on a mismatched Tailscale node', async (t) => {
   const { release } = await fixture(t);
 
-  const result = release({ host: 'other.example.test' });
+  const result = await release({ host: 'other.example.test' });
 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /does not match deploy.env/);
@@ -186,8 +217,8 @@ test('refuses releases on a mismatched Tailscale node', async (t) => {
 test('applies the private release and warehouse checks to the board opt-in', async (t) => {
   const { release } = await fixture(t);
 
-  const allowed = release({ enable_board: true });
-  const guarded = release({ enable_board: true, sync: 'active' });
+  const allowed = await release({ enable_board: true });
+  const guarded = await release({ enable_board: true, sync: 'active' });
 
   assert.equal(allowed.status, 42);
   assert.match(allowed.stderr, /reached-repo-check/);
@@ -199,7 +230,7 @@ test('refuses releases outside the main checkout', async (t) => {
   const { root, release, stubRepo } = await fixture(t);
   await stubRepo();
 
-  const result = release({ branch: 'feature' });
+  const result = await release({ branch: 'feature' });
 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /from a main checkout/);
@@ -210,7 +241,7 @@ test('refuses a deploy SHA older than the fetched main SHA', async (t) => {
   const { root, release, stubRepo } = await fixture(t);
   await stubRepo();
 
-  const result = release({ sha: 'b'.repeat(40) });
+  const result = await release({ sha: 'b'.repeat(40) });
 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /current full origin\/main SHA/);
@@ -220,7 +251,7 @@ test('refuses a deploy SHA older than the fetched main SHA', async (t) => {
 test('refuses releases during both warehouse blackouts', async (t) => {
   const { release } = await fixture(t);
 
-  const results = ['0550', '0659', '1750', '1859'].map((utc) =>
+  const results = await inSequence(['0550', '0659', '1750', '1859'], (utc) =>
     release({ utc })
   );
 
@@ -233,7 +264,7 @@ test('refuses releases during both warehouse blackouts', async (t) => {
 test('allows the times immediately outside both warehouse blackouts', async (t) => {
   const { lock, release } = await fixture(t);
 
-  const results = ['0549', '0700', '1749', '1900'].map((utc) =>
+  const results = await inSequence(['0549', '0700', '1749', '1900'], (utc) =>
     release({ utc })
   );
 
@@ -249,7 +280,7 @@ test('probes an unlocked existing warehouse lock without writing it', async (t) 
   await writeFile(lock, 'fixture');
   const before = await stat(lock);
 
-  const result = release();
+  const result = await release();
 
   const after = await stat(lock);
   assert.equal(result.status, 42);
@@ -263,7 +294,7 @@ test('refuses deploy and rollback while the warehouse lock is held', async (t) =
   await mkdir(join(lock, '..'), { recursive: true });
   await writeFile(lock, 'fixture');
 
-  const results = ['deploy', 'rollback'].map((mode) =>
+  const results = await inSequence(['deploy', 'rollback'], (mode) =>
     release({ mode, held: true })
   );
 
@@ -278,7 +309,7 @@ test('refuses deploy and rollback while the warehouse lock is held', async (t) =
 test('refuses deploy and rollback while warehouse sync overruns its window', async (t) => {
   const { root, release } = await fixture(t);
 
-  const results = ['deploy', 'rollback'].map((mode) =>
+  const results = await inSequence(['deploy', 'rollback'], (mode) =>
     release({ mode, sync: 'active' })
   );
 
@@ -335,7 +366,7 @@ exit 3
 `
   );
 
-  const result = release({ mode: 'rollback' });
+  const result = await release({ mode: 'rollback' });
 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /conflicting sync is active/);
