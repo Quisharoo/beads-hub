@@ -467,7 +467,10 @@ async function create(call, actor, args) {
           ? digest([actor, key, items.length]).slice(0, 32)
           : randomUUID().replaceAll('-', ''));
       if (count > 1) metadata.quantity = count;
-      writes.push({ kind: 'create', create: { ...row, id, metadata } });
+      writes.push({
+        kind: 'create',
+        create: { ...row, id, metadata, owner: actor }
+      });
       items.push(
         added.parse({
           ...row,
