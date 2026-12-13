@@ -62,7 +62,14 @@ test('replaces upstream project hooks and preserves unrelated settings', (t) => 
       hooks: {
         SessionStart: [
           {
-            hooks: [{ type: 'command', command: 'bd codex-hook SessionStart' }]
+            hooks: [
+              { type: 'command', command: 'bd codex-hook SessionStart' },
+              {
+                type: 'command',
+                command:
+                  'exec "$HOME/.local/bin/bdh" agent-hook codex SessionStart'
+              }
+            ]
           }
         ]
       }
@@ -83,8 +90,8 @@ test('replaces upstream project hooks and preserves unrelated settings', (t) => 
     hooks: [unrelated]
   });
   assert.match(
-    claude.hooks.SessionStart[1].hooks[0].command,
-    /bdh" agent-hook claude SessionStart$/
+    claude.hooks.SessionStart[2].hooks[0].command,
+    /bdh" agent-hook claude SessionStart /
   );
   assert.deepEqual(JSON.parse(readFileSync(local_settings, 'utf8')), {
     hooks: {}
@@ -96,10 +103,10 @@ test('replaces upstream project hooks and preserves unrelated settings', (t) => 
     'SessionStart',
     'UserPromptSubmit'
   ]);
-  assert.equal(codex.hooks.SessionStart.length, 1);
+  assert.equal(codex.hooks.SessionStart.length, 2);
   assert.match(
-    codex.hooks.SessionStart[0].hooks[0].command,
-    /bdh" agent-hook codex SessionStart$/
+    codex.hooks.SessionStart[1].hooks[0].command,
+    /bdh" agent-hook codex SessionStart /
   );
   const instructions = readFileSync(join(root, 'AGENTS.md'), 'utf8');
   assert.match(instructions, /^# Project rules\n/);
@@ -110,7 +117,21 @@ test('replaces upstream project hooks and preserves unrelated settings', (t) => 
 test('leaves generated files byte-identical on a second setup', (t) => {
   const root = fixture(t);
   assert.equal(setup(root).status, 0);
-  const files = ['AGENTS.md', '.claude/settings.json', '.codex/hooks.json'];
+  const files = [
+    '.claude/hooks/beads-cloud.py',
+    'AGENTS.md',
+    '.claude/settings.json',
+    '.codex/hooks.json'
+  ];
+  for (const file of ['.claude/settings.json', '.codex/hooks.json']) {
+    const startup = (/** @type {string} */ base) =>
+      JSON.parse(readFileSync(join(base, file), 'utf8')).hooks.SessionStart[0];
+    assert.deepEqual(startup(root), startup(process.cwd()));
+  }
+  assert.equal(
+    readFileSync(join(root, files[0]), 'utf8'),
+    readFileSync(files[0], 'utf8')
+  );
   const original = files.map((file) => readFileSync(join(root, file), 'utf8'));
 
   const result = setup(root);

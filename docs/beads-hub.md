@@ -376,8 +376,17 @@ without delete or sweep. Keep the secret away from untrusted jobs.
    `~/.config/beads-hub/cloud-default.gateway.token` without the trailing
    newline as `BEADS_CLOUD_TOKEN`. Use a secure file input. Never print the key,
    paste it in chat or include it in a startup script. In the same settings
-   change, run the README installer at startup with the secret available and put
-   `$HOME/.local/bin` on PATH for sessions.
+   change, set `BEADS_HUB_HOST` to the hub DNS name and put `$HOME/.local/bin`
+   on PATH for sessions. Alternatively the setup script can write the nonsecret
+   DNS name to `~/.config/beads-hub/host` without reading the key. Keep the
+   hostname out of Git. Use only trusted checkouts and enable their hooks. Run
+   the current `bdh setup` once per project and commit the generated hook files,
+   including `.claude/hooks/beads-cloud.py` used by both agents. SessionStart
+   launches a detached installer. The first prompt may appear before
+   installation finishes. Missing tokens and existing installations skip
+   bootstrap. Failed downloads retry on the next session start. When the
+   portable installer changes, refresh the SHA-256 in the generator and
+   regenerate the project hooks.
 3. Check `bdh health` in a fresh container. A rejected secret stops installation
    without asking for approval. On the hub run
    `./scripts/disconnect-machine.sh cloud-default` to revoke all copies, then
