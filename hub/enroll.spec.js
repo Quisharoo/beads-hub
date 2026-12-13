@@ -322,7 +322,13 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     400
   );
   /** @param {string} url */
-  function approve(url, login = owner, from = origin, method = 'POST') {
+  function approve(
+    url,
+    login = owner,
+    from = origin,
+    method = 'POST',
+    authority = host + ':10000'
+  ) {
     return new Promise((resolve, reject) => {
       request(
         url + path,
@@ -330,7 +336,8 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
           socketPath: url === admin ? socketPath : undefined,
           method,
           headers: {
-            Host: host + ':10000',
+            Host: 'localhost',
+            'X-Forwarded-Host': authority,
             Origin: from,
             'Tailscale-User-Login': login
           }
@@ -346,6 +353,10 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   }
   assert.equal(await approve(gateway), 404);
   assert.equal(await approve(tcp), 403);
+  assert.equal(
+    await approve(admin, owner, origin, 'GET', 'other.example.test:10000'),
+    403
+  );
   assert.equal(await approve(admin, 'other'), 403);
   assert.equal(await approve(admin, owner, 'https://other.example.test'), 403);
   assert.equal(await approve(admin, owner, origin, 'GET'), 200);
@@ -355,7 +366,11 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
       admin + path,
       {
         socketPath,
-        headers: { Host: host + ':10000', 'Tailscale-User-Login': owner }
+        headers: {
+          Host: 'localhost',
+          'X-Forwarded-Host': host + ':10000',
+          'Tailscale-User-Login': owner
+        }
       },
       (res) => {
         let html = '';
