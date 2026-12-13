@@ -1,102 +1,349 @@
-"""Add best-effort caller context to Beads writes, keeping machine leases intact."""
+"""Supply the hub actor and keep leased claims alive for the claiming process."""
+from dataclasses import dataclass
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import time
+
+AGENT_ENV = {
+    "claude": ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDECODE"),
+    "codex": ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI"),
+    "agy": ("AGY_SESSION_ID", "ANTIGRAVITY_SESSION_ID", "AGY_CLI", "ANTIGRAVITY_CLI"),
+    "grok": ("GROK_SESSION_ID", "GROK_CLI_SESSION_ID", "GROK_CLI"),
+}
+REX_LABELS = ("REX_BLOCK_LABEL", "REX_PANE_LABEL", "REX_AGENT_LABEL",
+              "REX_SESSION_LABEL", "REX_LABEL", "REX_SESSION_NAME")
+SHELLS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu"}
+HEARTBEAT_SECONDS = 60
+LIVENESS_SECONDS = 3
 
 
-def caller(env):
-    agent = env.get("BEADS_CALLER")
-    session = env.get("BEADS_CALLER_SESSION")
-    if not agent:
-        claude = env.get("CLAUDE_CODE_SESSION_ID") or env.get("CLAUDE_SESSION_ID")
-        codex = env.get("CODEX_THREAD_ID") or env.get("CODEX_SESSION_ID")
-        if claude or env.get("CLAUDECODE"):
-            agent, session = "claude", session or claude
-        elif codex:
-            agent, session = "codex", session or codex
-    result = {"machine": env["BEADS_ACTOR"]}
-    if agent:
-        result["caller"] = agent
-    if session:
-        result["session"] = session
+@dataclass(frozen=True)
+class Process:
+    pid: int
+    parent: int
+    started: str
+    state: str
+    executable: str
+
+
+def processes(*selection):
+    output = subprocess.check_output(
+        ["ps", *selection, "-o", "pid=,ppid=,lstart=,state=,comm="],
+        text=True, env={**os.environ, "LC_ALL": "C"},
+    )
+    result = {}
+    for line in output.splitlines():
+        pid, parent, day, month, date, clock, year, state, executable = line.split(None, 8)
+        pid = int(pid)
+        result[pid] = Process(pid, int(parent), " ".join((day, month, date, clock, year)),
+                              state, Path(executable).name.lstrip("-"))
     return result
 
 
-def arguments(args, env):
+def owner(parent, ancestors):
+    first = ancestors.get(parent) if parent > 1 else None
+    shell = None
+    while parent > 1 and parent in ancestors:
+        process = ancestors[parent]
+        tool = process.executable
+        if tool in AGENT_ENV:
+            return process, tool
+        if shell is None and tool in SHELLS:
+            shell = process
+        parent = process.parent
+    return shell or first, None
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:12]
+
+
+def identity(machine, env, process, ancestor_tool):
+    explicit = env.get("BEADS_CALLER")
+    caller = explicit or ancestor_tool or next(
+        (name for name, keys in AGENT_ENV.items() if any(env.get(k) for k in keys)), "shell")
+    # Custom service names belong in metadata, never in the bearer suffix.
+    tool = caller if caller in AGENT_ENV else "shell"
+    session = env.get("BEADS_CALLER_SESSION")
+    if not session and not explicit:
+        session = next((env[k] for k in AGENT_ENV.get(tool, ())[:2] if env.get(k)), None)
+    rex_label = next((env[k].strip() for k in REX_LABELS if env.get(k, "").strip()), None)
+    if env.get("BEADS_CALLER_SESSION"):
+        label = digest(caller + "\0" + session)
+    elif rex_label:
+        label = re.sub(r"[^\w.-]+", "-", rex_label, flags=re.ASCII).strip("-")
+        if label != rex_label or len(label) > 80:
+            label = f"{label[:64] or 'rex'}-{digest(rex_label)}"
+    else:
+        fallback = f"{process.pid}/{process.started}" if process else str(os.getppid())
+        label = digest(session or env.get("REX_SESSION") or fallback)
+    metadata = {"machine": machine, "caller": caller}
+    if session:
+        metadata["session"] = session
+    return f"{machine}/{tool}/{label}", metadata
+
+
+def create_arguments(args, metadata):
     end = args.index("--") if "--" in args else len(args)
     flags = args[1:end]
-    metadata = {}
+    value = {}
     for i, flag in enumerate(flags):
         if flag == "--metadata" or flag.startswith("--metadata="):
-            value = flag.partition("=")[2] if "=" in flag else flags[i + 1]
-            metadata = json.loads(Path(value[1:]).read_text() if value.startswith("@") else value)
-    metadata.setdefault("created_via", caller(env))
-    return [*args[:end], "--metadata", json.dumps(metadata), *args[end:]]
+            raw = flag.partition("=")[2] if "=" in flag else flags[i + 1]
+            value = json.loads(Path(raw[1:]).read_text() if raw.startswith("@") else raw)
+    value.setdefault("created_via", metadata)
+    return [*args[:end], "--metadata", json.dumps(value), *args[end:]]
+
+
+# String-valued update options whose next word might itself look like a flag.
+UPDATE_VALUES = set("""
+--acceptance --add-label --assignee --await-id --body-file --defer --description
+--design --design-file --due --estimate --external-ref --if-assignee --if-revision
+--if-status --metadata --notes --append-notes --parent --priority --remove-label
+--session --set-labels --set-metadata --spec-id --status --title --type
+--unset-metadata --actor --database --db --directory --dolt-auto-commit
+--mem-profile -a -d -e -l -p -s -t -C
+""".split())
+
+
+def update_arguments(args, machine, actor):
+    """Turn an implicit self-assignment into a native atomic claim."""
+    parts = []
+    values = {}
+    i = 1
+    while i < len(args) and args[i] != "--":
+        arg = args[i]
+        key, equals, value = arg.partition("=")
+        if arg.startswith(("-s", "-a")) and not arg.startswith("--") and len(key) > 2:
+            key, equals, value = arg[:2], "=", arg[2:].removeprefix("=")
+        width = 2 if key in UPDATE_VALUES and not equals and i + 1 < len(args) else 1
+        if width == 2:
+            value = args[i + 1]
+        key = {"-s": "--status", "-a": "--assignee"}.get(key, key)
+        values[key] = value
+        parts.append((key, args[i:i + width]))
+        i += width
+    if values.get("--status") != "in_progress" or values.get("--assignee", "") not in ("", machine, actor):
+        return args
+    return ["update", *(arg for key, part in parts
+                        if key not in ("--status", "--assignee", "--claim") for arg in part),
+            "--claim", *args[i:]]
+
+
+def alive(pid, started):
+    try:
+        process = processes("-p", str(pid)).get(pid)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return process is not None and process.started == started and not process.state.startswith("Z")
+
+
+def heartbeat(binary, inherited_lock, pid, started, bead):
+    # The inherited descriptor holds the per-bead/actor lock until this worker
+    # exits, even if the foreground claim command has already returned.
+    os.set_inheritable(inherited_lock, False)
+    next_beat = time.monotonic()
+    while alive(pid, started):
+        if time.monotonic() >= next_beat:
+            next_beat += HEARTBEAT_SECONDS
+            try:
+                result = subprocess.run([binary, "heartbeat", bead, "--json"],
+                                        capture_output=True, timeout=20)
+                if result.returncode:
+                    current = subprocess.run([binary, "show", bead, "--json"],
+                                             capture_output=True, timeout=20)
+                    if current.returncode == 0:
+                        row = json.loads(current.stdout)[0]
+                        if row["status"] != "in_progress" or row.get("assignee") != os.environ["BEADS_ACTOR"]:
+                            return
+            except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+                # Temporary transport errors get another attempt while the holder lives.
+                pass
+        time.sleep(LIVENESS_SECONDS)
+
+
+def start_heartbeat(binary, process, row):
+    state = Path(os.environ["BEADS_DIR"]) / "heartbeats"
+    state.mkdir(mode=0o700, exist_ok=True)
+    key = digest(os.environ["BEADS_ACTOR"] + "\0" + row["id"])
+    fd = os.open(state / key, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        subprocess.Popen(
+            [sys.executable, __file__, "--heartbeat-worker", binary, str(fd),
+             str(process.pid), process.started, row["id"]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            pass_fds=(fd,), start_new_session=True,
+        )
+    finally:
+        os.close(fd)
+
+
+def rearm_claim(binary, row):
+    # A native re-claim can succeed idempotently after an explicit assignment
+    # to this actor, even when the issue has never carried a lease.
+    subprocess.run([binary, "heartbeat", row["id"], "--json"], check=True,
+                   stdout=subprocess.DEVNULL, timeout=20)
+    current = json.loads(subprocess.check_output([binary, "show", row["id"], "--json"]))[0]
+    if current.get("assignee") != os.environ["BEADS_ACTOR"] or not current.get("lease_expires_at"):
+        raise ValueError("the lease could not be verified")
+    row.update(current)
 
 
 def record_claim(binary, row, identity):
-    # ready returns a lease snapshot without a revision. Verify that same lease
-    # still holds and guard the metadata write with the current revision.
-    current = json.loads(subprocess.check_output([binary, "show", row["id"], "--json"]))[0]
+    # Verify the original lease before recording attribution, then have the
+    # server check the current revision in the same transaction as the write.
+    current = json.loads(subprocess.check_output([binary, "show", row["id"], "--json"], timeout=10))[0]
     lease = ("status", "assignee", "heartbeat_at", "lease_expires_at", "updated_at")
     if any(current.get(key) != row.get(key) for key in lease):
         raise ValueError("the lease changed")
+    if (current.get("metadata") or {}).get("claimed_via") == identity:
+        return
     result = subprocess.check_output([
         binary, "update", row["id"], "--if-revision", str(current["revision"]),
         "--metadata", json.dumps({"claimed_via": identity}), "--json",
-    ])
+    ], timeout=10)
     row["metadata"] = json.loads(result)[0]["metadata"]
 
 
-def claim(binary, args, identity):
-    want_json = "--json" in args or "--json=true" in args
-    result = subprocess.run([binary, *args, "--json"], stdout=subprocess.PIPE)
+def claim(binary, args, identity, process, timeout=None):
+    end = args.index("--") if "--" in args else len(args)
+    flags = args[:end]
+    want_json = any(flag in ("--json", "--json=true") for flag in flags)
+    quiet = any(flag in ("-q", "--quiet", "--quiet=true") for flag in flags)
+    result = subprocess.run([binary, *flags, "--json", *args[end:]],
+                            stdout=subprocess.PIPE, timeout=timeout)
+    # A partial multi-ID update can emit successful rows before its error JSON.
+    try:
+        rows, _ = json.JSONDecoder().raw_decode(result.stdout.decode().lstrip())
+    except ValueError:
+        rows = None
+    lease_failed = False
+    if isinstance(rows, list):
+        for row in rows:
+            durable = not row.get("ephemeral") and row.get("assignee") == os.environ["BEADS_ACTOR"]
+            if durable and not row.get("lease_expires_at"):
+                try:
+                    rearm_claim(binary, row)
+                except (KeyError, ValueError, IndexError, subprocess.SubprocessError) as error:
+                    print(f"{row['id']}: claim has no verified lease: {error}", file=sys.stderr)
+                    lease_failed = True
+                    continue
+            try:
+                record_claim(binary, row, identity)
+            except (KeyError, ValueError, IndexError, subprocess.SubprocessError) as error:
+                print(f"Claim succeeded; caller attribution could not be recorded: {error}", file=sys.stderr)
+            # Wisps may be claimed successfully without a lease.
+            if row.get("assignee") == os.environ["BEADS_ACTOR"] and row.get("lease_expires_at"):
+                try:
+                    if process is not None:
+                        start_heartbeat(binary, process, row)
+                except OSError as error:
+                    print(f"Claim succeeded; could not start heartbeat: {error}", file=sys.stderr)
     if result.returncode:
         sys.stdout.buffer.write(result.stdout)
-        sys.exit(result.returncode)
-    rows = json.loads(result.stdout)
-    for row in rows:
+    elif want_json:
+        print(json.dumps(rows or [], indent=2))
+    elif not quiet:
+        for row in rows or []:
+            if row.get("lease_expires_at") or row.get("ephemeral"):
+                print(f"✓ Claimed issue: {row['id']} — {row['title']}")
+        if not rows:
+            print("○ No ready work to claim")
+    return result.returncode or int(lease_failed)
+
+
+def hook_claim(binary, bead, log, metadata, process):
+    # The hook's real agent ancestor is still present in main(). Once we fork,
+    # use that snapshot even after the hook shell and short-lived parents exit.
+    with open(log, "a") as output, open(os.devnull) as null:
+        if os.fork():
+            return 0
+        os.setsid()
+        os.dup2(null.fileno(), sys.stdin.fileno())
+        os.dup2(output.fileno(), sys.stdout.fileno())
+        os.dup2(output.fileno(), sys.stderr.fileno())
+    try:
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} claim {bead}", flush=True)
+        return claim(binary, ["update", bead, "--claim"], metadata, process, timeout=10)
+    except subprocess.TimeoutExpired:
+        print(f"{bead}: claim command timed out", file=sys.stderr)
+        return 1
+
+
+def closing_prior_claim(args, actor, pins):
+    """Match only this session's own pre-gateway close, never adopt another holder."""
+    if len(args) < 2 or args[0] not in ("close", "done") or not pins.is_file():
+        return False
+    holders = json.loads(pins.read_text())
+    # The native CLI still checks the current owner of every requested issue.
+    words = iter(args[1:])
+    for arg in words:
+        if arg in UPDATE_VALUES or arg in ("--reason", "--reason-file", "-r"):
+            next(words, None)
+        elif not arg.startswith("-"):
+            return holders.get(arg) == actor
+    return False
+
+
+def main(machine, binary, args):
+    try:
+        process, ancestor_tool = owner(os.getppid(), processes("-ax"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        process, ancestor_tool = None, None
+    actor, metadata = identity(machine, os.environ, process, ancestor_tool)
+    if os.environ.get("BEADS_HUB_SESSION_TOKEN"):
+        # The gateway derives the lease holder from the credential, ignoring --actor.
+        nonce = hashlib.sha256(actor.encode()).hexdigest()
+        tool = actor.split("/")[1]
+        os.environ["BEADS_HUB_LEASE"] = f".{tool}.{nonce}"
+        # bd checks the local actor before sending a close. Existing workers
+        # can finish old claims while new ones use the gateway session hash.
+        pins = Path.home() / ".config/beads-hub" / f"{machine}.holders.json"
+        if not closing_prior_claim(args, actor, pins):
+            actor = f"{machine}/{tool}/{digest(nonce)}"
+    os.environ["BEADS_ACTOR"] = actor
+    if len(args) == 3 and args[0] == "--task-hook-claim":
+        return hook_claim(binary, args[1], args[2], metadata, process)
+    if args and args[0] in ("search", "list"):
+        read = Path(__file__).with_name("beads-read.py")
+        os.execv(sys.executable, [sys.executable, str(read), binary, *args])
+    if args and args[0] == "ready" and not any(
+        arg.split("=")[0] in ("-t", "--type", "--exclude-type") for arg in args
+    ):
+        args = [*args, "--exclude-type=epic"]
+    native = ("--help", "-h", "--db", "--database", "--global", "-C", "--directory", "--actor")
+    if args and args[0] in ("ready", "update"):
+        end = args.index("--") if "--" in args else len(args)
+        if not any(arg.split("=")[0] in native or arg.startswith("-C") for arg in args[:end]):
+            if args[0] == "update":
+                args = update_arguments(args, machine, actor)
+            end = args.index("--") if "--" in args else len(args)
+            claims = [arg for arg in args[:end] if arg.split("=")[0] == "--claim"]
+            if claims and claims[-1] in ("--claim", "--claim=true"):
+                return claim(binary, args, metadata, process)
+    if args and args[0] in ("create", "new"):
         try:
-            record_claim(binary, row, identity)
-        except (KeyError, ValueError, IndexError, subprocess.SubprocessError) as error:
-            print(f"Claim succeeded; session attribution was not recorded: {error}", file=sys.stderr)
-    if want_json:
-        print(json.dumps(rows, indent=2))
-    elif rows:
-        for row in rows:
-            print(f"✓ Claimed issue: {row['id']} — {row['title']}")
-    else:
-        print("○ No ready work to claim")
-    sys.exit(0)
-
-
-def ready_defaults(args):
-    # Epics group work; agents claim their children. Keep them out of the ready
-    # queue unless the caller filters by type itself.
-    typed = ("-t", "--type", "--exclude-type")
-    if args[0] != "ready" or any(arg.split("=")[0] in typed for arg in args):
-        return args
-    return [*args, "--exclude-type=epic"]
+            args = create_arguments(args, metadata)
+        except (ValueError, TypeError, AttributeError, IndexError, OSError):
+            pass  # Keep the native CLI diagnostics for invalid metadata.
+    os.execv(binary, [binary, *args])
 
 
 if __name__ == "__main__":
-    binary, *args = sys.argv[1:]
-    args = ready_defaults(args) if args else args
-    if args and args[0] in ("ready", "update"):
-        # Keep help, overrides of the target database and special output modes
-        # on the native path. Follow-up writes must use the same database.
-        native = ("--help", "-h", "--db", "--database", "--global", "-C", "--directory",
-                  "--quiet", "-q", "--actor", "--", "--claim=false", "--json=false")
-        if (("--claim" in args or "--claim=true" in args)
-                and not any(arg.split("=")[0] in native or arg in native
-                            or arg.startswith("-C") for arg in args)):
-            claim(binary, args, caller(os.environ))
-        os.execv(binary, [binary, *args])
-    try:
-        args = arguments(args, os.environ)
-    except (ValueError, TypeError, AttributeError, IndexError, OSError):
-        # Keep the native CLI's diagnostics for invalid metadata/arguments.
-        pass
-    os.execv(binary, [binary, *args])
+    if sys.argv[1] == "--heartbeat-worker":
+        binary, fd, pid, started, bead = sys.argv[2:]
+        heartbeat(binary, int(fd), int(pid), started, bead)
+    else:
+        binary, *args = sys.argv[1:]
+        machine = os.environ.get("BEADS_HUB_MACHINE") or os.environ["BEADS_ACTOR"]
+        sys.exit(main(machine, binary, args))

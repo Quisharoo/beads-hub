@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { authenticate } from './automation.js';
 import { mountCli } from './cli.js';
 import { bearerToken, createGatewayApp } from './http.js';
+import { ACTOR } from './tools.js';
 
 /** @import { Express } from 'express' */
 
@@ -17,6 +18,7 @@ const settings = z.object({
 const scripts = new URL('../scripts/', import.meta.url);
 const assets = [
   'beads-attribution.py',
+  'beads-read.py',
   'beads-agent-setup.js',
   'beads-task-hook',
   'beads-close-merged'
@@ -43,7 +45,16 @@ export function identityRoute(app, directory, project) {
         );
     return res
       .type('text')
-      .send([client.actor, project, ...client.tools].join(' '));
+      .send(
+        [
+          client.actor,
+          project,
+          ...client.tools,
+          ...(req.query.versions === '1'
+            ? ['core=' + app.locals.coreVersion]
+            : [])
+        ].join(' ')
+      );
   });
 }
 
@@ -67,9 +78,10 @@ export function enrollment(
   const { host, owner } = settings.parse(config);
   const origin = 'https://' + host + ':10000';
   const app = createGatewayApp();
+  app.locals.coreVersion = privateApp.locals.coreVersion;
   identityRoute(app, directory, project);
   mountCli(app, directory, project);
-  app.get('/install', async (_req, res) => {
+  app.get(['/install', '/install/v2'], async (req, res) => {
     const template = await readFile(new URL('install.sh', scripts), 'utf8');
     const binary = await readFile(
       new URL('install-binary.sh', scripts),
@@ -82,7 +94,10 @@ export function enrollment(
     res.type('text').send(
       template
         .replace('# INSTALL_WRAPPER', () => wrapper)
-        .replace('HUB_HOST_PLACEHOLDER', host)
+        .replace(
+          'HUB_HOST_PLACEHOLDER',
+          req.path === '/install' ? host : '${BEADS_HUB_HOST:-}'
+        )
         .replace('# INSTALL_BINARY', () => binary)
     );
   });
@@ -97,40 +112,87 @@ export function enrollment(
       .type('text')
       .send(await readFile(new URL(file, scripts), 'utf8'));
   });
-  /** @type {Map<string,{digest:string,actor:string,expires:number}>} */
+  /** @type {Map<string,{digest:string,actor:string,expires:number,failure?:string,busy?:boolean}>} */
   const pending = new Map();
-  app.post('/enroll', (_req, res) => {
+  app.post('/enroll/status', (_req, res) => {
+    res.set('Cache-Control', 'no-store').type('text');
     const digest = res.locals.raw_body.toString('utf8');
-    if (!/^[a-f0-9]{64}$/.test(digest)) return res.sendStatus(400);
-    for (const [id, entry] of pending)
+    for (const entry of pending.values()) {
+      if (entry.digest !== digest || entry.expires <= now()) continue;
+      if (entry.failure) return res.status(409).send(entry.failure);
+      return res.status(202).send('Waiting for owner approval.');
+    }
+    return res
+      .status(410)
+      .send('Request expired or no longer pending. Rerun the installer.');
+  });
+  app.post('/enroll', (req, res) => {
+    res.set('Cache-Control', 'no-store').type('text');
+    const digest = res.locals.raw_body.toString('utf8');
+    const proposed = req.get('X-Beads-Client');
+    if (!/^[a-f0-9]{64}$/.test(digest))
+      return res
+        .status(400)
+        .send('Invalid key digest. Download the current installer.');
+    if (
+      proposed !== undefined &&
+      (!ACTOR.test(proposed) || proposed === 'constructor')
+    )
+      return res
+        .status(400)
+        .send(
+          'Invalid machine name. Set BEADS_CLIENT_NAME to a short hostname.'
+        );
+    for (const [id, entry] of pending) {
       if (entry.expires <= now()) pending.delete(id);
-    if (pending.size >= 256) return res.sendStatus(429);
+      else if (entry.digest === digest) {
+        if (
+          entry.busy ||
+          (!entry.failure && (!proposed || proposed === entry.actor))
+        )
+          return res.send(origin + '/approve/' + id);
+        pending.delete(id);
+      }
+    }
+    if (pending.size >= 256)
+      return res.status(429).send('Approval queue full. Retry in ten minutes.');
     const id = randomBytes(16).toString('hex');
     pending.set(id, {
       digest,
-      actor: 'client-' + id.slice(0, 12),
+      actor: proposed ?? 'client-' + id.slice(0, 12),
       expires: now() + 600000
     });
-    return res
-      .set('Cache-Control', 'no-store')
-      .type('text')
-      .send(origin + '/approve/' + id);
+    return res.send(origin + '/approve/' + id);
   });
   privateApp.all('/approve/:id', async (req, res) => {
     res.set({
       'Cache-Control': 'no-store',
       'Content-Security-Policy':
         "default-src 'none'; frame-ancestors 'none'; form-action 'self'",
-      'Referrer-Policy': 'no-referrer'
+      // Browsers send `Origin: null` on form posts under no-referrer, which
+      // fails the origin check below. same-origin keeps the real origin.
+      'Referrer-Policy': 'same-origin'
     });
-    if (
-      req.get('host') !== host + ':10000' ||
-      req.get('tailscale-user-login') !== owner
-    )
-      return res.sendStatus(403);
+    if (req.get('host') !== host + ':10000')
+      return res
+        .status(403)
+        .send(
+          'Wrong approval host. Open the original private link on Tailscale.'
+        );
+    if (req.get('tailscale-user-login') !== owner)
+      return res
+        .status(403)
+        .send(
+          'Owner identity required. Open this link on the owner’s signed-in Tailscale device.'
+        );
     const id = req.params.id;
     const entry = pending.get(id);
-    if (!entry || entry.expires <= now()) return res.sendStatus(410);
+    if (!entry || entry.failure || entry.busy || entry.expires <= now())
+      return res
+        .status(410)
+        .send(
+          'Approval expired, used or replaced. Rerun the installer to check access or request a new link.'
+        );
     const { actor, digest } = entry;
     if (req.method === 'GET')
       return res
@@ -139,21 +201,36 @@ export function enrollment(
           `<meta name="viewport" content="width=device-width"><h1>Connect ${actor}?</h1><p>Match this code to your installer: <strong>${digest.slice(0, 12)}</strong>. Only approve a machine you requested. It can read and update shared tasks and memories, including closing tasks. No delete or sweep.</p><form method="post"><button>Approve ${actor}</button></form>`
         );
     if (req.method !== 'POST' || req.get('origin') !== origin)
-      return res.sendStatus(403);
+      return res
+        .status(403)
+        .send(
+          'Invalid form origin or method. Reopen the original link and submit in the same browser.'
+        );
+    entry.busy = true;
+    try {
+      await promisify(execFile)(
+        'bash',
+        [
+          new URL('register.sh', import.meta.url).pathname,
+          directory,
+          actor,
+          digest
+        ],
+        { timeout: 10000 }
+      );
+    } catch (error) {
+      const duplicate =
+        error instanceof Error && error.message.includes('duplicate client');
+      entry.busy = false;
+      entry.failure = duplicate
+        ? 'Name or key already registered. Rerun with a unique BEADS_CLIENT_NAME. Existing access is unchanged.'
+        : 'Could not save approval. Ask the operator to check the registry and retry installation.';
+      return res.status(duplicate ? 409 : 503).send(entry.failure);
+    }
     pending.delete(id);
-    await promisify(execFile)(
-      'bash',
-      [
-        new URL('register.sh', import.meta.url).pathname,
-        directory,
-        actor,
-        digest
-      ],
-      { timeout: 10000 }
-    );
     return res
       .type('text')
-      .send('Approved ' + actor + '. The installer will finish automatically.');
+      .send('Approved ' + actor + '. Rerun the installer if it exited.');
   });
   return app;
 }

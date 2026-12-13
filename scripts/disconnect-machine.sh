@@ -2,7 +2,7 @@
 set +x
 set -euo pipefail
 name=${1:-}
-[[ $# == 1 && $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || { echo "Usage: $0 <client-name>" >&2; exit 2; }
+[[ $# == 1 && $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$ ]] || { echo "Usage: $0 <client-name>" >&2; exit 2; }
 config="$HOME/.config/beads-hub"
 hub=(env)
 if [[ ! -f $config/core-tokens ]]; then

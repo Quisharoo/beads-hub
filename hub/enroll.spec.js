@@ -15,6 +15,7 @@ test('one-time enrollment separates public requests from owner consent', async (
   const file = join(directory, 'cli.json');
   await writeFile(file, '{}');
   const privateApp = createGatewayApp();
+  privateApp.locals.coreVersion = '1.3.4';
   let time = 0;
   const host = 'hub.example.test';
   const owner = 'operator@example.test';
@@ -45,6 +46,34 @@ test('one-time enrollment separates public requests from owner consent', async (
   assert.match(script, /host=hub\.example\.test/);
   assert.match(script, /self-check/);
   assert.equal(spawnSync('bash', ['-n'], { input: script }).status, 0);
+  const portable = await (await fetch(gateway + '/install/v2')).text();
+  assert.ok(!portable.includes(host));
+  const checksum = createHash('sha256').update(portable).digest('hex');
+  assert.equal(
+    checksum,
+    '05a5681f35db25f00231dc1a26029206ce42a8a8783604801783d5e6725a9346'
+  );
+  const missing = spawnSync(
+    '/bin/bash',
+    ['-c', portable, 'install', '--dry-run'],
+    {
+      env: { HOME: directory, PATH: directory, BEADS_HUB_HOST: host },
+      encoding: 'utf8'
+    }
+  );
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /Missing: curl python3 node tar sha256sum/);
+  assert.match(missing.stderr, /export PATH/);
+  const dry = spawnSync('bash', ['-c', portable, 'install', '--dry-run'], {
+    env: { ...process.env, HOME: directory, BEADS_HUB_HOST: host },
+    encoding: 'utf8'
+  });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /bd-hub/);
+  await assert.rejects(
+    readFile(join(directory, '.config/beads-hub/enrolling.token')),
+    { code: 'ENOENT' }
+  );
   // Execute the served installer twice without network or a real credential.
   const bin = join(directory, '.local/bin');
   await mkdir(bin, { recursive: true });
@@ -53,6 +82,7 @@ test('one-time enrollment separates public requests from owner consent', async (
     `#!/bin/bash
 case $1 in
   --version) echo "bd version 1.4.0-rc.4" ;;
+  metrics) if [[ $2 == off ]]; then touch "$HOME/off"; else [[ -e $HOME/off ]] && echo 'Anonymous usage metrics: OFF'; fi ;;
   connect) mkdir -p "$BEADS_DIR" ;;
   ready) exit 0 ;;
   *) exit 1 ;;
@@ -67,7 +97,9 @@ set -eu
 if [[ $* == *"https://hub.example.test/enroll"* ]]; then
   [[ ! -e $HOME/approved ]]
   touch "$HOME/approved"
-  echo https://hub.example.test:10000/approve/example
+  while [[ $1 != -o ]]; do shift; done
+  echo https://hub.example.test:10000/approve/0123456789abcdef0123456789abcdef > "$2"
+  echo 200
   exit
 fi
 read -r header
@@ -80,25 +112,45 @@ done
 if [[ $out == */identity ]]; then
   if [[ -e $HOME/approved ]]; then echo 200; else echo 401; fi
 fi
-echo 'test-client workspace context ready.list issues.update' > "$out"
+echo "test-client workspace context ready.list issues.update core=\${TEST_CORE:-1.3.4}" > "$out"
 `,
     { mode: 0o700 }
   );
   await writeFile(join(bin, 'sleep'), '#!/bin/bash\nexit 0\n', {
     mode: 0o700
   });
+  const env = {
+    HOME: directory,
+    PATH: bin + ':' + process.env.PATH,
+    BEADS_CLIENT_NAME: 'workstation'
+  };
+  const pending = spawnSync('bash', ['-c', script, 'install', '--no-wait'], {
+    encoding: 'utf8',
+    env
+  });
+  assert.equal(pending.status, 75, pending.stderr);
+  assert.match(
+    pending.stdout,
+    /^status=pending machine=workstation approval_url=\S+ match_code=[a-f0-9]{12}\n$/
+  );
   for (let i = 0; i < 2; i++) {
     const run = spawnSync('bash', ['-c', script], {
       encoding: 'utf8',
-      env: { HOME: directory, PATH: bin + ':/usr/bin:/bin' }
+      env
     });
     assert.equal(run.status, 0, run.stderr);
     assert.match(
       run.stdout,
-      /connected=true identity=test-client project=workspace write=true/
+      /connected=true identity=test-client project=workspace read=ok write=ok delete=no sweep=no metrics=off/
     );
-    assert.equal(run.stderr.includes('Owner approval'), i === 0);
+    assert.doesNotMatch(run.stdout, /pending/);
   }
+  const mismatch = spawnSync(join(bin, 'bdh'), ['health'], {
+    encoding: 'utf8',
+    env: { ...env, TEST_CORE: '9.9.9' }
+  });
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /version=mismatch/);
   const token = randomBytes(32).toString('hex');
   const digest = createHash('sha256').update(token).digest('hex');
   const headers = { Authorization: 'Bearer ' + token };
@@ -123,7 +175,21 @@ echo 'test-client workspace context ready.list issues.update' > "$out"
     assert.equal(new URL(link).origin, origin);
     return new URL(link).pathname;
   }
+  const status = () =>
+    fetch(gateway + '/enroll/status', { method: 'POST', body: digest });
   let path = await enroll();
+  assert.equal((await status()).status, 202);
+  assert.equal(await enroll(), path);
+  assert.equal(
+    (
+      await fetch(gateway + '/enroll', {
+        method: 'POST',
+        headers: { 'X-Beads-Client': '<evil>' },
+        body: digest
+      })
+    ).status,
+    400
+  );
   /** @param {string} url */
   function approve(url, login = owner, from = origin, method = 'POST') {
     return new Promise((resolve, reject) => {
@@ -150,15 +216,39 @@ echo 'test-client workspace context ready.list issues.update' > "$out"
   assert.equal(await approve(admin, 'other'), 403);
   assert.equal(await approve(admin, owner, 'https://other.example.test'), 403);
   assert.equal(await approve(admin, owner, origin, 'GET'), 200);
+  assert.equal(await approve(admin, owner, 'null'), 403);
+  const page = await new Promise((resolve, reject) => {
+    request(
+      admin + path,
+      { headers: { Host: host + ':10000', 'Tailscale-User-Login': owner } },
+      (res) => {
+        res.resume();
+        resolve(res.headers['referrer-policy']);
+      }
+    )
+      .on('error', reject)
+      .end();
+  });
+  // no-referrer makes browsers post `Origin: null`, which the check refuses.
+  assert.equal(page, 'same-origin');
   assert.equal((await identity()).status, 401);
   time = 600000;
+  assert.equal((await status()).status, 410);
   assert.equal(await approve(admin), 410);
   if (spawnSync('flock', ['--version']).status !== 0) return;
-  path = await enroll();
+  path = new URL(
+    await (
+      await fetch(gateway + '/enroll', {
+        method: 'POST',
+        headers: { 'X-Beads-Client': 'workstation.local' },
+        body: digest
+      })
+    ).text()
+  ).pathname;
   assert.equal(await approve(admin), 200);
   assert.equal(await approve(admin), 410);
   const info = await (await identity()).text();
-  assert.match(info, /^client-[a-f0-9]+ workspace context /);
+  assert.match(info, /^workstation\.local workspace context /);
   assert.match(info, /issues.update/);
   assert.doesNotMatch(info, /delete|sweep/);
   assert.ok(!(await readFile(file, 'utf8')).includes(token));
@@ -167,6 +257,30 @@ echo 'test-client workspace context ready.list issues.update' > "$out"
     200
   );
   path = await enroll();
-  assert.equal(await approve(admin), 500);
+  assert.equal(await approve(admin), 409);
+  assert.match(await (await status()).text(), /BEADS_CLIENT_NAME/);
   assert.equal(await (await identity()).text(), info);
+
+  const config = join(directory, '.config/beads-hub');
+  const registry = join(config, 'cli.json');
+  await writeFile(join(config, 'core-tokens'), '');
+  await writeFile(
+    registry,
+    JSON.stringify({
+      ...JSON.parse(await readFile(file, 'utf8')),
+      other: { tools: [] }
+    })
+  );
+  const revoke = spawnSync(
+    'bash',
+    [
+      new URL('../scripts/disconnect-machine.sh', import.meta.url).pathname,
+      'workstation.local'
+    ],
+    { env: { ...process.env, HOME: directory }, encoding: 'utf8' }
+  );
+  assert.equal(revoke.status, 0, revoke.stderr);
+  assert.deepEqual(JSON.parse(await readFile(registry, 'utf8')), {
+    other: { tools: [] }
+  });
 });

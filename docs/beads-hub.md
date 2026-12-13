@@ -351,12 +351,48 @@ tailscale funnel --bg --https=443 http://127.0.0.1:18135
 
 Give clients the command in the README with your HTTPS host substituted. The
 client needs Bash, curl, tar and standard macOS or Linux utilities on arm64 or
-x86-64. Python 3 enables attribution helpers. Node runs setup hooks. The client
-generates its own key. Only its digest enters the approval queue. Links expire
-after ten minutes or on gateway restart. The owner checks the code on a
-signed-in tailnet device before approving the new client. An interrupted install
-can resume with the same key. Revoke on the hub using
-`scripts/disconnect-machine.sh <client-name>` and remove the corresponding
-gateway token on the client before enrolling again. To disable public CLI
-access, turn off the 443 Funnel, move enroll.json aside and restart the
-automation service. Existing private access remains available.
+x86-64. Install Python 3 for attribution, Node.js for setup hooks and sha256sum
+or shasum for verification. The client generates its own key. The approval queue
+holds its digest and proposed name. Links expire after ten minutes or on gateway
+restart. The owner checks the code on a signed-in tailnet device before
+approving the new client. An interrupted install can resume with the same key.
+Revoke on the hub using `scripts/disconnect-machine.sh <client-name>` and remove
+the corresponding gateway token on the client before enrolling again. To disable
+public CLI access, turn off the 443 Funnel, move enroll.json aside and restart
+the automation service. Existing private access remains available.
+
+## Verify the installer
+
+Use the owner’s DNS name and the SHA-256 in the README. This checks the
+host-independent installer before running it. The installer checks the upstream
+archive separately. Helper files come from the trusted hub over authenticated
+HTTPS and are outside the installer digest.
+
+```sh
+export BEADS_HUB_HOST=hub.example.test
+(
+  set -eu
+  file=$(mktemp)
+  trap 'rm -f "$file"' EXIT
+  curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
+  if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
+  printf '%s  %s\n' 05a5681f35db25f00231dc1a26029206ce42a8a8783604801783d5e6725a9346 "$file" | "$@" -c -
+  bash "$file" --dry-run
+)
+```
+
+Replace `--dry-run` with `--no-wait` for unattended installs. Exit 75 prints
+`status=pending machine=... approval_url=... match_code=...` on stdout. Give the
+line to the owner. Only the owner opens the link on Tailscale port 10000. Rerun
+the same command after approval. Repeated requests keep the original deadline.
+Changing the proposed name replaces the previous link. If the name is taken,
+choose a unique `BEADS_CLIENT_NAME`. An expired link or gateway restart requires
+a new link. Keep the pending key private.
+
+Allow outbound HTTPS on port 443 to the hub and, for binary downloads,
+`github.com` and `release-assets.githubusercontent.com`. Existing private
+clients can also use port 10000. Set `export PATH="$HOME/.local/bin:$PATH"`.
+Installation disables anonymous bd metrics for the local user. The supported
+pair is core 1.3.4 and client 1.4.0-rc.4. The older CLI lacks `connect`. The
+gateway reads the deployed core version at startup. A mismatch fails
+`bdh self-check`. Redeploy the pinned core and rerun the installer.
