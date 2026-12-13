@@ -51,7 +51,7 @@ test('one-time enrollment separates public requests from owner consent', async (
   const checksum = createHash('sha256').update(portable).digest('hex');
   assert.equal(
     checksum,
-    '05a5681f35db25f00231dc1a26029206ce42a8a8783604801783d5e6725a9346'
+    '0c73ec7b6a6d964ec892795a6ae2ff3b95a3abf72a9a76416777d1b9ab91fbff'
   );
   const missing = spawnSync(
     '/bin/bash',
@@ -95,6 +95,7 @@ esac
     `#!/bin/bash
 set -eu
 if [[ $* == *"https://hub.example.test/enroll"* ]]; then
+  touch "$HOME/requested"
   [[ ! -e $HOME/approved ]]
   touch "$HOME/approved"
   while [[ $1 != -o ]]; do shift; done
@@ -104,15 +105,18 @@ if [[ $* == *"https://hub.example.test/enroll"* ]]; then
 fi
 read -r header
 [[ $header =~ ^Authorization:.Bearer.[a-f0-9]{64}$ ]]
+if [[ -n \${EXPECTED_KEY:-} ]]; then
+  [[ $header == "Authorization: Bearer $EXPECTED_KEY" && ! \${BEADS_CLOUD_TOKEN+x} ]]
+fi
 out=/dev/stdout
 while (( $# )); do
   if [[ $1 == -o ]]; then out=$2; fi
   shift
 done
 if [[ $out == */identity ]]; then
-  if [[ -e $HOME/approved ]]; then echo 200; else echo 401; fi
+  if [[ -e $HOME/approved || -n \${EXPECTED_KEY:-} ]]; then echo 200; else echo 401; fi
 fi
-echo "test-client workspace context ready.list issues.update core=\${TEST_CORE:-1.3.4}" > "$out"
+echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core=\${TEST_CORE:-1.3.4}" > "$out"
 `,
     { mode: 0o700 }
   );
@@ -124,6 +128,45 @@ echo "test-client workspace context ready.list issues.update core=\${TEST_CORE:-
     PATH: bin + ':' + process.env.PATH,
     BEADS_CLIENT_NAME: 'workstation'
   };
+  const key = randomBytes(32).toString('hex');
+  const cloud = (value = key, expected = '', name = 'cloud-default') =>
+    spawnSync('bash', ['-c', script, 'install', '--no-wait'], {
+      encoding: 'utf8',
+      env: {
+        ...env,
+        BEADS_CLOUD_TOKEN: value,
+        EXPECTED_KEY: expected,
+        TEST_NAME: name
+      }
+    });
+  const saved = join(
+    directory,
+    '.config/beads-hub/cloud-default.gateway.token'
+  );
+  for (const result of [
+    cloud(''),
+    cloud('invalid'),
+    cloud(),
+    cloud(key, key, 'pro')
+  ]) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /BEADS_CLOUD_TOKEN/);
+    assert.ok(!(result.stdout + result.stderr).includes(key));
+  }
+  await assert.rejects(readFile(saved), { code: 'ENOENT' });
+  for (let i = 0; i < 2; i++) {
+    const run = cloud(key, key);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /connected=true identity=cloud-default/);
+    assert.ok(!(run.stdout + run.stderr).includes(key));
+  }
+  assert.match(cloud().stderr, /refused/);
+  assert.match(cloud(randomBytes(32).toString('hex')).stderr, /conflicts/);
+  assert.equal((await readFile(saved, 'utf8')).trim(), key);
+  await assert.rejects(readFile(join(directory, 'requested')), {
+    code: 'ENOENT'
+  });
+  await rm(saved);
   const pending = spawnSync('bash', ['-c', script, 'install', '--no-wait'], {
     encoding: 'utf8',
     env

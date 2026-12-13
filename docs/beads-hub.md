@@ -361,6 +361,28 @@ the corresponding gateway token on the client before enrolling again. To disable
 public CLI access, turn off the 443 Funnel, move enroll.json aside and restart
 the automation service. Existing private access remains available.
 
+## Cloud containers
+
+Use one identity per trusted environment. Every job with the secret can read
+shared tasks and update them under that name. Normal client scopes apply,
+without delete or sweep. Keep the secret away from untrusted jobs.
+
+1. In a fresh home with no existing token, set
+   `export BEADS_CLIENT_NAME=cloud-default` (choose a unique `cloud-` name). Run
+   the README installer without `BEADS_CLOUD_TOKEN`. Give the owner the private
+   approval link and match code. After approval check that `bdh health` shows
+   the expected name.
+2. Use the environment's secret settings to save the contents of
+   `~/.config/beads-hub/cloud-default.gateway.token` without the trailing
+   newline as `BEADS_CLOUD_TOKEN`. Use a secure file input. Never print the key,
+   paste it in chat or include it in a startup script. In the same settings
+   change, run the README installer at startup with the secret available and put
+   `$HOME/.local/bin` on PATH for sessions.
+3. Check `bdh health` in a fresh container. A rejected secret stops installation
+   without asking for approval. On the hub run
+   `./scripts/disconnect-machine.sh cloud-default` to revoke all copies, then
+   remove the environment secret. Other identities keep working.
+
 ## Verify the installer
 
 Use the owner’s DNS name and the SHA-256 in the README. This checks the
@@ -376,7 +398,7 @@ export BEADS_HUB_HOST=hub.example.test
   trap 'rm -f "$file"' EXIT
   curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' 05a5681f35db25f00231dc1a26029206ce42a8a8783604801783d5e6725a9346 "$file" | "$@" -c -
+  printf '%s  %s\n' 0c73ec7b6a6d964ec892795a6ae2ff3b95a3abf72a9a76416777d1b9ab91fbff "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```
