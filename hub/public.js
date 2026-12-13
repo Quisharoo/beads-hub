@@ -9,6 +9,7 @@ import { createAuthEndpoint } from 'better-auth/api';
 import { getMigrations } from 'better-auth/db/migration';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { registerHousehold } from './household.js';
 import { bearerToken, createGatewayApp } from './http.js';
 import { serveMcp } from './mcp.js';
 import { ACTOR, registerTools } from './tools.js';
@@ -35,7 +36,7 @@ const GITHUB_ACCOUNT = z.looseObject({ id: z.number().int().positive() });
  * @typedef {{
  *  origin: string, secret: string, github_client_id: string, github_client_secret: string,
  *  owner_id: number, redirect_uris: string[], labels: Record<string, string>, database_path: string,
- *  github_fetch?: typeof fetch
+ *  household?: Gateway, github_fetch?: typeof fetch
  * }} PublicConfig
  */
 
@@ -187,6 +188,8 @@ export async function createPublicApp(gateway, config) {
   }
 
   const resource = origin + '/mcp';
+  const home = origin + '/household/mcp';
+  const resources = config.household ? [resource, home] : [resource];
   const allowed = new Set(redirect_uris);
   /** @type {OAuthOptions<Scope[]>} */
   const provider_options = {
@@ -195,9 +198,9 @@ export async function createPublicApp(gateway, config) {
     scopes: [SCOPE, 'offline_access'],
     grantTypes: ['authorization_code', 'refresh_token'],
     accessTokenExpiresIn: 3600,
-    resources: [resource],
-    clientRegistrationDefaultResources: [resource],
-    clientRegistrationAllowedResources: [resource],
+    resources,
+    clientRegistrationDefaultResources: resources,
+    clientRegistrationAllowedResources: resources,
     clientRegistrationDefaultScopes: [SCOPE, 'offline_access'],
     clientRegistrationAllowedScopes: [SCOPE, 'offline_access'],
     allowDynamicClientRegistration: true,
@@ -275,7 +278,7 @@ export async function createPublicApp(gateway, config) {
 
   const app = createGatewayApp();
   const metadata = oauthProviderAuthServerMetadata(auth);
-  const metadata_url = origin + '/.well-known/oauth-protected-resource/mcp';
+  const metadata_path = '/.well-known/oauth-protected-resource';
   app.get(
     [
       '/.well-known/oauth-authorization-server',
@@ -288,22 +291,6 @@ export async function createPublicApp(gateway, config) {
       );
     }
   );
-  app.get(
-    [
-      '/.well-known/oauth-protected-resource/mcp',
-      '/.well-known/oauth-protected-resource'
-    ],
-    async (_request, response) => {
-      const result = await auth.api.getOAuthServerConfig();
-      response.json({
-        resource,
-        authorization_servers: [result.issuer],
-        scopes_supported: [SCOPE, 'offline_access'],
-        bearer_methods_supported: ['header']
-      });
-    }
-  );
-
   app.get([LOGIN, CONSENT], async (request, response) => {
     const query = new URL(request.originalUrl, origin).search.slice(1);
     if (!(await verifyOAuthQueryParams(query, secret))) {
@@ -316,9 +303,13 @@ export async function createPublicApp(gateway, config) {
         : 'Allow this client to use Beads Hub';
     const action = request.path === LOGIN ? LOGIN : CONSENT;
     const callback = new URLSearchParams(query).get('redirect_uri');
+    const board =
+      new URLSearchParams(query).get('resource') === home
+        ? 'household'
+        : 'work';
     const consent =
       action === CONSENT && callback && allowed.has(callback)
-        ? `<p>Read and update Beads issues through ${escapeAttribute(callback)}.</p>`
+        ? `<p>Read and update the ${board} board through ${escapeAttribute(callback)}.</p>`
         : '';
     const buttons =
       action === LOGIN
@@ -369,6 +360,10 @@ export async function createPublicApp(gateway, config) {
 
   app.get(OAUTH_BASE + '/oauth2/authorize', async (request, response) => {
     const query = new URL(request.originalUrl, origin).searchParams;
+    if (query.getAll('resource').length > 1) {
+      response.status(400).json({ error: 'invalid_target' });
+      return;
+    }
     if (!query.has('resource')) {
       query.set('resource', resource);
     }
@@ -407,14 +402,10 @@ export async function createPublicApp(gateway, config) {
       response.status(415).json({ error: 'invalid_request' });
       return;
     }
-    const parameters = new URLSearchParams(
-      response.locals.raw_body.toString('utf8')
-    );
-    if (!parameters.has('resource')) {
-      parameters.set('resource', resource);
-    }
+    // An omitted resource inherits the board bound at authorization.
+    const raw_body = response.locals.raw_body.toString('utf8');
     await sendOAuthResponse(
-      await auth.handler(oauthRequest(request, origin, parameters.toString())),
+      await auth.handler(oauthRequest(request, origin, raw_body)),
       response
     );
   });
@@ -426,61 +417,89 @@ export async function createPublicApp(gateway, config) {
     );
   });
 
-  app.all('/mcp', async (request, response) => {
-    /** @type {string | undefined} */
-    let client_id;
-    try {
-      const token = bearerToken(request);
-      if (token) {
-        const payload = await auth.api.verifyHubToken({ body: { token } });
-        const { sub, aud, scope } = payload;
-        if (
-          sub &&
-          (aud === resource ||
-            (Array.isArray(aud) && aud.includes(resource))) &&
-          typeof scope === 'string' &&
-          scope.split(' ').includes(SCOPE) &&
-          typeof payload.client_id === 'string' &&
-          ACTOR.test(payload.client_id) &&
-          !payload.cnf
-        ) {
-          const context = await auth.$context;
-          const accounts = await context.internalAdapter.findAccounts(sub);
-          const account = accounts.find(
-            (entry) =>
-              entry.providerId === 'github' &&
-              entry.accountId === String(owner_id)
-          );
-          if (account) {
-            const { accessToken } = await auth.api.getAccessToken({
-              body: { accountId: account.id, userId: sub }
-            });
-            if (
-              accessToken &&
-              (await verifyOwner(accessToken, owner_id, githubFetch))
-            ) {
-              client_id = payload.client_id;
+  /**
+   * @param {string} path
+   * @param {Gateway} board
+   * @param {typeof registerHousehold | typeof registerTools} register
+   */
+  function mount(path, board, register) {
+    const audience = origin + path;
+    const discovery = metadata_path + path;
+    app.get(
+      path === '/mcp' ? [discovery, metadata_path] : discovery,
+      async (_request, response) => {
+        const result = await auth.api.getOAuthServerConfig();
+        response.json({
+          resource: audience,
+          authorization_servers: [result.issuer],
+          scopes_supported: [SCOPE, 'offline_access'],
+          bearer_methods_supported: ['header']
+        });
+      }
+    );
+    app.all(path, async (request, response) => {
+      /** @type {string | undefined} */
+      let client_id;
+      try {
+        const token = bearerToken(request);
+        if (token) {
+          const payload = await auth.api.verifyHubToken({ body: { token } });
+          const { sub, aud, scope } = payload;
+          if (
+            sub &&
+            (aud === audience ||
+              (Array.isArray(aud) &&
+                aud.length === 1 &&
+                aud[0] === audience)) &&
+            typeof scope === 'string' &&
+            scope.split(' ').includes(SCOPE) &&
+            typeof payload.client_id === 'string' &&
+            ACTOR.test(payload.client_id) &&
+            !payload.cnf
+          ) {
+            const context = await auth.$context;
+            const accounts = await context.internalAdapter.findAccounts(sub);
+            const account = accounts.find(
+              (entry) =>
+                entry.providerId === 'github' &&
+                entry.accountId === String(owner_id)
+            );
+            if (account) {
+              const { accessToken } = await auth.api.getAccessToken({
+                body: { accountId: account.id, userId: sub }
+              });
+              if (
+                accessToken &&
+                (await verifyOwner(accessToken, owner_id, githubFetch))
+              ) {
+                client_id = payload.client_id;
+              }
             }
           }
         }
+      } catch {
+        // Fail closed without emitting credentials or provider response details.
       }
-    } catch {
-      // Fail closed without emitting credentials or provider response details.
-    }
-    if (!client_id) {
-      response
-        .set('WWW-Authenticate', `Bearer resource_metadata="${metadata_url}"`)
-        .status(401)
-        .json({ error: 'unauthorized' });
-      return;
-    }
-    const actor = Object.hasOwn(config.labels, client_id)
-      ? config.labels[client_id]
-      : `oauth-${client_id}`;
-    await serveMcp(request, response, (server) =>
-      registerTools(server, gateway, actor)
-    );
-  });
-
+      if (!client_id) {
+        response
+          .set(
+            'WWW-Authenticate',
+            `Bearer resource_metadata="${origin}${discovery}"`
+          )
+          .status(401)
+          .json({ error: 'unauthorized' });
+        return;
+      }
+      const actor = Object.hasOwn(config.labels, client_id)
+        ? config.labels[client_id]
+        : `oauth-${client_id}`;
+      await serveMcp(request, response, (server) =>
+        register(server, board, actor)
+      );
+    });
+  }
+  mount('/mcp', gateway, registerTools);
+  if (config.household)
+    mount('/household/mcp', config.household, registerHousehold);
   return { app, close: () => database.close() };
 }
