@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -79,10 +80,15 @@ async function main() {
           database_path: join(state, 'oauth/join.sqlite')
         });
       }
-      createGatewayServer(listener).listen(18135, LOOPBACK);
+      await once(
+        createGatewayServer(listener).listen(18135, LOOPBACK),
+        'listening'
+      );
     }
-    await listenPrivate(app, directory);
-    createGatewayServer(app).listen(18133, LOOPBACK);
+    const socket = await listenPrivate(app, directory);
+    if (!socket.listening) await once(socket, 'listening');
+    await once(createGatewayServer(app).listen(18133, LOOPBACK), 'listening');
+    if (process.env.NOTIFY_SOCKET) execFileSync('systemd-notify', ['--ready']);
     return;
   }
 
@@ -120,6 +126,6 @@ if (
     console.error(
       'Beads Hub startup failed. Check the release, project metadata, and listener configuration.'
     );
-    process.exitCode = 1;
+    process.exit(1);
   }
 }
