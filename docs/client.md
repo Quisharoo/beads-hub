@@ -3,8 +3,9 @@
 Agents with a shell use `bdh`. MCP clients such as ChatGPT, Claude and apps use
 `/mcp` or `/<space>/mcp`.
 
-You need the hub's DNS name from its owner. Run this with the name filled in. It
-does not wait for approval.
+The owner gives you a join link, `https://<hub>/join`. It serves this guide with
+the hub's DNS name filled in. Otherwise ask the owner for the name and put it in
+the block below. It does not wait for approval.
 
 The installer refuses to send a saved credential to a hub that did not issue it.
 If it does, stop and ask the owner.
@@ -36,11 +37,15 @@ hooks with `/hooks`). Never run plain `bd setup` there: upstream hooks route
 agents to the checkout's local `.beads` database. Put Node.js, Python 3 and
 `$HOME/.local/bin` on the agent's PATH.
 
-`bdh health` reads one ready item and reports access, versions and metrics. Use
-`bdh self-check --verbose` for all scopes. Write means issue updates. Health
-makes two HTTPS requests with three-second limits. Plain `bdh ready` and
-`bdh ready --limit 1` show a compact list. Use `--json` for scripts. Filters,
-claims and JSON output use the native CLI.
+Before filing work, run `bdh conventions` for the labels and priorities this
+hub's owner expects. Use `bdh create --silent` to print only the new ID.
+
+`bdh health` reads one ready item and reports access, versions and metrics. It
+prints how long each step took, and `wrapper=stale` with the update command when
+this `bdh` is older than the hub. Use `bdh self-check --verbose` for all scopes.
+Write means issue updates. Plain `bdh ready` and `bdh ready --limit 1` show a
+compact list. Use `--json` for scripts. Filters, claims and JSON output use the
+native CLI.
 
 To require a done-when on every `bdh create` from this machine, turn on the
 native Beads create validation:
@@ -118,7 +123,7 @@ export BEADS_HUB_HOST=hub.example.test
     curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' ea93497012ed14b9807743f10fa83c12248d6c56bb2e7cbbf6d2a7fce2922b3a "$file" | "$@" -c -
+  printf '%s  %s\n' 9b64742cdcfdc2497e785c0605e27ae491104d0cdb2e80c6a5e1ebce80f7f236 "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```

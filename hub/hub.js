@@ -8,7 +8,12 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createAutomationApp, mountTasks } from './automation.js';
 import { mountCli } from './cli.js';
-import { enrollment, identityRoute, listenPrivate } from './enroll.js';
+import {
+  conventionsRoute,
+  enrollment,
+  identityRoute,
+  listenPrivate
+} from './enroll.js';
 import { mountHousehold } from './household.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
 import { loadSpaces } from './spaces.js';
@@ -49,6 +54,7 @@ async function main() {
       .trim()
       .split(/\s+/)[2];
     identityRoute(app, directory, project_id);
+    conventionsRoute(app, directory);
     const config = await readFile(join(directory, 'enroll.json'), 'utf8').catch(
       (error) => {
         if (error.code !== 'ENOENT') throw error;

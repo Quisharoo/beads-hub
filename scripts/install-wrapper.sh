@@ -6,6 +6,7 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
     "$endpoint=tr -d '\\n' < \"$token_file\" && printf %s \"\${BEADS_HUB_LEASE:-}\""
   printf 'bin=%q\ntoken_file=%q\nendpoint=%q\n' "$bin" "$token_file" "$endpoint"
   printf 'expected_project=%q\n' "$project_id"
+  printf 'client_release=%s\n' CLIENT_RELEASE_PLACEHOLDER
   declare -f use_hub_proxy
   cat <<'CHECK'
 case ${1:-} in setup|agent-hook) ;; *) use_hub_proxy ;; esac
@@ -16,7 +17,7 @@ if [[ ${1:-} == ready ]]; then
   elif (( $# == 3 )) && [[ $2 == --limit || $2 == -n ]] && [[ $3 =~ ^[1-9][0-9]?$ ]]; then limit=$3
   fi
 fi
-if [[ -n $limit || ${1:-} == self-check || ${1:-} == health ]]; then
+if [[ -n $limit || ${1:-} == self-check || ${1:-} == health || ${1:-} == conventions ]]; then
   set -euo pipefail
   cd -- "$BEADS_DIR/.."
   probe() {
@@ -44,12 +45,36 @@ if sys.argv[1]:
     ready_read
     exit
   fi
+  if [[ $1 == conventions ]]; then
+    probe conventions && exit
+    status=$?
+    if (( status == 22 )); then
+      echo 'This hub publishes no conventions, or the credential was refused. Ask the owner.' >&2
+    else
+      echo "Cannot reach $endpoint. Run bdh health." >&2
+    fi
+    exit 1
+  fi
+  # Report each step's time so a slow health check names its slow step.
+  now() { if [[ -n ${EPOCHREALTIME:-} ]]; then echo "${EPOCHREALTIME/,/.}"; else python3 -c 'import time; print(time.time())'; fi; }
+  timings=
+  mark=$(now)
+  step() {
+    local at
+    at=$(now)
+    timings+=" $1=$(awk -v a="$mark" -v b="$at" 'BEGIN { printf "%.2fs", b - a }')"
+    mark=$at
+  }
+  trap '[[ -z $timings ]] || echo "timing$timings" >&2' EXIT
   echo "Checking hub identity and versions..." >&2
-  info=$(probe 'identity?versions=1') || {
+  info=$(probe 'identity?versions=2') || {
     echo "connected=false Check HTTPS to $endpoint and ask the owner to verify the machine credential." >&2
     exit 1
   }
   read -r actor project scopes <<< "$info"
+  step identity
+  release=${scopes##* client=}
+  scopes=${scopes% client=*}
   core=${scopes##* core=}
   scopes=${scopes% core=*}
   read -r _ _ version _ <<< "$("$bin/bd-hub" --version)"
@@ -62,6 +87,7 @@ if sys.argv[1]:
     echo 'metrics=enabled Run bd-hub metrics off and retry.' >&2
     exit 1
   fi
+  step local
   echo "Checking ready access..." >&2
   [[ $actor == "$BEADS_HUB_MACHINE" && $project == "$expected_project" &&
      " $scopes " == *" context "* && " $scopes " == *" ready.list "* ]] &&
@@ -69,9 +95,16 @@ if sys.argv[1]:
     echo 'connected=false Check ready.list and context scopes.' >&2
     exit 1
   }
+  step ready
   write=no
   if [[ " $scopes " == *" issues.update "* ]]; then write=ok; fi
-  echo "connected=true identity=$actor project=$project read=ok write=$write delete=no sweep=no metrics=off core=$core client=$version"
+  wrapper=current
+  if [[ $release != "$client_release" ]]; then
+    wrapper=stale
+    # shellcheck disable=SC2016
+    printf 'wrapper=stale This bdh is older than the hub. Update it: installer=$(curl -qfsS https://%s/install) && bash -c "$installer" install --no-wait\n' "${endpoint%%:*}" >&2
+  fi
+  echo "connected=true identity=$actor project=$project read=ok write=$write delete=no sweep=no metrics=off core=$core client=$version wrapper=$wrapper"
   if [[ ${2:-} == --verbose ]]; then echo "scope=$scopes"; fi
   exit 0
 fi

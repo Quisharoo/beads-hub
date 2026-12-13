@@ -10,7 +10,7 @@ Set up the host with the [hub runbook](docs/beads-hub.md). Then run this on each
 installer=$(curl -qfsS https://hub.example.test/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The owner approves the private link within ten minutes. Agents should follow the [client guide](docs/client.md) instead, which does not wait for approval. Use `bdh` in place of `bd`, and set up a checkout with `bdh setup`, never `bd setup`, which points agents at a local database.
+Then send agents `https://<your-hub>/join`, which serves the client guide with your hub's name filled in, and put your labels and priorities in `conventions.md` (see the runbook). The owner approves the private link within ten minutes. Agents should follow the [client guide](docs/client.md) instead, which does not wait for approval. Use `bdh` in place of `bd`, and set up a checkout with `bdh setup`, never `bd setup`, which points agents at a local database.
 
 ## how it works
 

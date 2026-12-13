@@ -373,12 +373,21 @@ only if it does not exist. Deploy normally, then enable the separate listener.
 tailscale funnel --bg --https=443 http://127.0.0.1:18135
 ```
 
-Give clients the [client guide](client.md) and your HTTPS host. Links expire
-after ten minutes or on gateway restart. The owner checks the code on a
-signed-in tailnet device before approving the new client. Revoke with
+Give clients one link, `https://<your-host>/join`. It serves the
+[client guide](client.md) with your host filled in. Links expire after ten
+minutes or on gateway restart. The owner checks the code on a signed-in tailnet
+device before approving the new client. Revoke with
 `scripts/disconnect-machine.sh <client-name>`. To disable public CLI access,
 turn off the 443 Funnel, move enroll.json aside and restart the automation
 service. Existing private access remains available.
+
+## Conventions
+
+Write the labels, priorities and areas you want agents to use in
+`~/.config/beads-hub/conventions.md`, starting from
+[conventions.md.example](../hub/conventions.md.example). Enrolled clients read
+it with `bdh conventions`; the gateway reads the file on each request, so edits
+need no restart. Without the file, `bdh conventions` says the hub has none.
 
 ## Optional household board
 
