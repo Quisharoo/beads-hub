@@ -13,7 +13,7 @@ if [[ -n ${BEADS_DIR:-} ]] && jq -e '.backend == "http"' "$BEADS_DIR/metadata.js
   section 'Beads ready' "$bd_bin" ready --limit 20
   section 'Beads blocked' "$bd_bin" list --status blocked --limit 20
 else
-  printf 'Beads hub client is disconnected. See docs/beads-hub.md.\n'
+  printf 'Beads hub client is disconnected. See docs/client.md.\n'
   result=1
 fi
 section 'Open PRs' gh pr list --state open --limit 15

@@ -1,0 +1,141 @@
+# Connect a machine
+
+You need the hub's DNS name from its owner. Run this with the name filled in. It
+does not wait for approval.
+
+First run `ls ~/.config/beads-hub/*.gateway.token`. If a token exists for a
+different hub, stop and ask the owner: the installer sends it to the host you
+name.
+
+```sh
+export BEADS_HUB_HOST=hub.example.test
+installer=$(curl -qfsS "https://$BEADS_HUB_HOST/install") &&
+  bash -c "$installer" install --no-wait &&
+  export PATH="$HOME/.local/bin:$PATH"
+```
+
+Exit 75 means approval is pending. Show the owner the printed line, which holds
+the approval link and match code. Once they approve, run the same block again.
+Then check access with `bdh health`. Pick work with `bdh ready`, claim it with
+`bdh update <id> --claim` and finish with `bdh close <id> --reason "<outcome>"`.
+
+The installer requires curl, Python 3, Node.js, tar and sha256sum or shasum, on
+arm64 or x86-64 macOS or Linux. The client generates its own key, and an
+interrupted install resumes with the same one. Set `BEADS_CLIENT_NAME` to
+override the hostname. Before enrolling a revoked client again, remove its
+gateway token.
+
+## Set up a checkout
+
+Run `bdh setup` inside each checkout. It adds hub guidance to `AGENTS.md` and
+installs Claude Code and Codex session-start and compaction hooks, once each.
+Review the files before committing, then restart the agent (in Codex, trust the
+hooks with `/hooks`). Never run plain `bd setup` there: upstream hooks route
+agents to the checkout's local `.beads` database. Put Node.js, Python 3 and
+`$HOME/.local/bin` on the agent's PATH.
+
+`bdh health` reads one ready item and reports access, versions and metrics. Use
+`bdh self-check --verbose` for all scopes. Write means issue updates.
+
+## Private network install
+
+Set `BEADS_HUB_SSH_TARGET` and `BEADS_HUB_HOST`, then run
+`scripts/connect-machine.sh <name>` and `bdh ready`. The wrapper pins the
+project and uses the machine's gateway token. Claim a specific issue with
+`bdh update <id> --claim`, record decisions and PR links with
+`bdh comments add <id> "<note>"`, and close with
+`bdh close <id> --reason "<outcome>"`. Use `npm run hub:status` for the queue
+and PRs. Set `BD_BIN` if your verified CLI is installed under another name. Its
+blocked section shows explicitly blocked issues. Ready work excludes issues with
+active dependencies. Automation sends JSON and its bearer to
+`https://<hub-dns-name>:10443/tools/<tool>` via POST. For example,
+`/tools/ready` accepts `{"limit":5}`. The registry key is its actor.
+
+## Helpers
+
+`connect-machine.sh` also installs two helpers:
+
+- `beads-task-hook start` claims the task in `BEADS_TASK` when a session starts,
+  for example `BEADS_TASK=hub-abc codex "<prompt>"`. Register it as a
+  `SessionStart` hook. It never blocks or fails the session.
+- `beads-close-merged [--dry-run]` closes open tasks whose linked pull requests
+  have all merged. Link one with `bdh update <id> --set-metadata pr=123`, plus
+  `repo` or `BEADS_DEFAULT_PR_REPO`. Run it from one always-on machine.
+
+## Caller attribution
+
+For ordinary `bdh create` and `bdh new` commands, the client stores the
+configured machine name in `metadata.created_via.machine`. It adds the caller
+and session when the environment identifies Codex or Claude. Other tools and
+services can set `BEADS_CALLER` and optionally `BEADS_CALLER_SESSION`. Set these
+explicitly when launching one agent inside another. Existing issues claimed with
+`bdh update ID --claim` record `metadata.claimed_via`; machine lease ownership
+is unchanged. Read attribution with `bdh show ID --json`. A leased claim starts
+one detached heartbeat per bead and actor; the worker refreshes the lease once a
+minute while the nearest agent ancestor is alive. Shell claims follow the parent
+shell.
+
+## Verify the installer
+
+Use the owner’s DNS name and the SHA-256 below. This checks the host-independent
+installer before running it. The installer checks the upstream archive
+separately. Helper files come from the trusted hub over authenticated HTTPS and
+are outside the installer digest.
+
+```sh
+export BEADS_HUB_HOST=hub.example.test
+(
+  set -eu
+  file=$(mktemp)
+  trap 'rm -f "$file"' EXIT
+  curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
+  if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
+  printf '%s  %s\n' f147f2fc51f796a00bb75741b0f5ff66d0ef8387dd627fcebf0021b386ae109e "$file" | "$@" -c -
+  bash "$file" --dry-run
+)
+```
+
+Replace `--dry-run` with `--no-wait` for unattended installs. Exit 75 prints
+`status=pending machine=... approval_url=... match_code=...` on stdout. Give the
+line to the owner. Only the owner opens the link on Tailscale port 10000. Rerun
+the same command after approval. Repeated requests keep the original deadline.
+Changing the proposed name replaces the previous link. If the name is taken,
+choose a unique `BEADS_CLIENT_NAME`. An expired link or gateway restart requires
+a new link. Keep the pending key private.
+
+Allow outbound HTTPS on port 443 to the hub and, for binary downloads,
+`github.com` and `release-assets.githubusercontent.com`. A proxy 403 can mean a
+host is missing from a cloud environment's allowlist. Existing private clients
+can also use port 10000. Set `export PATH="$HOME/.local/bin:$PATH"`.
+Installation disables anonymous bd metrics for the local user. The supported
+pair is core 1.3.4 and client 1.4.0-rc.4. The older CLI lacks `connect`. The
+gateway reads the deployed core version at startup. A mismatch fails
+`bdh self-check`. Redeploy the pinned core and rerun the installer.
+
+## Cloud containers
+
+Use one identity per trusted environment. Every job with the secret can read
+shared tasks and update them under that name. Normal client scopes apply,
+without delete or sweep. Keep the secret away from untrusted jobs.
+
+1. Set `BEADS_HUB_HOST` and run `scripts/join.sh cloud ./cloud.key` on a trusted
+   machine. Match the code on the private owner page. Approve the work CLI
+   scopes the job needs. The server assigns a unique cloud name.
+2. Use the environment's secret settings to save the contents of `./cloud.key`
+   without the trailing newline as `BEADS_CLOUD_TOKEN`. Use a secure file input.
+   Never print the key, paste it in chat or include it in a startup script. In
+   the same settings change, set `BEADS_HUB_HOST` to the hub DNS name and put
+   `$HOME/.local/bin` on PATH for sessions. Alternatively the setup script can
+   write the nonsecret DNS name to `~/.config/beads-hub/host` without reading
+   the key. Keep the hostname out of Git. Use only trusted checkouts and enable
+   their hooks. Run the current `bdh setup` once per project and commit the
+   generated hook files, including `.claude/hooks/beads-cloud.py` used by both
+   agents. SessionStart launches a detached installer. The first prompt may
+   appear before installation finishes. Missing tokens and existing
+   installations skip bootstrap. Failed downloads retry on the next session
+   start. When the portable installer changes, refresh the SHA-256 in the
+   generator and regenerate the project hooks.
+3. Check `bdh health` in a fresh container. A rejected secret stops installation
+   without asking for approval. On the hub run
+   `./scripts/disconnect-machine.sh <assigned-name>` to revoke all copies, then
+   remove the environment secret. Other identities keep working.

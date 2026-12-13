@@ -4,13 +4,13 @@ A private, central, auditable job board for a fleet of AI coding agents, so they
 
 ## use
 
-Set up the host with the [hub runbook](docs/beads-hub.md), then run this on each machine with your hub's DNS name:
+Set up the host with the [hub runbook](docs/beads-hub.md). Then run this on each machine with your hub's DNS name:
 
 ```sh
 installer=$(curl -qfsS https://hub.example.test/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The owner approves the private link within ten minutes. Agents can run `bash -c "$installer" install --no-wait` and rerun after exit 75. Use `bdh` in place of `bd`, and set up a checkout with `bdh setup`, never `bd setup`, which points agents at a local database. See the runbook for [client commands](docs/beads-hub.md#cli-and-automation-clients), [cloud containers](docs/beads-hub.md#cloud-containers) and [installer verification](docs/beads-hub.md#verify-the-installer).
+The owner approves the private link within ten minutes. Agents should follow the [client guide](docs/client.md) instead, which does not wait for approval. Use `bdh` in place of `bd`, and set up a checkout with `bdh setup`, never `bd setup`, which points agents at a local database.
 
 ## how it works
 
