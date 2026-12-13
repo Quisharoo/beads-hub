@@ -77,7 +77,12 @@ export async function loadSpaces(state, directory, home, custom) {
     spaces.push({
       name,
       tools,
-      gateway: createGateway(token, project_id, port)
+      gateway: Object.assign(
+        createGateway(token, project_id, port),
+        name === 'household'
+          ? { householdLock: join(state, 'household.lock') }
+          : {}
+      )
     });
     return project_id;
   }

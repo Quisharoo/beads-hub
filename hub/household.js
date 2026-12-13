@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { spaceIdentity } from './automation.js';
 import { bearerToken } from './http.js';
@@ -315,9 +317,42 @@ async function update(call, actor, args, grants) {
   return { items };
 }
 
-// Both household routes share one gateway. Serialize the lookup and commit so
-// simultaneous adds cannot each see an empty list.
-let pending = Promise.resolve();
+// Automation and the optional public gateway share a state directory. Use
+// SQLite only for its OS lock. No rows, stale lock cleanup or blocking waits.
+/**
+ * @template T
+ * @param {string|undefined} path
+ * @param {()=>Promise<T>} run
+ */
+async function serialized(path, run) {
+  if (!path) return run();
+  const lock = new DatabaseSync(path);
+  try {
+    const deadline = Date.now() + 15000;
+    for (;;) {
+      try {
+        lock.exec('BEGIN IMMEDIATE');
+        break;
+      } catch (error) {
+        // SQLITE_BUSY. Yield so another request here can finish its core call.
+        if (
+          !(
+            error instanceof Error &&
+            'errcode' in error &&
+            error.errcode === 5
+          ) ||
+          Date.now() >= deadline
+        )
+          throw error;
+        await delay(25);
+      }
+    }
+    return await run();
+  } finally {
+    lock.close();
+  }
+}
+
 /**
  * @param {Call} call
  * @param {string} actor
@@ -455,7 +490,7 @@ async function create(call, actor, args) {
 }
 
 /**
- * @param {Gateway} gateway
+ * @param {Gateway & {householdLock?:string}} gateway
  * @param {string} actor
  * @param {Name} name
  * @param {unknown} input
@@ -474,12 +509,9 @@ async function invoke(gateway, actor, name, input, grants) {
       !permitted(grants).includes('list_items')
     )
       throw new ToolError('Permission required', 403);
-    const result = pending.then(() => create(call, actor, args));
-    pending = result.then(
-      () => {},
-      () => {}
+    const receipt = await serialized(gateway.householdLock, () =>
+      create(call, actor, args)
     );
-    const receipt = await result;
     return 'date' in args ? item.parse(receipt.items[0]) : receipt;
   }
   if (name === 'update_items')
@@ -555,7 +587,7 @@ function failure(error) {
 }
 /**
  * @param {import('express').Express} app
- * @param {Gateway} gateway
+ * @param {Gateway & {householdLock?:string}} gateway
  * @param {string} file
  */
 export function mountHousehold(app, gateway, file) {
@@ -592,7 +624,7 @@ export function mountHousehold(app, gateway, file) {
 
 /**
  * @param {import('@modelcontextprotocol/sdk/server/mcp.js').McpServer} server
- * @param {Gateway} gateway
+ * @param {Gateway & {householdLock?:string}} gateway
  * @param {string} actor
  * @param {string[]} [allowed]
  */

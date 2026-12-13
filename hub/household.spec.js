@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createAutomationApp } from './automation.js';
 import { householdTools, mountHousehold } from './household.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
@@ -552,4 +553,49 @@ test('legacy add alone cannot inspect existing shopping items', async (t) => {
     403
   );
   assert.equal(calls, 0);
+});
+
+test('independent household gateways serialize matching and creation on the same board', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'groceries-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const rows = new Map();
+  /** @type {import('./tools.js').Gateway} */
+  const core = async (_, __, { method, path, body }) => {
+    if (path === '/issues') {
+      const items = [...rows.values()];
+      await delay(50);
+      return { items };
+    }
+    if (method === 'GET') return rows.get(path.slice('/issues/'.length));
+    const [{ create, update }] = Reflect.get(body ?? {}, 'items');
+    const id = create?.id ?? update.target.id;
+    if (create) rows.set(id, { ...create, status: 'open', revision: 'v1' });
+    else Object.assign(rows.get(id).metadata, update.patch.metadata.set);
+    return { items: [{ issue_id: id, changed: true }] };
+  };
+  const make = () =>
+    fixture(
+      t,
+      householdTools,
+      Object.assign(core.bind(null), {
+        householdLock: join(root, 'household.lock')
+      })
+    );
+  const clients = await Promise.all([make(), make()]);
+  const results = await Promise.all(
+    clients.map(async (client) =>
+      (
+        await client.post('/household/tools/add_items', {
+          title: 'Milk',
+          shopping: true
+        })
+      ).json()
+    )
+  );
+  assert.equal(rows.size, 1);
+  assert.equal(
+    results.filter((r) => r.items[0].merged && r.items[0].quantity === 2)
+      .length,
+    1
+  );
 });
