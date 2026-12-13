@@ -42,6 +42,18 @@ makes two HTTPS requests with three-second limits. Plain `bdh ready` and
 `bdh ready --limit 1` show a compact list. Use `--json` for scripts. Filters,
 claims and JSON output use the native CLI.
 
+To require a done-when on every `bdh create` from this machine, turn on the
+native Beads create validation:
+
+```sh
+touch ~/.local/share/beads-hub/client/.beads/config.yaml
+bdh config set validation.on-create error
+```
+
+Creates then need `--acceptance`, and bugs need a `## Steps to Reproduce`
+section. It runs in the client, so MCP and raw HTTP creates are not checked. Use
+`warn` to try it first, or `none` to turn it off.
+
 ## Private network install
 
 Set `BEADS_HUB_SSH_TARGET` and `BEADS_HUB_HOST`, then run
