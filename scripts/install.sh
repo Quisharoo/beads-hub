@@ -6,6 +6,39 @@ host=HUB_HOST_PLACEHOLDER
 bin="$HOME/.local/bin"
 config="$HOME/.config/beads-hub"
 client="$HOME/.local/share/beads-hub/client"
+[[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ ]] || { echo 'Set BEADS_HUB_HOST to the hub DNS name without scheme or port.' >&2; exit 2; }
+mode=${1:-wait}
+case "$mode" in
+  wait|--no-wait|--dry-run) ;;
+  *) echo 'Usage: install [--no-wait|--dry-run]' >&2; exit 2 ;;
+esac
+echo "HTTPS: $host:443, github.com:443 and release-assets.githubusercontent.com:443 (bd download). Owner approval and existing private clients: $host:10000 on Tailscale." >&2
+case ":$PATH:" in
+  *":$bin:"*) ;;
+  *) echo 'Add bdh to PATH: export PATH="$HOME/.local/bin:$PATH"' >&2 ;;
+esac
+if [[ $mode == --dry-run ]]; then
+  echo "Verify bd archive, disable bd usage metrics, reuse or request owner approval, connect and test one ready read."
+  echo "$config/{enrolling.token,<machine>.gateway.token} and temporary staging directory"
+  echo "$client/{.beads,.git} and bd user metrics preference"
+  echo "$bin/{bdh,bd-hub,beads-agent-setup.mjs,beads-attribution.py,beads-read.py,beads-task-hook,beads-close-merged}"
+fi
+missing=
+for tool in curl python3 node tar; do
+  command -v "$tool" >/dev/null || missing="$missing $tool"
+done
+if command -v sha256sum >/dev/null; then check=(sha256sum)
+elif command -v shasum >/dev/null; then check=(shasum -a 256)
+else missing="$missing sha256sum/shasum"; fi
+if [[ -n $missing ]]; then
+  echo "Missing:$missing. Debian/Ubuntu: sudo apt-get install curl python3 nodejs tar coreutils. macOS: brew install curl python node gnu-tar coreutils. Put them on PATH." >&2
+  exit 2
+fi
+[[ $mode != --dry-run ]] || exit 0
+network_error() {
+  echo "Cannot reach $1. Allow $1 in the cloud environment's allowed domains, check HTTPS and rerun." >&2
+  exit 1
+}
 install -d -m 700 "$config" "$client"
 mkdir -p "$bin"
 stage=$(mktemp -d "$config/.connect.XXXXXXXX")
@@ -36,36 +69,65 @@ else
   fi
 fi
 token=$(cat "$token_file")
-[[ $token =~ ^[a-f0-9]{64}$ ]] || { echo 'Invalid local gateway credential' >&2; exit 1; }
+[[ $token =~ ^[a-f0-9]{64}$ ]] || { echo 'Invalid local gateway credential. Restore the machine token from backup or contact the owner.' >&2; exit 1; }
 authenticated() {
   printf 'Authorization: Bearer %s\n' "$token" | curl -qsS --max-time 15 -H @- "$@"
 }
 identify() {
-  status=$(authenticated -o "$stage/identity" -w '%{http_code}' "https://$endpoint/identity")
+  status=$(authenticated -o "$stage/identity" -w '%{http_code}' "https://$endpoint/identity") || network_error "$endpoint"
 }
 identify
 if [[ $status == 401 && $token_file == "$pending" ]]; then
-  if command -v sha256sum >/dev/null; then check=(sha256sum); else check=(shasum -a 256); fi
+  machine=${BEADS_CLIENT_NAME:-$(hostname -s | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.\n-' '-' | cut -c1-80)}
+  [[ $machine =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$ && $machine != constructor ]] || {
+    echo 'Set BEADS_CLIENT_NAME to 1-80 letters, digits, dots, underscores or hyphens starting with a letter or digit.' >&2
+    exit 2
+  }
   digest=$(printf %s "$token" | "${check[@]}" | cut -d' ' -f1)
-  link=$(curl -qfsS --max-time 15 --data-binary "$digest" "https://$host/enroll")
-  printf 'Owner approval (10 minutes): %s\nMatch code: %.12s\n' "$link" "$digest" >&2
+  code=$(curl -qsS --max-time 15 -H "X-Beads-Client: $machine" --data-binary "$digest" -o "$stage/link" -w '%{http_code}' "https://$host/enroll") || network_error "$host"
+  case $code in
+    200) link=$(cat "$stage/link") ;;
+    400|429) cat "$stage/link" >&2; echo >&2; exit 1 ;;
+    *) echo "Enrollment failed (HTTP $code)." >&2; network_error "$host" ;;
+  esac
+  [[ $link == "https://$host:10000/approve/${link##*/}" && ${link##*/} =~ ^[0-9a-f]{32}$ ]] || { echo 'Unexpected approval link. Check the hub URL with the owner.' >&2; exit 1; }
+  printf 'status=pending machine=%s approval_url=%s match_code=%.12s\n' "$machine" "$link" "$digest"
+  if [[ $mode == --no-wait ]]; then exit 75; fi
   until_time=$((SECONDS+600))
   while [[ $status == 401 && $SECONDS -lt $until_time ]]; do
     sleep 4
     identify
+    if [[ $status == 401 ]]; then
+      state=$(curl -qsS --max-time 15 --data-binary "$digest" -o "$stage/state" -w '%{http_code}' "https://$host/enroll/status") || network_error "$host"
+      case $state in
+        202) ;;
+        409|410)
+          # An approval can finish between the two requests.
+          identify
+          if [[ $status == 401 ]]; then cat "$stage/state" >&2; echo >&2; exit 1; fi ;;
+        *) echo "Approval status failed (HTTP $state)." >&2; network_error "$host" ;;
+      esac
+    fi
   done
 fi
 if [[ $status != 200 ]]; then
-  echo "Hub identity failed (HTTP $status). Check owner approval or revocation before retrying." >&2
+  case $status in
+    401) if [[ $token_file == "$pending" ]]; then
+           echo 'No approval received before expiry. Rerun for a new link and have the owner check the code.' >&2
+         else echo 'Stored machine token refused. Ask the owner to check revocation or restore access.' >&2; fi ;;
+    403) network_error "$endpoint" ;;
+    429) echo 'Hub rate limit reached. Retry in one minute.' >&2 ;;
+    *) echo "Hub identity failed (HTTP $status). Check gateway availability and retry." >&2 ;;
+  esac
   exit 1
 fi
 read -r name project_id _ <<< "$(cat "$stage/identity")"
-[[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$ && -n $project_id ]]
+[[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$ && -n $project_id ]] || { echo "Invalid identity response. Check the hub URL and cloud allowlist for $host." >&2; exit 1; }
 if [[ $token_file == "$pending" ]]; then
   token_file="$config/$name.gateway.token"
   mv "$pending" "$token_file"
 fi
-for file in beads-attribution.py beads-agent-setup.js beads-task-hook beads-close-merged; do
-  authenticated -f "https://$host/client/$file" -o "$stage/$file"
+for file in beads-read.py beads-attribution.py beads-agent-setup.js beads-task-hook beads-close-merged; do
+  authenticated -f "https://$host/client/$file" -o "$stage/$file" || network_error "$host"
 done
 # INSTALL_WRAPPER

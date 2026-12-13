@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
 # Opt-in session-start hook for Claude Code and Codex.
 # Does nothing unless BEADS_TASK is set, e.g. `BEADS_TASK=hub-abc codex "..."`;
-# then claims that task. Never blocks or fails the session: bdh runs in the
-# background, capped at 10 seconds, and the hook always exits 0.
+# then claims that task. bdh records the agent ancestor before detaching
+# and allows the claim command ten seconds. The hook always exits 0.
 [[ -n ${BEADS_TASK:-} && ${1:-} == start ]] || exit 0
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-limit=()
-command -v timeout >/dev/null && limit=(timeout 10)
 log_dir="$HOME/Library/Logs"
 [[ -d $log_dir ]] || log_dir="${XDG_STATE_HOME:-$HOME/.local/state}"
 mkdir -p "$log_dir"
-{
-  echo "$(date '+%F %T') claim $BEADS_TASK"
-  "${limit[@]}" bdh update "$BEADS_TASK" --claim
-} >>"$log_dir/beads-task-hook.log" 2>&1 </dev/null &
-exit 0
+bdh --task-hook-claim "$BEADS_TASK" "$log_dir/beads-task-hook.log" || true

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +32,12 @@ async function main() {
       join(directory, 'automation.json')
     );
     mountCli(app, directory, project_id);
+    const binary = join(homedir(), 'services/beads-hub/bin/bd');
+    app.locals.coreVersion = execFileSync(binary, ['--version'], {
+      encoding: 'utf8'
+    })
+      .trim()
+      .split(/\s+/)[2];
     identityRoute(app, directory, project_id);
     const config = await readFile(join(directory, 'enroll.json'), 'utf8').catch(
       (error) => {

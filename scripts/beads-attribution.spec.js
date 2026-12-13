@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,11 +12,15 @@ function run(...args) {
   const dir = mkdtempSync(join(tmpdir(), 'bdh-'));
   const fake = join(dir, 'bd');
   writeFileSync(fake, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
-  const out = execFileSync('python3', [script, fake, ...args], {
-    env: { ...process.env, BEADS_ACTOR: 'test' },
-    encoding: 'utf8'
-  });
-  return out.trim().split('\n');
+  try {
+    const out = execFileSync('python3', [script, fake, ...args], {
+      env: { ...process.env, BEADS_HUB_MACHINE: 'test' },
+      encoding: 'utf8'
+    });
+    return out.trim().split('\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 test('ready leaves epics out by default', () => {
@@ -44,4 +48,215 @@ test('other commands are unchanged', () => {
     '--status',
     'open'
   ]);
+});
+
+/** @param {string} source */
+function python(source) {
+  return execFileSync(
+    'python3',
+    [
+      '-c',
+      `import json, runpy, sys
+m = runpy.run_path(sys.argv[1])
+${source}`,
+      script
+    ],
+    { encoding: 'utf8' }
+  ).trim();
+}
+
+test('derives distinct actors from tool sessions, Rex labels and shell processes', () => {
+  const identities = JSON.parse(
+    python(`
+identity, Process = m["identity"], m["Process"]
+envs = [
+    {"CODEX_THREAD_ID": "01a2672a-a554-7731-85c4-1d6d2e9b1ec5"},
+    {"CODEX_THREAD_ID": "01a2672a-a554-7731-85c4-1d6d2e9b1ec6"},
+    {"CLAUDE_CODE_SESSION_ID": "abc", "REX_SESSION_LABEL": "my-agent"},
+    {"AGY_SESSION_ID": "abcdef"},
+    {"GROK_SESSION_ID": "abcdef"},
+    {},
+    {"BEADS_ACTOR": "other", "CODEX_THREAD_ID": "abc", "GROK_CLI": "1"},
+]
+p = Process(100, 1, "start", "S", "bash")
+actors = [identity("desk", env, p, "grok" if i == 6 else None)[0] for i, env in enumerate(envs)]
+assert m["owner"](103, {103: Process(103, 102, "start", "S", "sh"),
+                       102: Process(102, 101, "start", "S", "grok"),
+                       101: Process(101, 100, "start", "S", "codex")})[1] == "grok"
+print(json.dumps(actors))
+`)
+  );
+  assert.match(identities[0], /^desk\/codex\/[a-f0-9]{12}$/);
+  assert.notEqual(identities[0], identities[1]);
+  assert.equal(identities[2], 'desk/claude/my-agent');
+  assert.match(identities[3], /^desk\/agy\//);
+  assert.match(identities[4], /^desk\/grok\//);
+  assert.match(identities[5], /^desk\/shell\//);
+  assert.match(identities[6], /^desk\/grok\//);
+});
+
+test('rewrites implicit and self-assigned in-progress updates as leased claims', () => {
+  const output = JSON.parse(
+    python(`
+machine, actor = "desk", "desk/codex/thread"
+cases = [
+    ["update", "hub-1", "--status", "in_progress"],
+    ["update", "hub-1", "--status=in_progress", "--assignee=desk"],
+    ["update", "hub-1", "-sin_progress", "-a", actor],
+    ["update", "hub-1", "-s", "in_progress", "-a", "elsewhere"],
+    ["update", "hub-1", "--status", "in_progress", "--assignee", ""],
+    ["update", "hub-1", "--title", "--status=in_progress"],
+    ["update", "hub-1", "--status", "in_progress", "--", "hub-2"],
+]
+print(json.dumps([m["update_arguments"](a, machine, actor) for a in cases]))
+`)
+  );
+  assert.deepEqual(
+    output.slice(0, 3),
+    Array(3).fill(['update', 'hub-1', '--claim'])
+  );
+  assert.deepEqual(output[3], [
+    'update',
+    'hub-1',
+    '-s',
+    'in_progress',
+    '-a',
+    'elsewhere'
+  ]);
+  assert.deepEqual(output[4], ['update', 'hub-1', '--claim']);
+  assert.deepEqual(output[5], [
+    'update',
+    'hub-1',
+    '--title',
+    '--status=in_progress'
+  ]);
+  assert.deepEqual(output[6], ['update', 'hub-1', '--claim', '--', 'hub-2']);
+});
+
+test('starts one detached heartbeat and releases its lock when the holder exits', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bdh-heartbeat-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(dir, 'bd');
+  writeFileSync(
+    fake,
+    '#!/bin/sh\n[ "$1" = heartbeat ] || exit 2\nprintf "%s\\n" "$BEADS_ACTOR" >> "$BEADS_DIR/beats"\n',
+    {
+      mode: 0o755
+    }
+  );
+  execFileSync(
+    'python3',
+    [
+      '-c',
+      `import fcntl, os, runpy, subprocess, sys, time
+from pathlib import Path
+m = runpy.run_path(sys.argv[1])
+# Use a dedicated process as lease holder so it can exit independently.
+with subprocess.Popen(["sleep", "30"]) as holder:
+    try:
+        process = m["processes"]("-p", str(holder.pid))[holder.pid]
+        row = {"id": "test-1"}
+        m["start_heartbeat"](sys.argv[2], process, row)
+        m["start_heartbeat"](sys.argv[2], process, row)
+        state = Path(os.environ["BEADS_DIR"])
+        beats = state / "beats"
+        for _ in range(50):
+            if beats.exists() and beats.read_text():
+                break
+            time.sleep(.1)
+        assert beats.read_text().splitlines() == ["test/shell/lane"]
+        lock, = (state / "heartbeats").iterdir()
+        with lock.open("r+") as fd:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("worker did not hold the lock")
+            holder.terminate()
+            holder.wait()
+            for _ in range(60):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(.1)
+            else:
+                raise AssertionError("worker kept running after the holder exited")
+    finally:
+        if holder.poll() is None:
+            holder.terminate()
+`,
+      script,
+      fake
+    ],
+    {
+      env: { ...process.env, BEADS_ACTOR: 'test/shell/lane', BEADS_DIR: dir },
+      timeout: 16000
+    }
+  );
+});
+
+test('re-arms an idempotent native claim that has an assignee but no lease', () => {
+  const calls = JSON.parse(
+    python(`
+import os
+from unittest.mock import patch
+actor = "test/codex/thread"
+os.environ["BEADS_ACTOR"] = actor
+row = {"id": "test-1", "assignee": actor}
+current = {**row, "lease_expires_at": "2026-12-11T22:30:00Z"}
+with patch("subprocess.run") as beat, patch("subprocess.check_output", return_value=json.dumps([current])) as show:
+    m["rearm_claim"]("/test/bd", row)
+assert row == current
+print(json.dumps([beat.call_args.args[0], show.call_args.args[0]]))
+`)
+  );
+  assert.deepEqual(calls, [
+    ['/test/bd', 'heartbeat', 'test-1', '--json'],
+    ['/test/bd', 'show', 'test-1', '--json']
+  ]);
+});
+
+test('the startup hook preserves the captured holder when detaching its claim', () => {
+  const logged = JSON.parse(
+    python(`
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+holder = m["Process"](100, 1, "start", "S", "codex")
+with tempfile.TemporaryDirectory() as tmp:
+    log = str(Path(tmp) / "claims.log")
+    with patch("os.fork", return_value=0), patch("os.setsid"), patch("os.dup2"), patch("builtins.print"):
+        with patch.dict(m["hook_claim"].__globals__, {"claim": lambda *args, **kw: [*args, kw]}):
+            args = m["hook_claim"]("/test/bd", "hub-1", log, {"caller": "codex"}, holder)
+    assert args[3] is holder
+    print(json.dumps(args[:3] + args[4:]))
+`)
+  );
+  assert.deepEqual(logged, [
+    '/test/bd',
+    ['update', 'hub-1', '--claim'],
+    { caller: 'codex' },
+    { timeout: 10 }
+  ]);
+});
+
+test('retains the original local close identity only for this session’s pinned claims', () => {
+  python(`
+from pathlib import Path
+from tempfile import TemporaryDirectory
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "holders.json"
+    actor = "desk/codex/prior"
+    prior = m["closing_prior_claim"]
+    assert not prior(["close", "job-1"], actor, path)
+    path.write_text(json.dumps({"job-1": actor, "job-2": "desk/codex/other"}))
+    assert prior(["close", "job-1", "--reason", "done"], actor, path)
+    assert prior(["done", "-r", "done", "job-1"], actor, path)
+    assert not prior(["close", "--reason", "job-1", "job-3"], actor, path)
+    assert not prior(["close", "job-2"], actor, path)
+    assert not prior(["close", "job-3"], actor, path)
+    assert not prior(["update", "job-1", "--claim"], actor, path)
+`);
 });
