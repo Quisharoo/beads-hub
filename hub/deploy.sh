@@ -135,7 +135,7 @@ if [[ $mode == deploy ]]; then
     node_path=$(realpath "$(command -v node)")
     "$node_path" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 16)) process.exit(1)'
     mkdir "$stage/release"
-    git -C "$repo" archive "$sha" hub | tar -xf - -C "$stage/release"
+    git -C "$repo" archive "$sha" hub scripts | tar -xf - -C "$stage/release"
     (
       cd "$stage/release"
       npm ci --prefix hub --omit=dev --ignore-scripts --no-audit --no-fund
@@ -261,6 +261,10 @@ fi
 automation_status=$(curl --retry 5 --retry-connrefused --retry-delay 1 -sS -o /dev/null -w '%{http_code}' -X POST \
   'http://127.0.0.1:18133/tools/ready')
 [[ $automation_status == 401 ]]
+if [[ -f $config/enroll.json ]]; then
+  curl -fsS http://127.0.0.1:18135/install | bash -n
+  [[ $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18135/v0/beads/context) == 401 ]]
+fi
 systemctl --user start "$backup_unit"
 systemctl --user enable "${services[@]}" "$timer"
 printf '%s\n' "$sha" > "$stage/deployed"

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createAutomationApp } from './automation.js';
 import { mountCli } from './cli.js';
+import { enrollment, identityRoute } from './enroll.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
 import { createGateway } from './tools.js';
 
@@ -30,6 +31,16 @@ async function main() {
       join(directory, 'automation.json')
     );
     mountCli(app, directory, project_id);
+    identityRoute(app, directory, project_id);
+    const config = await readFile(join(directory, 'enroll.json'), 'utf8').catch(
+      (error) => {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    );
+    if (config !== undefined)
+      createGatewayServer(
+        enrollment(app, directory, project_id, JSON.parse(config))
+      ).listen(18135, LOOPBACK);
     createGatewayServer(app).listen(18133, LOOPBACK);
     return;
   }

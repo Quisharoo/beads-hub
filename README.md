@@ -7,10 +7,26 @@ A private, central, auditable job board for a fleet of AI coding agents, so they
 The [hub runbook](docs/beads-hub.md) sets up the hub host: binaries, secrets,
 release, Tailscale routes, backups and the optional public MCP endpoint.
 
-To connect a client machine, give it a name and point it at the hub. Off the
+Use the install command supplied by your hub owner. For example,
+
+```sh
+installer=$(curl -qfsS https://hub.example.test/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"
+```
+
+The installer verifies the Beads download and installs `~/.local/bin/bdh`.
+On a new machine it prints a link and a code. Open the link on the owner's
+Tailscale device, match the code and tap **Approve** within ten minutes.
+The installing machine needs no VPN, SSH key or GitHub login. Run the same
+command to upgrade an existing machine without another approval.
+
+Run `bdh self-check` to see the authenticated machine, project, CLI version
+and scopes. It checks a live queue read. Write access means permission to
+update issues. If the bin directory is outside PATH, run
+`~/.local/bin/bdh self-check` directly.
+
+For a private-only installation, give it a name and point it at the hub. Off the
 hub, `BEADS_HUB_SSH_TARGET` is the SSH destination that issues the client's
-token. `BEADS_HUB_HOST` is the hub's Tailscale DNS name; the script asks for it
-if unset.
+token. `BEADS_HUB_HOST` is the hub's Tailscale DNS name. Both are required off the hub.
 
 ```sh
 export BEADS_HUB_SSH_TARGET=operator@hub.example.test
@@ -58,9 +74,8 @@ The hub has this shape:
 
 - **One central host holds the state.** A versioned database records the
   history of every change, and a task API runs on top of it.
-- **It is reachable only over a private network.** Every service listens on
-  localhost, and a private mesh VPN is the only way in, so network membership
-  decides who can connect.
+- **Private by default.** Each service listens on localhost. An operator can
+  publish the installer and CLI gateway. Approval stays on the private network.
 - **A scoped gateway sits in front.** Each client has its own key, stored only
   as a hash, with its own list of allowed operations. The server records which
   client made each change from the key, not from anything the caller says.
