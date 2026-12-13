@@ -240,7 +240,7 @@ echo "test-client workspace context ready.list issues.update core=\${TEST_CORE:-
     await (
       await fetch(gateway + '/enroll', {
         method: 'POST',
-        headers: { 'X-Beads-Client': 'workstation' },
+        headers: { 'X-Beads-Client': 'workstation.local' },
         body: digest
       })
     ).text()
@@ -248,7 +248,7 @@ echo "test-client workspace context ready.list issues.update core=\${TEST_CORE:-
   assert.equal(await approve(admin), 200);
   assert.equal(await approve(admin), 410);
   const info = await (await identity()).text();
-  assert.match(info, /^workstation workspace context /);
+  assert.match(info, /^workstation\.local workspace context /);
   assert.match(info, /issues.update/);
   assert.doesNotMatch(info, /delete|sweep/);
   assert.ok(!(await readFile(file, 'utf8')).includes(token));
@@ -260,4 +260,27 @@ echo "test-client workspace context ready.list issues.update core=\${TEST_CORE:-
   assert.equal(await approve(admin), 409);
   assert.match(await (await status()).text(), /BEADS_CLIENT_NAME/);
   assert.equal(await (await identity()).text(), info);
+
+  const config = join(directory, '.config/beads-hub');
+  const registry = join(config, 'cli.json');
+  await writeFile(join(config, 'core-tokens'), '');
+  await writeFile(
+    registry,
+    JSON.stringify({
+      ...JSON.parse(await readFile(file, 'utf8')),
+      other: { tools: [] }
+    })
+  );
+  const revoke = spawnSync(
+    'bash',
+    [
+      new URL('../scripts/disconnect-machine.sh', import.meta.url).pathname,
+      'workstation.local'
+    ],
+    { env: { ...process.env, HOME: directory }, encoding: 'utf8' }
+  );
+  assert.equal(revoke.status, 0, revoke.stderr);
+  assert.deepEqual(JSON.parse(await readFile(registry, 'utf8')), {
+    other: { tools: [] }
+  });
 });
