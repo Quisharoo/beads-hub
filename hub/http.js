@@ -11,17 +11,30 @@ const WINDOW = 60000;
 /**
  * @param {Request} request
  */
-function clientAddress(request) {
+export function clientAddress(request) {
   const peer = request.socket.remoteAddress ?? 'unknown';
   const forwarded = request.headersDistinct['x-forwarded-for'];
-  if (peer === LOOPBACK && forwarded?.length === 1) {
+  if (
+    (peer === LOOPBACK || request.socket.remoteAddress === undefined) &&
+    forwarded?.length === 1
+  ) {
     const address = forwarded[0];
     const family = isIP(address);
     if (family === 4) {
       return address;
     }
     if (family === 6 && !address.includes('%')) {
-      return new SocketAddress({ address, family: 'ipv6' }).address;
+      const canonical = new SocketAddress({ address, family: 'ipv6' }).address;
+      if (canonical.startsWith('::ffff:') && isIP(canonical.slice(7)) === 4)
+        return canonical.slice(7);
+      const [head, tail] = canonical.split('::');
+      const left = head ? head.split(':') : [];
+      const right = tail ? tail.split(':') : [];
+      return (
+        [...left, ...Array(8 - left.length - right.length).fill('0'), ...right]
+          .slice(0, 4)
+          .join(':') + '::/64'
+      );
     }
   }
   return peer;
@@ -82,7 +95,7 @@ function bufferBody(request, response, next, body_timeout) {
 export function createGatewayApp({
   client_rate = 240,
   listener_rate = 2400,
-  body_timeout = 10000
+  body_timeout = 3000
 } = {}) {
   const app = express();
   app.disable('x-powered-by');
@@ -90,6 +103,8 @@ export function createGatewayApp({
   app.enable('strict routing');
   /** @type {{address: string, at: number}[]} */
   const requests = [];
+  /** @type {{address:string, at:number}[]} */
+  const enrollments = [];
   /** @type {Map<string, number>} */
   const counts = new Map();
   app.use((request, response, next) => {
@@ -106,14 +121,24 @@ export function createGatewayApp({
         }
       }
     }
+    const enrolling = request.path === '/enroll';
+    while (enrollments.length && enrollments[0].at <= now - WINDOW)
+      enrollments.shift();
     const count = counts.get(address) ?? 0;
-    if (count >= client_rate || requests.length >= listener_rate) {
+    if (
+      count >= client_rate ||
+      requests.length >= listener_rate ||
+      (enrolling &&
+        (enrollments.length >= 300 ||
+          enrollments.filter((e) => e.address === address).length >= 10))
+    ) {
       response
         .set({ 'Retry-After': '60', Connection: 'close' })
         .status(429)
         .json({ error: 'rate limit' });
       return;
     }
+    if (enrolling) enrollments.push({ address, at: now });
     requests.push({ address, at: now });
     counts.set(address, count + 1);
     response.on('finish', () => {
@@ -160,7 +185,7 @@ export function createGatewayServer(app, headers_timeout = 10000) {
     },
     app
   );
-  server.maxConnections = 32;
+  server.maxConnections = 128;
   return server;
 }
 

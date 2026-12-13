@@ -24,6 +24,10 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     'issues.claim',
     'issues.heartbeat',
     'issues.update',
+    'issues.batchCreate',
+    'issues.batchApply',
+    'issues.release',
+    'issues.batchClose',
     'issues.delete',
     'issues.sweep'
   ];
@@ -105,7 +109,79 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     (await call('issues', 'POST', token, 'workspace', 'null')).status,
     400
   );
+  for (const [path, body] of /** @type {const} */ ([
+    ['issues', { Sender: 'other' }],
+    ['issues/job-1', { patch: { Assignee: 'other' } }],
+    [
+      'issues/job-1',
+      { force_assignee_transfer: true, patch: { assignee: 'desk' } }
+    ],
+    ['issues/job-1', { expected_assignee: 'other' }],
+    ['issues/job-1', { patch: { closed_by_session: 'other' } }],
+    ['issues/job-1:release', { force: true }],
+    ['issues:batchCreate', { items: [{ assignee: 'other' }] }],
+    [
+      'issues:batchApply',
+      { items: [{ update: { patch: { assignee: null } } }] }
+    ],
+    [
+      'issues:batchApply',
+      { items: [{ update: { expected_assignee: 'other' } }] }
+    ]
+  ])) {
+    assert.equal(
+      (
+        await call(
+          path,
+          path === 'issues/job-1' ? 'PATCH' : 'POST',
+          token,
+          'workspace',
+          JSON.stringify(body)
+        )
+      ).status,
+      400
+    );
+  }
   assert.equal(hits, 0);
+  for (const [path, body] of /** @type {const} */ ([
+    ['issues', { owner: 'other' }],
+    ['issues:batchClose', { session: 'other' }],
+    ['issues:batchCreate', { items: [{ owner: 'other' }] }],
+    [
+      'issues:batchApply',
+      {
+        items: [
+          { create: { owner: 'other' } },
+          { close: { session: 'other' } },
+          { update: { patch: { owner: 'other' } } }
+        ]
+      }
+    ]
+  ])) {
+    const response = await call(
+      path,
+      'POST',
+      token,
+      'workspace',
+      JSON.stringify(body)
+    );
+    assert.deepEqual((await response.json()).body, {
+      ...JSON.parse(JSON.stringify(body).replaceAll('other', 'desk')),
+      actor: 'desk'
+    });
+  }
+  assert.equal(
+    (
+      await call(
+        'issues',
+        'POST',
+        token,
+        'workspace',
+        JSON.stringify({ owner: 'desk', metadata: { owner: 'other' } })
+      )
+    ).status,
+    200
+  );
   assert.equal(
     await (await call('events:watch', 'GET')).text(),
     'data: ok\n\n'

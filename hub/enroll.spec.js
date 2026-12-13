@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { enrollment } from './enroll.js';
+import { enrollment, listenPrivate } from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
 
 test('one-time enrollment separates public requests from owner consent', async (t) => {
@@ -50,7 +50,15 @@ test('one-time enrollment separates public requests from owner consent', async (
   }
   t.after(() => rm(directory, { recursive: true, force: true }));
   const gateway = await start(app);
-  const admin = await start(privateApp);
+  const tcp = await start(privateApp);
+  const admin = 'http://localhost';
+  const socketPath = join(directory, 'serve.sock');
+  const unix = await listenPrivate(privateApp, directory);
+  await once(unix, 'listening');
+  t.after(() => {
+    unix.close();
+    unix.closeAllConnections();
+  });
   const script = await (await fetch(gateway + '/install')).text();
   assert.match(script, /host=hub\.example\.test/);
   assert.match(script, /self-check/);
@@ -60,7 +68,7 @@ test('one-time enrollment separates public requests from owner consent', async (
   const checksum = createHash('sha256').update(portable).digest('hex');
   assert.equal(
     checksum,
-    '0c73ec7b6a6d964ec892795a6ae2ff3b95a3abf72a9a76416777d1b9ab91fbff'
+    'f147f2fc51f796a00bb75741b0f5ff66d0ef8387dd627fcebf0021b386ae109e'
   );
   const missing = spawnSync(
     '/bin/bash',
@@ -130,6 +138,11 @@ while (( $# )); do
   if [[ $1 == -o ]]; then out=$2; fi
   shift
 done
+if [[ \${out##*/} == beads-* ]]; then
+  cp "$ASSETS/\${out##*/}" "$out"
+  if [[ -e $HOME/tamper ]]; then echo changed >> "$out"; fi
+  exit 0
+fi
 if [[ $out == */identity ]]; then
   if [[ -e $HOME/approved || -n \${EXPECTED_KEY:-} ]]; then echo 200; else echo 401; fi
 fi
@@ -141,6 +154,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     mode: 0o700
   });
   const env = {
+    ASSETS: new URL('../scripts', import.meta.url).pathname,
     HOME: directory,
     PATH: bin + ':' + process.env.PATH,
     BEADS_CLIENT_NAME: 'workstation'
@@ -225,6 +239,9 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   assert.ok((await readFile(saved, 'utf8')).trim() === key);
   startHook(codex);
   assert.equal(await readFile(join(directory, 'downloads'), 'utf8'), 'fetch\n');
+  await writeFile(join(directory, 'tamper'), '');
+  assert.match(cloud(key, key).stderr, /checksum mismatch/);
+  await rm(join(directory, 'tamper'));
   for (let i = 0; i < 2; i++) {
     const run = cloud(key, key);
     assert.equal(run.status, 0, run.stderr);
@@ -310,6 +327,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
       request(
         url + path,
         {
+          socketPath: url === admin ? socketPath : undefined,
           method,
           headers: {
             Host: host + ':10000',
@@ -327,6 +345,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     });
   }
   assert.equal(await approve(gateway), 404);
+  assert.equal(await approve(tcp), 403);
   assert.equal(await approve(admin, 'other'), 403);
   assert.equal(await approve(admin, owner, 'https://other.example.test'), 403);
   assert.equal(await approve(admin, owner, origin, 'GET'), 200);
@@ -334,10 +353,19 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   const page = await new Promise((resolve, reject) => {
     request(
       admin + path,
-      { headers: { Host: host + ':10000', 'Tailscale-User-Login': owner } },
+      {
+        socketPath,
+        headers: { Host: host + ':10000', 'Tailscale-User-Login': owner }
+      },
       (res) => {
-        res.resume();
-        resolve(res.headers['referrer-policy']);
+        let html = '';
+        res.on('data', (chunk) => {
+          html += chunk;
+        });
+        res.on('end', () => {
+          assert.match(html, /1970-01-01T00:00:00.000Z from 127\.0\.0\.1/);
+          resolve(res.headers['referrer-policy']);
+        });
       }
     )
       .on('error', reject)
@@ -397,4 +425,48 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   assert.deepEqual(JSON.parse(await readFile(registry, 'utf8')), {
     other: { tools: [] }
   });
+});
+
+test('enrollment budgets group networks, preserve retries and evict oldest', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'queue-'));
+  await writeFile(join(dir, 'cli.json'), '{"Desk":{}}');
+  const app = enrollment(createGatewayApp(), dir, 'workspace', {
+    host: 'hub.example.test',
+    owner: 'owner'
+  });
+  const server = createGatewayServer(app).listen(0, LOOPBACK);
+  t.after(async () => {
+    server.close();
+    server.closeAllConnections();
+    await rm(dir, { recursive: true });
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr === 'object');
+  const base = 'http://' + LOOPBACK + ':' + addr.port;
+  const submit = (n = 0, ip = '2001:db8::1', name = 'client') =>
+    fetch(base + '/enroll', {
+      method: 'POST',
+      headers: { 'X-Forwarded-For': ip, 'X-Beads-Client': name },
+      body: String(n).padStart(64, '0')
+    });
+  for (const name of ['desk', 'CLOUD-test', 'OAuth-test'])
+    assert.equal((await submit(0, '2001:db8:ffff::1', name)).status, 409);
+  const first = await (await submit()).text();
+  for (let n = 1; n < 3; n++) assert.equal((await submit(n)).status, 200);
+  assert.equal((await submit(3, '2001:db8::2')).status, 429);
+  for (let n = 4; n < 10; n++)
+    assert.equal(await (await submit()).text(), first);
+  assert.equal((await submit()).status, 429);
+  for (let n = 3; n <= 256; n++)
+    assert.equal((await submit(n, '2001:db8:' + n + '::1')).status, 200);
+  assert.equal(
+    (
+      await fetch(base + '/enroll/status', {
+        method: 'POST',
+        body: '0'.repeat(64)
+      })
+    ).status,
+    410
+  );
 });

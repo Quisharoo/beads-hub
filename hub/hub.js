@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createAutomationApp } from './automation.js';
 import { mountCli } from './cli.js';
-import { enrollment, identityRoute } from './enroll.js';
+import { enrollment, identityRoute, listenPrivate } from './enroll.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
 import { createGateway } from './tools.js';
 
@@ -48,6 +48,7 @@ async function main() {
       createGatewayServer(
         enrollment(app, directory, project_id, JSON.parse(config))
       ).listen(18135, LOOPBACK);
+    await listenPrivate(app, directory);
     createGatewayServer(app).listen(18133, LOOPBACK);
     return;
   }
