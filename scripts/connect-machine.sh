@@ -5,7 +5,7 @@ umask 077
 
 scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 name=${1:-}
-[[ $# == 1 && $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || { echo "Usage: $0 <client-name>" >&2; exit 2; }
+[[ $# == 1 && $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$ ]] || { echo "Usage: $0 <client-name>" >&2; exit 2; }
 bin="$HOME/.local/bin"
 config="$HOME/.config/beads-hub"
 client="$HOME/.local/share/beads-hub/client"
@@ -46,33 +46,37 @@ if [[ ! -f $config/core-tokens ]]; then
   target=${BEADS_HUB_SSH_TARGET:?Set BEADS_HUB_SSH_TARGET to the hub SSH destination}
   hub=(ssh -o BatchMode=yes -- "$target")
 fi
-project_id=$("${hub[@]}" bash -s -- "$name" <<'HUB'
+# Only the digest crosses SSH. Reconnects retain any narrower operator scope.
+token_file="$config/$name.gateway.token"
+if [[ ! -e $token_file ]]; then
+  openssl rand -hex 32 > "$stage/token"
+  ln "$stage/token" "$token_file"
+fi
+chmod 600 "$token_file"
+[[ $(cat "$token_file") =~ ^[0-9a-f]{64}$ ]]
+digest=$(tr -d '\n' < "$token_file" | openssl dgst -sha256 -r | cut -d' ' -f1)
+project_id=$("${hub[@]}" bash -s -- "$name" "$digest" <<'HUB'
 set +x
 set -euo pipefail
 umask 077
 config="$HOME/.config/beads-hub"
 project_id=$(jq -er '.project_id | strings | select(length > 0)' "$HOME/.local/state/beads-hub/workspace/.beads/metadata.json")
-client_file="$config/clients/$1.token"
-exec 9>"$config/core-tokens.lock"
+exec 9>"$config/cli.json.lock"
 flock -x 9
-[[ -d $config/clients ]] || install -d -m 700 "$config/clients"
-if [[ ! -e $client_file ]]; then
-  token_stage=$(mktemp "$config/clients/.token.XXXXXXXX")
-  openssl rand -hex 32 > "$token_stage"
-  mv -- "$token_stage" "$client_file"
-fi
-if ! grep -Fqx -f "$client_file" "$config/core-tokens"; then
-  registry_stage=$(mktemp "$config/.core-tokens.XXXXXXXX")
-  cat "$config/core-tokens" "$client_file" > "$registry_stage"
-  mv -f -- "$registry_stage" "$config/core-tokens"
-fi
+registry="$config/cli.json"
+[[ -e $registry ]] || echo '{}' > "$registry"
+stage=$(mktemp "$config/.cli.XXXXXXXX")
+trap 'rm -f -- "$stage"' EXIT
+scope="context ready.list ready.count stats.get issues.list issues.query issues.count issues.get issues.related dependencies.list dependencies.count dependencies.blocking dependencies.tree dependencies.cycles config.list config.get memories.list memories.get events.list events.watch memories.remember issues.create issues.update issues.addComment issues.claim issues.heartbeat issues.release issues.close issues.reopen issues.casMetadata issues.claimNext issues.batchClose issues.batchCreate issues.batchApply dependencies.add dependencies.remove"
+jq -e --arg name "$1" --arg digest "$2" --arg scope "$scope" '
+  if type != "object" then error("Invalid CLI registry")
+  elif has($name) and .[$name].sha256 != $digest then error("Name already registered. Revoke before replacing a client.")
+  else .[$name] //= {sha256:$digest,tools:($scope | split(" "))} end
+' "$registry" > "$stage"
+mv -f -- "$stage" "$registry"
 printf '%s\n' "$project_id"
 HUB
 )
-(cd "$HOME" && "${hub[@]}" cat ".config/beads-hub/clients/$name.token") > "$stage/token"
-grep -Eq '^[0-9a-f]{64}$' "$stage/token"
-token_file="$config/$name.token"
-install -m 600 "$stage/token" "$token_file"
 
 git -C "$client" init -q --template=
 {

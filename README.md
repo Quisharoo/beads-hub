@@ -85,13 +85,11 @@ It is built with [Beads](https://github.com/gastownhall/beads) for the task queu
 gateways.
 
 Dolt and the Beads server listen only on loopback. Tailscale Serve and Funnel
-are the only ingress, so the tailnet policy decides who can reach what. Core
-tokens can do anything, including delete, so only trusted CLI clients get one.
-Everything else goes through a gateway: the automation API stores only the
-SHA-256 of each client token with its allowed tools, and the optional OAuth MCP
-endpoint lets one GitHub account in. Both use the same tool table in
-[hub/tools.js](hub/tools.js), which validates input and stamps the authenticated
-actor on every write, so attribution can't be asserted by the caller.
+are the only ingress, so the tailnet policy decides who can reach what. Only the hub holds core tokens.
+The native CLI and automation API use separate SHA-256 token registries and
+operation lists. The CLI gateway stamps the machine identity and excludes
+issue deletion and sweeping. Automation and the optional OAuth MCP endpoint
+share the validated [tool table](hub/tools.js).
 
 Releases are immutable directories named by the full `origin/main` SHA. Deploy
 prepares and tests a release, then switches a `current` symlink; rollback

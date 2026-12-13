@@ -14,15 +14,11 @@ set +x
 set -euo pipefail
 umask 077
 config="$HOME/.config/beads-hub"
-client_file="$config/clients/$1.token"
-exec 9>"$config/core-tokens.lock"
+exec 9>"$config/cli.json.lock"
 flock -x 9
-test -s "$client_file"
-registry_stage=$(mktemp "$config/.core-tokens.XXXXXXXX")
-trap 'rm -f -- "$registry_stage"' EXIT
-awk 'NR == FNR { revoked[$0] = 1; next } !($0 in revoked)' "$client_file" "$config/core-tokens" > "$registry_stage"
-grep -Fqx -f "$config/gateway-token" "$registry_stage"
-mv -f -- "$registry_stage" "$config/core-tokens"
-rm -- "$client_file"
+stage=$(mktemp "$config/.cli.XXXXXXXX")
+trap 'rm -f -- "$stage"' EXIT
+jq -e --arg name "$1" 'del(.[$name])' "$config/cli.json" > "$stage"
+mv -f -- "$stage" "$config/cli.json"
 HUB
-rm -f -- "$config/$name.token"
+rm -f -- "$config/$name.gateway.token"

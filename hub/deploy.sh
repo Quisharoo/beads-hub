@@ -257,7 +257,8 @@ if [[ $option == --enable-public ]]; then
     'http://127.0.0.1:18132/.well-known/oauth-authorization-server' >/dev/null
   systemctl --user enable "$public_unit"
 fi
-automation_status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+# Node can still be binding its socket when the core becomes ready.
+automation_status=$(curl --retry 5 --retry-connrefused --retry-delay 1 -sS -o /dev/null -w '%{http_code}' -X POST \
   'http://127.0.0.1:18133/tools/ready')
 [[ $automation_status == 401 ]]
 systemctl --user start "$backup_unit"

@@ -5,6 +5,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createAutomationApp } from './automation.js';
+import { mountCli } from './cli.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
 import { createGateway } from './tools.js';
 
@@ -28,6 +29,7 @@ async function main() {
       gateway,
       join(directory, 'automation.json')
     );
+    mountCli(app, directory, project_id);
     createGatewayServer(app).listen(18133, LOOPBACK);
     return;
   }
