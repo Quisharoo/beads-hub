@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,6 +45,60 @@ test('one-time enrollment separates public requests from owner consent', async (
   assert.match(script, /host=hub\.example\.test/);
   assert.match(script, /self-check/);
   assert.equal(spawnSync('bash', ['-n'], { input: script }).status, 0);
+  // Execute the served installer twice without network or a real credential.
+  const bin = join(directory, '.local/bin');
+  await mkdir(bin, { recursive: true });
+  await writeFile(
+    join(bin, 'bd-hub'),
+    `#!/bin/bash
+case $1 in
+  --version) echo "bd version 1.4.0-rc.4" ;;
+  connect) mkdir -p "$BEADS_DIR" ;;
+  ready) exit 0 ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o700 }
+  );
+  await writeFile(
+    join(bin, 'curl'),
+    `#!/bin/bash
+set -eu
+if [[ $* == *"https://hub.example.test/enroll"* ]]; then
+  [[ ! -e $HOME/approved ]]
+  touch "$HOME/approved"
+  echo https://hub.example.test:10000/approve/example
+  exit
+fi
+read -r header
+[[ $header =~ ^Authorization:.Bearer.[a-f0-9]{64}$ ]]
+out=/dev/stdout
+while (( $# )); do
+  if [[ $1 == -o ]]; then out=$2; fi
+  shift
+done
+if [[ $out == */identity ]]; then
+  if [[ -e $HOME/approved ]]; then echo 200; else echo 401; fi
+fi
+echo 'test-client workspace context ready.list issues.update' > "$out"
+`,
+    { mode: 0o700 }
+  );
+  await writeFile(join(bin, 'sleep'), '#!/bin/bash\\nexit 0\\n', {
+    mode: 0o700
+  });
+  for (let i = 0; i < 2; i++) {
+    const run = spawnSync('bash', ['-c', script], {
+      encoding: 'utf8',
+      env: { HOME: directory, PATH: bin + ':/usr/bin:/bin' }
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(
+      run.stdout,
+      /connected=true identity=test-client project=workspace write=true/
+    );
+    assert.equal(run.stderr.includes('Owner approval'), i === 0);
+  }
   const token = randomBytes(32).toString('hex');
   const digest = createHash('sha256').update(token).digest('hex');
   const headers = { Authorization: 'Bearer ' + token };

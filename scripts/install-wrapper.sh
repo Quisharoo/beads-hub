@@ -3,12 +3,12 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
   printf '#!/usr/bin/env bash\nunset BEADS_HTTP_TOKEN\nexport BD_BACKUP_ENABLED=0\n'
   printf 'export BEADS_DIR=%q\nexport BEADS_ACTOR=%q\nexport BEADS_HTTP_TOKEN_COMMAND=%q\n' \
     "$client/.beads" "$name" "$endpoint=cat \"$token_file\""
-  printf 'bin=%q\\ntoken_file=%q\\nendpoint=%q\\n' "$bin" "$token_file" "$endpoint"
+  printf 'bin=%q\ntoken_file=%q\nendpoint=%q\n' "$bin" "$token_file" "$endpoint"
   cat <<'CHECK'
 if [[ ${1:-} == self-check ]]; then
   set -euo pipefail
   cd -- "$BEADS_DIR/.."
-  info=$(printf 'Authorization: Bearer %s\\n' "$(cat "$token_file")" |
+  info=$(printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
     curl -qfsS --max-time 15 -H @- "https://$endpoint/identity") || {
     echo 'connected=false Check gateway access and owner approval.' >&2
     exit 1

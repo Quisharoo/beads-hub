@@ -24,21 +24,9 @@ and scopes. It checks a live queue read. Write access means permission to
 update issues. If the bin directory is outside PATH, run
 `~/.local/bin/bdh self-check` directly.
 
-For a private-only installation, give it a name and point it at the hub. Off the
-hub, `BEADS_HUB_SSH_TARGET` is the SSH destination that issues the client's
-token. `BEADS_HUB_HOST` is the hub's Tailscale DNS name. Both are required off the hub.
-
-```sh
-export BEADS_HUB_SSH_TARGET=operator@hub.example.test
-export BEADS_HUB_HOST=hub.example.test
-./scripts/connect-machine.sh laptop
-bdh ready
-```
-
-This installs a checksum-verified Beads client and the `bdh` wrapper in
-`~/.local/bin`. Use `bdh` wherever you would use `bd`, for example
-`bdh update <id> --claim`. `./scripts/disconnect-machine.sh laptop` revokes the
-client's token and removes its local copy.
+For a private-only installation, follow the [client setup](docs/beads-hub.md).
+Use `bdh` wherever you would use `bd`, for example `bdh update <id> --claim`.
+The hub operator can revoke a client with `./scripts/disconnect-machine.sh <name>`.
 
 Never run plain `bd setup` in a hub-connected repository: upstream hooks route
 agents to the checkout's local `.beads` database. Run `bdh setup` inside the
