@@ -23,7 +23,28 @@ import { ACTOR, registerTools } from './tools.js';
  * @import { Gateway } from './tools.js'
  */
 
-/** @typedef {{start:(source:string,digest:string,space:string)=>string|undefined,consume:(digest:string)=>{actor:string,tools:string[]}|'pending'|undefined}} Approval */
+/** @typedef {{start:(source:string,digest:string,space:string)=>string|undefined,consume:(digest:string)=>{actor:string,tools:string[]}|{url:string}|undefined}} Approval */
+// Poll without consuming the one-use proof or creating more requests.
+const poll = `const form=document.querySelector('form');
+const statusLine=document.getElementById('status');
+let submitting=false;
+form.addEventListener('submit',()=>{submitting=true;});
+async function check(){
+  try{
+    const reply=await fetch('/enroll/status',{method:'POST',body:form.dataset.digest,redirect:'error'});
+    if(submitting)return;
+    if(reply.status===200){form.requestSubmit();return;}
+    if(reply.status===410){
+      statusLine.textContent='This request ended. Start a new connection from your app.';
+      form.hidden=true;
+      return;
+    }
+    statusLine.textContent=reply.status===202?'Waiting for approval. This page checks automatically.':'Connection interrupted. Retrying…';
+  }catch{statusLine.textContent='Connection interrupted. Retrying…';}
+  if(!submitting)setTimeout(check,4000);
+}
+setTimeout(check,4000);`;
+const scriptHash = createHash('sha256').update(poll).digest('base64');
 const SCOPE = 'beads';
 const OAUTH_BASE = '/auth';
 const LOGIN = '/oauth/sign-in';
@@ -421,25 +442,28 @@ export async function createPublicApp(gateway, config) {
         .digest('hex');
       response.set({
         'Cache-Control': 'no-store',
-        'Content-Security-Policy':
-          "default-src 'none'; frame-ancestors 'none'; form-action 'self'",
+        'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${scriptHash}'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'`,
         'Referrer-Policy': 'same-origin'
       });
-      if (!proof) {
-        const url = approval.start(clientAddress(request), digest, space);
-        if (!url) return response.sendStatus(429);
+      const grant = proof
+        ? approval.consume(digest)
+        : { url: approval.start(clientAddress(request), digest, space) };
+      if (!grant)
         return response
-          .type('html')
-          .send(
-            `<meta name="viewport" content="width=device-width"><h1>Connect ${space}</h1><p>Match <strong>${digest.slice(0, 12)}</strong> on the <a href="${url}" target="_blank" rel="noreferrer">owner’s Tailscale device</a>. After approval, continue here.</p><form method="post"><input type="hidden" name="oauth_query" value="${escapeAttribute(oauth_query)}"><input type="hidden" name="proof" value="${nonce}"><button>Continue</button></form>`
-          );
+          .status(410)
+          .send('This request ended. Start a new connection from your app.');
+      if ('url' in grant) {
+        if (!grant.url) return response.sendStatus(429);
+        return response.status(proof ? 202 : 200).type('html')
+          .send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Approve ${space}</title>
+<h1>Approve ${space} on your phone</h1>
+<p>Keep this tab open. On the owner’s phone, turn on Tailscale and open the Beads Hub alert or the private admin bookmark.</p>
+<h2>Match this code <strong>${digest.slice(0, 12)}</strong></h2>
+<p>Select the matching request, check the ${space} tools and tap Approve. If this is the owner’s Tailscale device, <a href="${grant.url}" target="_blank" rel="noreferrer">open the approval page here</a>.</p>
+<p id="status" role="status">Waiting for approval. This page checks automatically.</p>
+<form method="post" data-digest="${digest}"><input type="hidden" name="oauth_query" value="${escapeAttribute(oauth_query)}"><input type="hidden" name="proof" value="${escapeAttribute(nonce)}"><button>Check approval now</button></form>
+<script>${poll}</script>`);
       }
-      const grant = approval.consume(digest);
-      if (!grant) return response.sendStatus(410);
-      if (grant === 'pending')
-        return response
-          .status(202)
-          .send('Waiting for approval. Go back and press Continue again.');
       return sendOAuthResponse(
         await auth.handler(
           oauthRequest(

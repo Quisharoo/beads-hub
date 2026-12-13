@@ -19,6 +19,7 @@ test('alerts are opt-in, generic, bounded and independent of provider failures',
   const calls = [];
   const alerts = notifications(
     dir,
+    'https://hub.example.test:10000/admin',
     async (url, options) => {
       calls.push({ url: String(url), options });
       if (calls.length > 1) throw new Error('offline');
@@ -35,10 +36,11 @@ test('alerts are opt-in, generic, bounded and independent of provider failures',
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /^https:\/\/ntfy\.sh\/[a-f0-9]{48}$/);
   assert.equal(calls[0].options?.redirect, 'error');
-  assert.equal(
-    calls[0].options?.body,
-    'Beads Hub approval pending. Open your private admin bookmark.'
-  );
+  assert.equal(calls[0].options?.body, 'Approval waiting');
+  assert.deepEqual(calls[0].options?.headers, {
+    Cache: 'no',
+    Click: 'https://hub.example.test:10000/admin'
+  });
   time = 60000;
   await alerts.notify();
   assert.equal(calls.length, 2);
