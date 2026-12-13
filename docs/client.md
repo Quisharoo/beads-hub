@@ -3,9 +3,8 @@
 You need the hub's DNS name from its owner. Run this with the name filled in. It
 does not wait for approval.
 
-First run `ls ~/.config/beads-hub/*.gateway.token`. If a token exists for a
-different hub, stop and ask the owner: the installer sends it to the host you
-name.
+The installer refuses to send a saved credential to a hub that did not issue it.
+If it does, stop and ask the owner.
 
 ```sh
 export BEADS_HUB_HOST=hub.example.test
@@ -90,7 +89,7 @@ export BEADS_HUB_HOST=hub.example.test
   trap 'rm -f "$file"' EXIT
   curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' f147f2fc51f796a00bb75741b0f5ff66d0ef8387dd627fcebf0021b386ae109e "$file" | "$@" -c -
+  printf '%s  %s\n' 966a2f1fc94c73ae4a60382f4c860d5a3c4009641288181a35bb7c7c87097a5a "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```

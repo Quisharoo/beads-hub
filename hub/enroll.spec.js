@@ -68,7 +68,7 @@ test('one-time enrollment separates public requests from owner consent', async (
   const checksum = createHash('sha256').update(portable).digest('hex');
   assert.equal(
     checksum,
-    'f147f2fc51f796a00bb75741b0f5ff66d0ef8387dd627fcebf0021b386ae109e'
+    '966a2f1fc94c73ae4a60382f4c860d5a3c4009641288181a35bb7c7c87097a5a'
   );
   const missing = spawnSync(
     '/bin/bash',
@@ -276,6 +276,36 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     );
     assert.doesNotMatch(run.stdout, /pending/);
   }
+  // A saved credential must not reach a hub that did not issue it.
+  const elsewhere = () =>
+    spawnSync('bash', ['-c', portable, 'install', '--no-wait'], {
+      encoding: 'utf8',
+      env: { ...env, BEADS_HUB_HOST: 'other.example.test' }
+    });
+  const issuer = join(directory, '.config/beads-hub/issuer');
+  assert.equal(await readFile(issuer, 'utf8'), host + '\n');
+  for (const record of ['pin', 'legacy', 'none']) {
+    if (record === 'legacy') {
+      await rm(issuer);
+      await writeFile(
+        join(
+          directory,
+          '.local/share/beads-hub/client/.beads/http_target.json'
+        ),
+        JSON.stringify({ url: 'https://' + host })
+      );
+    }
+    if (record === 'none') {
+      await rm(
+        join(directory, '.local/share/beads-hub/client/.beads/http_target.json')
+      );
+      await rm(issuer, { force: true });
+    }
+    const run = elsewhere();
+    assert.equal(run.status, 1, record);
+    assert.match(run.stderr, /Nothing was sent to other\.example\.test/);
+  }
+  await writeFile(issuer, host + '\n');
   const mismatch = spawnSync(join(bin, 'bdh'), ['health'], {
     encoding: 'utf8',
     env: { ...env, TEST_CORE: '9.9.9' }

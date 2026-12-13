@@ -300,7 +300,7 @@ if [[ -f $config/enroll.json && ( $mode == deploy || -f $release/hub/enroll.js )
   curl -fsS http://127.0.0.1:18135/install | bash -n
   if [[ $mode == deploy ]]; then
     curl -fsS http://127.0.0.1:18135/install/v2 -o "$stage/installer"
-    printf '%s  %s\n' f147f2fc51f796a00bb75741b0f5ff66d0ef8387dd627fcebf0021b386ae109e "$stage/installer" | sha256sum --check
+    printf '%s  %s\n' 966a2f1fc94c73ae4a60382f4c860d5a3c4009641288181a35bb7c7c87097a5a "$stage/installer" | sha256sum --check
   fi
   [[ $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18135/v0/beads/context) == 401 ]]
 fi

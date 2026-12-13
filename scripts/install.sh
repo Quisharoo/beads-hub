@@ -60,6 +60,7 @@ if (( ${#files[@]} > 1 )); then
   exit 1
 fi
 pending="$config/enrolling.token"
+pin_hub
 if [[ -f ${files[0]} ]]; then
   token_file=${files[0]}
   if [[ -n $cloud_key && $(cat "$token_file") != "$cloud_key" ]]; then
