@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { authenticate } from './automation.js';
+import { spaceIdentity } from './automation.js';
 import { bearerToken } from './http.js';
 import { serveMcp } from './mcp.js';
 
@@ -46,6 +46,7 @@ const tools = /** @type {const} */ ({
 });
 
 /** @typedef {keyof typeof tools} Name */
+export const householdTools = /** @type {Name[]} */ (Object.keys(tools));
 /**
  * @param {Gateway} gateway
  * @param {string} actor
@@ -115,7 +116,7 @@ const failure =
  */
 export function mountHousehold(app, gateway, file) {
   app.all(['/household/tools/:tool', '/household/mcp'], async (req, res) => {
-    const identity = await authenticate(file, bearerToken(req));
+    const identity = await spaceIdentity(file, bearerToken(req), 'household');
     if (!identity) return res.set('WWW-Authenticate', 'Bearer').sendStatus(401);
     const { actor } = identity;
     const allowed = Object.keys(tools).filter(
@@ -147,15 +148,16 @@ export function mountHousehold(app, gateway, file) {
  * @param {import('@modelcontextprotocol/sdk/server/mcp.js').McpServer} server
  * @param {Gateway} gateway
  * @param {string} actor
- * @param {Name[]} [allowed]
+ * @param {string[]} [allowed]
  */
 export function registerHousehold(
   server,
   gateway,
   actor,
-  allowed = /** @type {Name[]} */ (Object.keys(tools))
+  allowed = householdTools
 ) {
-  for (const name of allowed) {
+  for (const name of householdTools) {
+    if (!allowed.includes(name)) continue;
     const [description, inputSchema] = tools[name];
     server.registerTool(
       name,

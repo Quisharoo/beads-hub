@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { bearerToken, createGatewayApp } from './http.js';
 import { ACTOR, ToolError, invokeTool, isTool } from './tools.js';
@@ -13,6 +14,7 @@ const RULE = z.object({
     .string()
     .regex(/^[a-f\d]{64}$/)
     .optional(),
+  grants: z.record(z.string(), z.array(z.string())).optional(),
   holders: z.record(z.string(), z.string()).optional()
 });
 
@@ -48,6 +50,7 @@ export async function authenticate(file, token, rotation = false) {
             digest
           )))
     ) {
+      if (rotation && !rule.data.tools.length) return;
       return { actor, ...rule.data };
     }
   }
@@ -61,7 +64,7 @@ export async function authenticate(file, token, rotation = false) {
 export function createAutomationApp(gateway, file, limits) {
   const app = createGatewayApp(limits);
   app.post('/tools/:tool', async (request, response) => {
-    const identity = await authenticate(file, bearerToken(request));
+    const identity = await spaceIdentity(file, bearerToken(request), 'work');
     if (!identity) {
       response.set('WWW-Authenticate', 'Bearer').status(401).json({
         error:
@@ -98,4 +101,17 @@ export function createAutomationApp(gateway, file, limits) {
     }
   });
   return app;
+}
+
+/**
+ * @param {string} file
+ * @param {string|undefined} token
+ * @param {string} space
+ */
+export async function spaceIdentity(file, token, space) {
+  const existing = await authenticate(file, token);
+  if (existing) return existing;
+  const identity = await authenticate(join(dirname(file), 'cli.json'), token);
+  const tools = identity?.grants?.[space];
+  if (identity && tools?.length) return { actor: identity.actor, tools };
 }

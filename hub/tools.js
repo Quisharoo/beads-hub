@@ -252,9 +252,11 @@ export function invokeTool(gateway, name, actor, input) {
  * @param {McpServer} server
  * @param {Gateway} gateway
  * @param {string} actor
+ * @param {string[]} [allowed]
  */
-export function registerTools(server, gateway, actor) {
+export function registerTools(server, gateway, actor, allowed = workTools) {
   for (const [name, tool] of Object.entries(TOOLS)) {
+    if (!allowed.includes(name)) continue;
     /**
      * @param {unknown} input
      * @returns {Promise<CallToolResult>}
@@ -278,3 +280,5 @@ export function registerTools(server, gateway, actor) {
     );
   }
 }
+
+export const workTools = Object.keys(TOOLS);

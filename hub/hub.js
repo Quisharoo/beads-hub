@@ -9,9 +9,9 @@ import { z } from 'zod';
 import { createAutomationApp } from './automation.js';
 import { mountCli } from './cli.js';
 import { enrollment, identityRoute, listenPrivate } from './enroll.js';
-import { mountHousehold } from './household.js';
+import { householdTools, mountHousehold } from './household.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
-import { createGateway } from './tools.js';
+import { createGateway, workTools } from './tools.js';
 
 async function main() {
   const [mode] = process.argv.slice(2);
@@ -69,10 +69,37 @@ async function main() {
         if (error.code !== 'ENOENT') throw error;
       }
     );
-    if (config !== undefined)
-      createGatewayServer(
-        enrollment(app, directory, project_id, JSON.parse(config))
-      ).listen(18135, LOOPBACK);
+    if (config !== undefined) {
+      const settings = JSON.parse(config);
+      /** @type {Record<string,string[]>} */
+      const spaces = household
+        ? { work: workTools, household: householdTools }
+        : { work: workTools };
+      const listener = enrollment(
+        app,
+        directory,
+        project_id,
+        settings,
+        Date.now,
+        spaces
+      );
+      if (settings.redirect_uris) {
+        const { createPublicApp } = await import('./public.js');
+        await createPublicApp(gateway, {
+          app: listener,
+          approval: listener.approval,
+          household,
+          origin: 'https://' + settings.host,
+          secret: (
+            await readFile(join(directory, 'oauth-signing-key'), 'utf8')
+          ).trim(),
+          redirect_uris: z.array(z.string()).parse(settings.redirect_uris),
+          labels: {},
+          database_path: join(state, 'oauth/join.sqlite')
+        });
+      }
+      createGatewayServer(listener).listen(18135, LOOPBACK);
+    }
     await listenPrivate(app, directory);
     createGatewayServer(app).listen(18133, LOOPBACK);
     return;

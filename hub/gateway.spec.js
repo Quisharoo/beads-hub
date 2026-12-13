@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { get } from 'node:http';
+import { get, request } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { createAutomationApp } from './automation.js';
-import { LOOPBACK, createGatewayServer } from './http.js';
+import { enrollment, listenPrivate } from './enroll.js';
+import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
 import { createPublicApp } from './public.js';
 
 /**
@@ -363,8 +364,9 @@ test('refuses registration for a redirect outside the operator allowlist', async
 /**
  * @param {boolean} [with_resource]
  * @param {string} [resource]
+ * @param {(url:string,code:string)=>Promise<void>} [approve]
  */
-async function authorize(with_resource = true, resource = RESOURCE) {
+async function authorize(with_resource = true, resource = RESOURCE, approve) {
   const proof = randomBytes(32).toString('base64url');
   const response = await fetch(public_base + '/auth/oauth2/register', {
     method: 'POST',
@@ -405,37 +407,69 @@ async function authorize(with_resource = true, resource = RESOURCE) {
     headers: { Origin: ORIGIN, Accept: 'text/html' },
     body: new URLSearchParams({ oauth_query: redirect.search.slice(1) })
   });
-  assert([302, 303].includes(login.status), await login.clone().text());
-  const github_url = new URL(login.headers.get('location') ?? '');
-  assert.equal(github_url.origin, 'https://github.com');
-  const cookie = login.headers
-    .getSetCookie()
-    .map((value) => value.split(';')[0])
-    .join('; ');
-  const state = github_url.searchParams.get('state');
-  assert(state);
+  let session;
+  if (approve) {
+    const html = await login.text();
+    const proof = /name="proof" value="([a-f0-9]+)"/.exec(html)?.[1];
+    const url = /href="([^"]+)"/.exec(html)?.[1];
+    const code = /<strong>([a-f0-9]+)<\/strong>/.exec(html)?.[1];
+    assert(proof && url && code, html);
+    const endpoint = public_base + redirect.pathname;
+    const oauth_query = redirect.search.slice(1);
+    const finish = (key = proof) =>
+      fetch(endpoint, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { Origin: ORIGIN, Accept: 'text/html' },
+        body: new URLSearchParams({ oauth_query, proof: key })
+      });
+    assert.equal((await finish('wrong')).status, 410);
+    assert.equal((await finish()).status, 202);
+    await approve(url, code);
+    const result = await finish();
+    assert([302, 303].includes(result.status), await result.clone().text());
+    assert.equal((await finish()).status, 410);
+    redirect = new URL(result.headers.get('location') ?? '', ORIGIN);
+    session = result.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ');
+  } else {
+    assert([302, 303].includes(login.status), await login.clone().text());
+    const github_url = new URL(login.headers.get('location') ?? '');
+    assert.equal(github_url.origin, 'https://github.com');
+    const cookie = login.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ');
+    const state = github_url.searchParams.get('state');
+    assert(state);
 
-  /** @type {import('node:http').IncomingMessage} */
-  const callback = await new Promise((resolve, reject) => {
-    get(
-      public_base +
-        '/auth/callback/github?' +
-        new URLSearchParams({ code: 'fixture-code', state }),
-      {
-        headers: {
-          Cookie: cookie,
-          Accept: 'text/html',
-          'Sec-Fetch-Mode': 'navigate'
+    /** @type {import('node:http').IncomingMessage} */
+    const callback = await new Promise((resolve, reject) => {
+      get(
+        public_base +
+          '/auth/callback/github?' +
+          new URLSearchParams({ code: 'fixture-code', state }),
+        {
+          headers: {
+            Cookie: cookie,
+            Accept: 'text/html',
+            'Sec-Fetch-Mode': 'navigate'
+          }
+        },
+        (response) => {
+          response.resume();
+          resolve(response);
         }
-      },
-      (response) => {
-        response.resume();
-        resolve(response);
-      }
-    ).on('error', reject);
-  });
-  assert(callback.statusCode && [302, 303].includes(callback.statusCode));
-  redirect = new URL(callback.headers.location ?? '', ORIGIN);
+      ).on('error', reject);
+    });
+    assert(callback.statusCode && [302, 303].includes(callback.statusCode));
+    redirect = new URL(callback.headers.location ?? '', ORIGIN);
+    session = (callback.headers['set-cookie'] ?? [])
+      .map((value) => value.split(';')[0])
+      .join('; ');
+  }
   if (redirect.pathname !== '/oauth/consent') {
     return { redirect, client_id, proof };
   }
@@ -444,9 +478,6 @@ async function authorize(with_resource = true, resource = RESOURCE) {
     await page.text(),
     resource === HOME ? /household board/ : /work board/
   );
-  const session = (callback.headers['set-cookie'] ?? [])
-    .map((value) => value.split(';')[0])
-    .join('; ');
   const consent = await fetch(public_base + redirect.pathname, {
     method: 'POST',
     redirect: 'manual',
@@ -702,3 +733,82 @@ function mockGithubExchange(t) {
     globalThis.fetch = systemFetch;
   });
 }
+
+test('private approval binds a single-use browser proof to the selected household tools', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'join-'));
+  const admin = createGatewayApp();
+  const host = new URL(ORIGIN).hostname;
+  const app = enrollment(
+    admin,
+    directory,
+    'workspace',
+    { host, owner: 'owner' },
+    Date.now,
+    { household: ['list', 'add'] }
+  );
+  const oauth = await createPublicApp(gateway, {
+    app,
+    approval: app.approval,
+    household: gateway,
+    origin: ORIGIN,
+    secret: randomBytes(32).toString('hex'),
+    redirect_uris: [CALLBACK],
+    labels: {},
+    database_path: ':memory:'
+  });
+  const socket = await listenPrivate(admin, directory);
+  await once(socket, 'listening');
+  const prior = public_base;
+  t.after(async () => {
+    public_base = prior;
+    socket.close();
+    oauth.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  public_base = (await listen(t, app)).base;
+  const flow = await authorize(true, HOME, async (url, code) => {
+    const send = (method = 'GET') =>
+      new Promise((resolve, reject) => {
+        request(
+          {
+            socketPath: join(directory, 'serve.sock'),
+            path: new URL(url).pathname,
+            method,
+            headers: {
+              'X-Forwarded-Host': host + ':10000',
+              'Tailscale-User-Login': 'owner',
+              Origin: ORIGIN + ':10000'
+            }
+          },
+          (res) => {
+            let body = '';
+            res.on('data', (chunk) => {
+              body += chunk;
+            });
+            res.on('end', () => resolve({ status: res.statusCode, body }));
+          }
+        )
+          .on('error', reject)
+          .end(method === 'POST' ? 'household=list&work=show' : undefined);
+      });
+    const page = await send();
+    assert(page.body.includes(code));
+    assert(!page.body.includes('name="work"'));
+    assert.equal((await send('POST')).status, 200);
+    assert.equal((await send('POST')).status, 410);
+  });
+  const token = await exchange(flow, { resource: HOME });
+  assert.equal(token.status, 200, await token.clone().text());
+  const { access_token } = await token.json();
+  const list = { method: 'tools/list' };
+  assert.equal((await callMcp(access_token, list)).status, 401);
+  const result = await (
+    await callMcp(access_token, list, '/household/mcp')
+  ).json();
+  assert.deepEqual(
+    result.result.tools.map(
+      /** @param {{name:string}} tool */ (tool) => tool.name
+    ),
+    ['list']
+  );
+});
