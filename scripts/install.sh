@@ -7,6 +7,8 @@ bin="$HOME/.local/bin"
 config="$HOME/.config/beads-hub"
 client="$HOME/.local/share/beads-hub/client"
 [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ ]] || { echo 'Set BEADS_HUB_HOST to the hub DNS name without scheme or port.' >&2; exit 2; }
+if [[ ${1:-} == install ]]; then shift; fi
+if (( $# > 1 )); then echo 'Usage: install [--no-wait|--dry-run]' >&2; exit 2; fi
 mode=${1:-wait}
 case "$mode" in
   wait|--no-wait|--dry-run) ;;
@@ -51,6 +53,7 @@ stage=$(mktemp -d "$config/.connect.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 scripts=$stage
 # INSTALL_BINARY
+use_hub_proxy
 
 # Keep existing workers on their private endpoint when it is reachable.
 endpoint=$host

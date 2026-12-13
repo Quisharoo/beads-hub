@@ -306,7 +306,8 @@ test('refuses deploy and rollback while warehouse sync overruns its window', asy
   await assert.rejects(stat(root), { code: 'ENOENT' });
 });
 
-test('rechecks warehouse sync before activating a prepared release', async (t) => {
+/** @param {TestContext} t */
+async function preparedRelease(t) {
   const { config, root, release, stub, stubRepo } = await fixture(t);
   const binaries = join(root, 'bin');
   const prepared = join(root, 'releases', SHA);
@@ -342,6 +343,33 @@ esac
     await writeFile(join(config, name), 'fixture', { mode: 0o600 });
   }
   await stubRepo();
+  return { config, root, release, stub, prepared };
+}
+
+test('rejects a stale consumer before switching a prepared release', async (t) => {
+  const { config, root, release, stub, prepared } = await preparedRelease(t);
+  await mkdir(join(prepared, 'docs'));
+  await writeFile(
+    join(prepared, 'docs/client.md'),
+    await readFile(new URL('../docs/client.md', import.meta.url))
+  );
+  await writeFile(join(prepared, 'node'), '#!/bin/bash\necho candidate\n', {
+    mode: 0o700
+  });
+  await writeFile(join(config, 'enroll.json'), '{}');
+  await writeFile(join(config, 'cloud-hook-repos'), 'org/first\norg/second');
+  await stub(
+    'gh',
+    'if [[ $* == *org/first/* ]]; then echo candidate; else echo stale; fi'
+  );
+  const result = await release();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Stale cloud hook in org\/second/);
+  await assert.rejects(stat(join(root, 'current')), { code: 'ENOENT' });
+});
+
+test('rechecks warehouse sync before activating a prepared release', async (t) => {
+  const { root, release, stub } = await preparedRelease(t);
   await stub(
     'systemctl',
     `

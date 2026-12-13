@@ -66,10 +66,12 @@ test('one-time enrollment separates public requests from owner consent', async (
   const portable = await (await fetch(gateway + '/install/v2')).text();
   assert.ok(!portable.includes(host));
   const checksum = createHash('sha256').update(portable).digest('hex');
-  assert.equal(
-    checksum,
-    '966a2f1fc94c73ae4a60382f4c860d5a3c4009641288181a35bb7c7c87097a5a'
+  const guide = await readFile(
+    new URL('../docs/client.md', import.meta.url),
+    'utf8'
   );
+  assert.deepEqual(guide.match(/\b[a-f0-9]{64}\b/g), [checksum]);
+  assert.match(portable, /tar --no-same-owner -xzf/);
   const missing = spawnSync(
     '/bin/bash',
     ['-c', portable, 'install', '--dry-run'],
@@ -100,8 +102,8 @@ test('one-time enrollment separates public requests from owner consent', async (
 case $1 in
   --version) echo "bd version 1.4.0-rc.4" ;;
   metrics) if [[ $2 == off ]]; then touch "$HOME/off"; else [[ -e $HOME/off ]] && echo 'Anonymous usage metrics: OFF'; fi ;;
-  connect) mkdir -p "$BEADS_DIR" ;;
-  ready) exit 0 ;;
+  connect) [[ $HTTPS_PROXY == "$BEADS_HUB_PROXY" && -z \${NO_PROXY:-} ]] || exit 10; mkdir -p "$BEADS_DIR" ;;
+  ready) exit 10 ;;
   *) exit 1 ;;
 esac
 `,
@@ -111,6 +113,7 @@ esac
     join(bin, 'curl'),
     `#!/bin/bash
 set -eu
+[[ $https_proxy == "$BEADS_HUB_PROXY" && -z \${no_proxy:-} ]]
 if [[ $* == *"https://hub.example.test/install/v2" ]]; then
   [[ ! \${BEADS_CLOUD_TOKEN+x} ]]
   echo fetch >> "$HOME/downloads"
@@ -132,6 +135,12 @@ read -r header
 [[ $header =~ ^Authorization:.Bearer.[a-f0-9]{64}$ ]]
 if [[ -n \${EXPECTED_KEY:-} ]]; then
   [[ $header == "Authorization: Bearer $EXPECTED_KEY" && ! \${BEADS_CLOUD_TOKEN+x} ]]
+fi
+if [[ $* == *"/v0/beads/ready?limit=1"* ]]; then
+  [[ $* == *"--max-time 3"* && $* == *"BD-Project-ID: workspace"* && $* == *"exclude_type=epic"* ]]
+  if [[ -n \${DENY_READY:-} ]]; then echo '{}'; exit; fi
+  echo '{"items":[{"id":"hub-1","priority":2,"issue_type":"bug","title":"Example"}]}'
+  exit
 fi
 out=/dev/stdout
 while (( $# )); do
@@ -157,6 +166,10 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     ASSETS: new URL('../scripts', import.meta.url).pathname,
     HOME: directory,
     PATH: bin + ':' + process.env.PATH,
+    BEADS_HUB_PROXY: 'http://hub-proxy.test:8080',
+    HTTPS_PROXY: 'http://default.test',
+    no_proxy: '*',
+    NO_PROXY: '*',
     BEADS_CLIENT_NAME: 'workstation'
   };
   const key = randomBytes(32).toString('hex');
@@ -185,7 +198,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     assert.ok(!(result.stdout + result.stderr).includes(key));
   }
   await assert.rejects(readFile(saved), { code: 'ENOENT' });
-  // Releases contain hub/ and scripts/ only. Generate the hooks just as
+  // Generate the hooks just as
   // an installed client would, in a checkout separate from the client home.
   const checkout = join(directory, 'checkout');
   await mkdir(checkout);
@@ -255,7 +268,8 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     code: 'ENOENT'
   });
   await rm(saved);
-  const pending = spawnSync('bash', ['-c', script, 'install', '--no-wait'], {
+  const pending = spawnSync('bash', ['-s', '--', 'install', '--no-wait'], {
+    input: script,
     encoding: 'utf8',
     env
   });
@@ -306,6 +320,29 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     assert.match(run.stderr, /Nothing was sent to other\.example\.test/);
   }
   await writeFile(issuer, host + '\n');
+  const compact = spawnSync(join(bin, 'bdh'), ['ready'], {
+    env,
+    encoding: 'utf8'
+  });
+  assert.equal(compact.status, 0, compact.stderr);
+  assert.match(compact.stdout, /hub-1 .*Example/);
+  const native = spawnSync(join(bin, 'bdh'), ['ready', '--claim'], {
+    env,
+    encoding: 'utf8'
+  });
+  assert.equal(native.status, 10, native.stderr);
+  const quick = spawnSync(join(bin, 'bdh'), ['ready', '--limit', '1'], {
+    env,
+    encoding: 'utf8'
+  });
+  assert.equal(quick.status, 0, quick.stderr);
+  assert.match(quick.stdout, /hub-1 .*Example/);
+  const denied = spawnSync(join(bin, 'bdh'), ['health'], {
+    env: { ...env, DENY_READY: '1' },
+    encoding: 'utf8'
+  });
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /connected=false/);
   const mismatch = spawnSync(join(bin, 'bdh'), ['health'], {
     encoding: 'utf8',
     env: { ...env, TEST_CORE: '9.9.9' }

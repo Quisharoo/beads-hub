@@ -66,4 +66,5 @@ HUB
 )
 
 endpoint=$host:10000
+use_hub_proxy
 . "$scripts/install-wrapper.sh"

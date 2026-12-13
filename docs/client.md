@@ -1,5 +1,8 @@
 # Connect a machine
 
+Agents with a shell use `bdh`. MCP clients such as ChatGPT, Claude and apps use
+`/mcp` or `/<space>/mcp`.
+
 You need the hub's DNS name from its owner. Run this with the name filled in. It
 does not wait for approval.
 
@@ -19,10 +22,10 @@ Then check access with `bdh health`. Pick work with `bdh ready`, claim it with
 `bdh update <id> --claim` and finish with `bdh close <id> --reason "<outcome>"`.
 
 The installer requires curl, Python 3, Node.js, tar and sha256sum or shasum, on
-arm64 or x86-64 macOS or Linux. The client generates its own key, and an
-interrupted install resumes with the same one. Set `BEADS_CLIENT_NAME` to
-override the hostname. Before enrolling a revoked client again, remove its
-gateway token.
+arm64 or x86-64 macOS or glibc Linux. Use a Debian-based container for the
+pinned Linux binary. The client generates its own key, and an interrupted
+install resumes with the same one. Set `BEADS_CLIENT_NAME` to override the
+hostname. Before enrolling a revoked client again, remove its gateway token.
 
 ## Set up a checkout
 
@@ -34,7 +37,10 @@ agents to the checkout's local `.beads` database. Put Node.js, Python 3 and
 `$HOME/.local/bin` on the agent's PATH.
 
 `bdh health` reads one ready item and reports access, versions and metrics. Use
-`bdh self-check --verbose` for all scopes. Write means issue updates.
+`bdh self-check --verbose` for all scopes. Write means issue updates. Health
+makes two HTTPS requests with three-second limits. Plain `bdh ready` and
+`bdh ready --limit 1` show a compact list. Use `--json` for scripts. Filters,
+claims and JSON output use the native CLI.
 
 ## Private network install
 
@@ -78,8 +84,13 @@ shell.
 
 Use the owner’s DNS name and the SHA-256 below. This checks the host-independent
 installer before running it. The installer checks the upstream archive
-separately. Helper files come from the trusted hub over authenticated HTTPS and
-are outside the installer digest.
+separately. The installer pins each helper by SHA-256.
+
+For a split proxy, keep your normal HTTPS proxy for GitHub and set
+`export BEADS_HUB_PROXY=http://127.0.0.1:1055` to your Tailscale HTTP proxy.
+Keep this variable set for later `bdh` calls. It overrides both spellings of
+`NO_PROXY` for the hub. Without it, curl and Go use their normal proxy settings.
+The block below scopes the initial download the same way.
 
 ```sh
 export BEADS_HUB_HOST=hub.example.test
@@ -87,9 +98,15 @@ export BEADS_HUB_HOST=hub.example.test
   set -eu
   file=$(mktemp)
   trap 'rm -f "$file"' EXIT
-  curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
+  (
+    if [ -n "${BEADS_HUB_PROXY:-}" ]; then
+      export https_proxy="$BEADS_HUB_PROXY" HTTPS_PROXY="$BEADS_HUB_PROXY"
+      unset NO_PROXY no_proxy
+    fi
+    curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
+  )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' 966a2f1fc94c73ae4a60382f4c860d5a3c4009641288181a35bb7c7c87097a5a "$file" | "$@" -c -
+  printf '%s  %s\n' ea93497012ed14b9807743f10fa83c12248d6c56bb2e7cbbf6d2a7fce2922b3a "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```
@@ -132,8 +149,9 @@ without delete or sweep. Keep the secret away from untrusted jobs.
    agents. SessionStart launches a detached installer. The first prompt may
    appear before installation finishes. Missing tokens and existing
    installations skip bootstrap. Failed downloads retry on the next session
-   start. When the portable installer changes, refresh the SHA-256 in the
-   generator and regenerate the project hooks.
+   start. When the portable installer changes, run
+   `node scripts/refresh-installer.js` in beads-hub and regenerate the project
+   hooks with the candidate setup script.
 3. Check `bdh health` in a fresh container. A rejected secret stops installation
    without asking for approval. On the hub run
    `./scripts/disconnect-machine.sh <assigned-name>` to revoke all copies, then

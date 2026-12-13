@@ -5,12 +5,47 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
   printf 'export BEADS_HUB_SESSION_TOKEN=1\nexport BEADS_HTTP_TOKEN_COMMAND=%q\n' \
     "$endpoint=tr -d '\\n' < \"$token_file\" && printf %s \"\${BEADS_HUB_LEASE:-}\""
   printf 'bin=%q\ntoken_file=%q\nendpoint=%q\n' "$bin" "$token_file" "$endpoint"
+  printf 'expected_project=%q\n' "$project_id"
+  declare -f use_hub_proxy
   cat <<'CHECK'
-if [[ ${1:-} == self-check || ${1:-} == health ]]; then
+case ${1:-} in setup|agent-hook) ;; *) use_hub_proxy ;; esac
+# Keep filtered, machine-readable and mutating requests on the native CLI.
+limit=
+if [[ ${1:-} == ready ]]; then
+  if (( $# == 1 )); then limit=100
+  elif (( $# == 3 )) && [[ $2 == --limit || $2 == -n ]] && [[ $3 =~ ^[1-9][0-9]?$ ]]; then limit=$3
+  fi
+fi
+if [[ -n $limit || ${1:-} == self-check || ${1:-} == health ]]; then
   set -euo pipefail
   cd -- "$BEADS_DIR/.."
-  info=$(printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
-    curl -qfsS --max-time 15 -H @- "https://$endpoint/identity?versions=1") || {
+  probe() {
+    printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
+      curl -qfsS --connect-timeout 2 --max-time 3 -H @- -H "BD-Project-ID: $expected_project" "https://$endpoint/$1"
+  }
+  ready_read() {
+    probe "v0/beads/ready?limit=${limit:-1}&sort=priority&exclude_type=epic&brief=true" |
+      python3 -c '
+import json, sys
+page = json.load(sys.stdin)
+rows = page.get("items")
+if not isinstance(rows, list):
+    sys.exit("Invalid ready response")
+if sys.argv[1]:
+    for row in rows:
+        print("{id} [P{priority}] [{issue_type}] {title}".format(**row))
+    if not rows:
+        print("No ready work")
+    if page.get("has_more"):
+        print("More available. Use bdh ready --limit 0 for all.", file=sys.stderr)
+' "$limit"
+  }
+  if [[ -n $limit ]]; then
+    ready_read
+    exit
+  fi
+  echo "Checking hub identity and versions..." >&2
+  info=$(probe 'identity?versions=1') || {
     echo "connected=false Check HTTPS to $endpoint and ask the owner to verify the machine credential." >&2
     exit 1
   }
@@ -27,7 +62,10 @@ if [[ ${1:-} == self-check || ${1:-} == health ]]; then
     echo 'metrics=enabled Run bd-hub metrics off and retry.' >&2
     exit 1
   fi
-  "$bin/bd-hub" ready --limit 1 >/dev/null || {
+  echo "Checking ready access..." >&2
+  [[ $actor == "$BEADS_HUB_MACHINE" && $project == "$expected_project" &&
+     " $scopes " == *" context "* && " $scopes " == *" ready.list "* ]] &&
+    ready_read || {
     echo 'connected=false Check ready.list and context scopes.' >&2
     exit 1
   }

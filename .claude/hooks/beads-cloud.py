@@ -10,7 +10,7 @@ import sys
 home = Path.home()
 config = home / ".config/beads-hub"
 binary = home / ".local/bin/bdh"
-digest = "2bebb409e08ca975d652935cff67d782eeb4fc3d3a42576e91b95b30897bb0e3"
+digest = "b218553fd690225353167df236944fd11b7e130e4bccff038705e103b84eada0"
 
 
 def install():
@@ -24,11 +24,14 @@ def install():
             return
         env = os.environ.copy()
         key = env.pop("BEADS_CLOUD_TOKEN")
+        download = env.copy()
+        if proxy := env.get("BEADS_HUB_PROXY"):
+            download.update(https_proxy=proxy, HTTPS_PROXY=proxy, no_proxy="", NO_PROXY="")
         script = subprocess.check_output(
             ["curl", "-qfsS", "--max-time", "15", f"https://{host}/install/v2"],
-            env=env,
+            env=download,
         )
-        own = b"d58f05b418fe8a1973161c82f281692309d4100bf1e436f5ed7d0a782e90ae3c  beads-agent-setup.js"
+        own = b"066778f4a480ecefed420f96f06bb0d54e1adaf0fecf3f85a8ec823595820dee  beads-agent-setup.js"
         if script.count(own) != 1:
             return
         canonical = script.replace(own, b"0" * 64 + b"  beads-agent-setup.js")
