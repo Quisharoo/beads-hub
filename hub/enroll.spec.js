@@ -141,6 +141,10 @@ read -r header
 if [[ -n \${EXPECTED_KEY:-} ]]; then
   [[ $header == "Authorization: Bearer $EXPECTED_KEY" && ! \${BEADS_CLOUD_TOKEN+x} ]]
 fi
+if [[ $* == *"/conventions"* ]]; then
+  printf 'This hub publishes no conventions.\\n404'
+  exit
+fi
 if [[ $* == *"/v0/beads/ready?limit=1"* ]]; then
   [[ $* == *"--max-time 3"* && $* == *"BD-Project-ID: workspace"* && $* == *"exclude_type=epic"* ]]
   if [[ -n \${DENY_READY:-} ]]; then echo '{}'; exit; fi
@@ -365,6 +369,12 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     timed.stderr,
     /^timing identity=\d+\.\d\ds local=\d+\.\d\ds ready=\d+\.\d\ds$/m
   );
+  const conventions = spawnSync(join(bin, 'bdh'), ['conventions'], {
+    env,
+    encoding: 'utf8'
+  });
+  assert.equal(conventions.status, 1);
+  assert.equal(conventions.stderr, 'This hub publishes no conventions.\n');
   const stale = spawnSync(join(bin, 'bdh'), ['health'], {
     env: { ...env, TEST_RELEASE: 'newer' },
     encoding: 'utf8'

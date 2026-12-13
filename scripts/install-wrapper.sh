@@ -46,13 +46,15 @@ if sys.argv[1]:
     exit
   fi
   if [[ $1 == conventions ]]; then
-    probe conventions && exit
-    status=$?
-    if (( status == 22 )); then
-      echo 'This hub publishes no conventions, or the credential was refused. Ask the owner.' >&2
-    else
+    # Read the status code: curl's exit code for HTTP errors varies by transport.
+    reply=$(printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
+      curl -qsS --connect-timeout 2 --max-time 3 -H @- -w '\n%{http_code}' "https://$endpoint/conventions") || {
       echo "Cannot reach $endpoint. Run bdh health." >&2
-    fi
+      exit 1
+    }
+    code=${reply##*$'\n'}
+    if [[ $code == 200 ]]; then printf '%s\n' "${reply%$'\n'*}"; exit 0; fi
+    printf '%s\n' "${reply%$'\n'*}" >&2
     exit 1
   fi
   # Report each step's time so a slow health check names its slow step.
