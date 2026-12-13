@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { spaceIdentity } from './automation.js';
 import { bearerToken } from './http.js';
@@ -14,9 +14,35 @@ const item = z.object({
   id,
   title,
   status,
+  close_reason: z.string().optional(),
+  quantity: z.number().int().positive().optional(),
   description: z.string().optional(),
   labels: z.array(z.string()).optional()
 });
+const stored = item
+  .extend({
+    revision: z.string().optional(),
+    metadata: z.object({ quantity: item.shape.quantity }).optional()
+  })
+  .transform(({ metadata, ...row }) => ({
+    ...row,
+    quantity: metadata?.quantity
+  }));
+const added = item.extend({ merged: z.boolean().optional() });
+const changes = z
+  .strictObject({
+    id: id.optional(),
+    title: title.optional(),
+    new_title: title.optional(),
+    reason: z.enum(['completed', 'removed']).optional(),
+    reopen: z.literal(true).optional()
+  })
+  .refine(
+    (a) =>
+      !!a.id !== !!a.title &&
+      !!(a.reason || a.reopen || a.new_title) &&
+      !(a.reason && a.reopen)
+  );
 const cursor = z.string().max(4096).optional();
 const page = z.object({ items: z.array(item), next_cursor: cursor });
 const keyConflict = 'Idempotency key already used for different input.';
@@ -30,8 +56,8 @@ const idempotency_key = z
     'Use a fresh key per request. Reuse it only for identical retries.'
   );
 const tools = /** @type {const} */ ({
-  add: [
-    'Add one to-do or shopping item with title, or several with items (one title per entry). Set shopping=true for groceries.',
+  add_items: [
+    'Add one to-do or shopping item with title, or several with items (one title per entry). Set shopping=true for groceries. Repeating an open grocery increases its quantity.',
     z
       .strictObject({
         title: title.optional(),
@@ -40,24 +66,25 @@ const tools = /** @type {const} */ ({
         idempotency_key
       })
       .refine((a) => !!a.title !== !!a.items, 'Supply either title or items.'),
-    z.object({ items: z.array(item) })
+    z.object({ items: z.array(added), candidates: z.array(item).optional() })
   ],
-  list: [
-    'List household items. Defaults to open. Search matches part of a title or description.',
-    z.strictObject({
-      cursor,
-      kind: z.enum(['todo', 'shopping', 'meal']).optional(),
-      status: status.default('open'),
-      search: title.optional()
-    }),
+  list_items: [
+    'List household items. Defaults to open unless looking up ids. Search matches part of a title or description.',
+    z
+      .strictObject({
+        cursor,
+        ids: z.array(id).min(1).max(40).optional(),
+        kind: z.enum(['todo', 'shopping', 'meal']).optional(),
+        status: status.optional(),
+        search: title.optional()
+      })
+      .refine((a) => !a.cursor || !a.ids),
     page
   ],
-  done: [
-    'Mark done or remove by closing, never deleting. Pass an exact ID or an exact open title (case insensitive) without listing first. Ask which candidate if ambiguous.',
-    z
-      .strictObject({ id: id.optional(), title: title.optional() })
-      .refine((a) => !!a.id !== !!a.title, 'Supply either id or title.'),
-    z.object({ item: item.optional(), candidates: z.array(item).optional() })
+  update_items: [
+    'Change one or more items together. Use exact id or exact title (case insensitive, open first). Set reason completed for bought/done or removed for cancelled. Use reopen to undo and new_title to rename, together if needed. If ambiguous ask which candidate and retry the whole batch by ID.',
+    z.strictObject({ items: z.array(changes).min(1).max(40) }),
+    z.object({ items: z.array(item), candidates: z.array(item).optional() })
   ],
   plan_meal: [
     'Plan one meal with a date and optional ingredients.',
@@ -77,16 +104,15 @@ const tools = /** @type {const} */ ({
     z.strictObject({ cursor }),
     z.object({
       items: z.array(
-        z.object({ title, id: id.optional(), meal_id: id.optional() })
+        z.object({
+          title,
+          quantity: item.shape.quantity,
+          id: id.optional(),
+          meal_id: id.optional()
+        })
       ),
       next_cursor: cursor
     })
-  ],
-  edit: ['Rename an item by exact ID.', z.strictObject({ id, title }), item],
-  reopen: [
-    'Undo done by reopening a closed item by exact ID.',
-    z.strictObject({ id }),
-    item
   ]
 });
 
@@ -99,90 +125,29 @@ function digest(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
+/** @typedef {z.output<typeof item>} Item */
+/** @param {string[]} grants */
+function permitted(grants) {
+  return householdTools.filter(
+    (name) =>
+      grants.includes(name) ||
+      (name === 'add_items' && grants.includes('add')) ||
+      (name === 'list_items' && grants.includes('list')) ||
+      (name === 'update_items' &&
+        ['done', 'edit', 'reopen'].some((t) => grants.includes(t)))
+  );
+}
+
 /**
  * @param {Call} call
- * @param {string} actor
- * @param {z.output<typeof tools.add[1]> | z.output<typeof tools.plan_meal[1]>} args
+ * @param {string} id
  */
-async function create(call, actor, args) {
-  const meal = 'date' in args;
-  const titles = meal
-    ? [args.title]
-    : (args.items ?? [title.parse(args.title)]);
-  const rows = titles.map((title) => ({
-    title,
-    issue_type: 'task',
-    priority: 2,
-    labels: [meal ? 'meal' : args.shopping ? 'shopping' : 'todo'],
-    description: meal ? [args.date, ...args.ingredients].join('\n') : ''
-  }));
-  const key = args.idempotency_key;
-  if (!key) {
-    if (rows.length === 1)
-      return [
-        item.parse(
-          await call({
-            method: 'POST',
-            path: '/issues',
-            body: { actor, ...rows[0] }
-          })
-        )
-      ];
-    return page.parse(
-      await call({
-        method: 'POST',
-        path: '/issues:batchCreate',
-        body: { actor, items: rows }
-      })
-    ).items;
-  }
-  // Atomic create-only IDs make the first row a durable receipt for the entire batch.
-  const request_hash = digest(rows);
-  const items = rows.map((row, index) => ({
-    kind: 'create',
-    create: {
-      ...row,
-      id: 'home-' + digest([actor, key, index]).slice(0, 32),
-      metadata: { request_hash }
-    }
-  }));
-  try {
-    const receipt = z
-      .object({
-        items: z
-          .array(z.object({ issue_id: id, changed: z.literal(true) }))
-          .length(items.length)
-      })
-      .parse(
-        await call({
-          method: 'POST',
-          path: '/issues:batchApply',
-          body: { actor, items }
-        })
-      );
-    if (
-      receipt.items.some(
-        (entry, index) => entry.issue_id !== items[index].create.id
-      )
-    )
-      throw new ToolError('Invalid receipt', 502);
-  } catch (error) {
-    if (!(error instanceof ToolError && error.status === 409)) throw error;
-    const previous = await call({
-      method: 'GET',
-      path: '/issues/' + items[0].create.id
-    });
-    if (
-      z
-        .object({
-          metadata: z.object({ request_hash: z.literal(request_hash) })
-        })
-        .safeParse(previous).success === false
-    )
-      throw new ToolError(keyConflict, 409);
-  }
-  // Replay the original receipt even if the item has since been renamed or closed.
-  return items.map(({ create }) => item.parse({ ...create, status: 'open' }));
+async function lookup(call, id) {
+  const row = stored.parse(
+    await call({ method: 'GET', path: '/issues/' + id })
+  );
+  if (row.id !== id || !row.revision) throw new ToolError('Invalid item', 502);
+  return row;
 }
 
 /**
@@ -191,7 +156,7 @@ async function create(call, actor, args) {
  * @param {string} [status]
  */
 async function readPage(call, cursor, status = 'open') {
-  return page.parse(
+  return page.extend({ items: z.array(stored) }).parse(
     await call({
       method: 'GET',
       path: '/issues',
@@ -202,26 +167,291 @@ async function readPage(call, cursor, status = 'open') {
 
 /**
  * @param {Call} call
- * @param {string} title
+ * @param {boolean} [includeClosed]
  */
-async function matches(call, title) {
-  const candidates = [];
-  const seen = new Set();
-  let cursor;
-  do {
-    const result = await readPage(call, cursor);
-    candidates.push(
-      ...result.items.filter(
-        (i) => i.title.toLowerCase() === title.toLowerCase()
-      )
+function resolver(call, includeClosed = true) {
+  const pages = new Map();
+  /**
+   * @param {string} title
+   * @param {boolean} [shopping]
+   */
+  return async (title, shopping = false) => {
+    for (const state of shopping || !includeClosed
+      ? ['open']
+      : ['open', 'closed']) {
+      if (!pages.has(state)) {
+        const rows = [];
+        const seen = new Set();
+        let cursor;
+        do {
+          const result = await readPage(call, cursor, state);
+          rows.push(...result.items);
+          cursor = result.next_cursor;
+          if (seen.has(cursor)) throw new ToolError('Repeated cursor', 502);
+          seen.add(cursor);
+        } while (cursor);
+        pages.set(state, rows);
+      }
+      /** @type {Item[]} */
+      const rows = pages.get(state);
+      const matches = rows.filter(
+        (i) =>
+          i.title.toLowerCase() === title.toLowerCase() &&
+          (!shopping || i.labels?.includes('shopping'))
+      );
+      if (matches.length) return matches;
+    }
+    return [];
+  };
+}
+
+/**
+ * @param {Call} call
+ * @param {string} actor
+ * @param {object[]} items
+ * @param {string[]} ids
+ */
+async function apply(call, actor, items, ids) {
+  const result = z
+    .object({
+      items: z
+        .array(z.object({ issue_id: id, changed: z.boolean() }))
+        .length(ids.length)
+    })
+    .parse(
+      await call({
+        method: 'POST',
+        path: '/issues:batchApply',
+        body: { actor, items }
+      })
     );
-    cursor = result.next_cursor;
-    if (seen.has(cursor)) throw new ToolError('Repeated cursor', 502);
-    seen.add(cursor);
-  } while (cursor);
-  if (!candidates.length)
-    throw new ToolError('No matching open household item.', 404);
-  return candidates;
+  if (
+    result.items.some(
+      (r, i) => r.issue_id !== ids[i] || (!r.changed && 'create' in items[i])
+    )
+  )
+    throw new ToolError('Invalid receipt', 502);
+}
+
+/**
+ * @param {Call} call
+ * @param {string} actor
+ * @param {z.output<typeof tools.update_items[1]>} args
+ * @param {string[]} grants
+ */
+async function update(call, actor, args, grants) {
+  if (
+    !grants.includes('update_items') &&
+    args.items.some(
+      (a) =>
+        (a.reason && !grants.includes('done')) ||
+        (a.new_title && !grants.includes('edit')) ||
+        (a.reopen && !grants.includes('reopen')) ||
+        (a.title &&
+          !grants.includes('done') &&
+          !permitted(grants).includes('list_items'))
+    )
+  )
+    throw new ToolError('Permission required', 403);
+  const resolve = resolver(
+    call,
+    grants.includes('update_items') || permitted(grants).includes('list_items')
+  );
+  const writes = [],
+    ids = /** @type {string[]} */ ([]),
+    items = [];
+  for (const a of args.items) {
+    const matches = a.title ? await resolve(a.title) : [];
+    if (matches.length > 1)
+      return { items: [], candidates: matches.map((i) => item.parse(i)) };
+    const targetId = a.id ?? matches[0]?.id;
+    if (!targetId) throw new ToolError('Missing item', 404);
+    if (ids.includes(targetId)) throw new ToolError('Duplicate target', 400);
+    const current = await lookup(call, targetId);
+    if (
+      a.title &&
+      (current.status !== matches[0].status ||
+        current.title.toLowerCase() !== a.title.toLowerCase())
+    )
+      throw new ToolError('Changed', 409);
+    const target = { id: targetId };
+    const expected_version = current.revision;
+    if (a.new_title || a.reopen) {
+      writes.push({
+        kind: 'update',
+        update: {
+          target,
+          expected_version,
+          patch: { title: a.new_title, status: a.reopen ? 'open' : undefined }
+        }
+      });
+      ids.push(targetId);
+    }
+    if (a.reason) {
+      writes.push({
+        kind: 'close',
+        close: {
+          target,
+          expected_version: a.new_title ? undefined : expected_version,
+          reason: a.reason
+        }
+      });
+      ids.push(targetId);
+    }
+    items.push(
+      item.parse({
+        ...current,
+        title: a.new_title ?? current.title,
+        status: a.reopen ? 'open' : a.reason ? 'closed' : current.status,
+        close_reason: a.reopen
+          ? undefined
+          : current.status === 'closed'
+            ? current.close_reason
+            : a.reason
+      })
+    );
+  }
+  await apply(call, actor, writes, ids);
+  return { items };
+}
+
+// Both household routes share one gateway. Serialize the lookup and commit so
+// simultaneous adds cannot each see an empty list.
+let pending = Promise.resolve();
+/**
+ * @param {Call} call
+ * @param {string} actor
+ * @param {z.output<typeof tools.add_items[1]> | z.output<typeof tools.plan_meal[1]>} args
+ */
+async function create(call, actor, args) {
+  const meal = 'date' in args;
+  const shopping = !meal && args.shopping;
+  const titles = meal
+    ? [args.title]
+    : (args.items ?? [title.parse(args.title)]);
+  const rows = titles.map((title) => ({
+    title,
+    issue_type: 'task',
+    priority: 2,
+    labels: [meal ? 'meal' : shopping ? 'shopping' : 'todo'],
+    description: meal ? [args.date, ...args.ingredients].join('\n') : ''
+  }));
+  const key = args.idempotency_key;
+  const request_hash = digest(rows);
+  const tag = 'receipt_' + digest([actor, key, 0]).slice(0, 32);
+  const receipt = z.object({ request_hash: z.string(), items: z.array(added) });
+  if (key) {
+    // A merge has no new ID. Keep the receipt on the first affected row.
+    for (const status of ['open', 'closed']) {
+      const previous = z
+        .object({
+          items: z.array(
+            z.object({ metadata: z.record(z.string(), z.unknown()) })
+          )
+        })
+        .parse(
+          await call({
+            method: 'GET',
+            path: '/issues',
+            params: { status, has_metadata_key: tag, limit: 1 }
+          })
+        );
+      if (previous.items.length) {
+        const saved = receipt.parse(previous.items[0].metadata[tag]);
+        if (saved.request_hash !== request_hash)
+          throw new ToolError(keyConflict, 409);
+        return { items: saved.items };
+      }
+    }
+    // v2 keyed creates used deterministic IDs and stored only the hash.
+    try {
+      const prior = z
+        .object({ metadata: z.object({ request_hash: z.string() }).optional() })
+        .parse(
+          await call({
+            method: 'GET',
+            path: '/issues/home-' + digest([actor, key, 0]).slice(0, 32)
+          })
+        );
+      if (prior.metadata?.request_hash !== request_hash)
+        throw new ToolError(keyConflict, 409);
+      return {
+        items: rows.map((row, i) =>
+          added.parse({
+            ...row,
+            id: 'home-' + digest([actor, key, i]).slice(0, 32),
+            status: 'open'
+          })
+        )
+      };
+    } catch (error) {
+      if (!(error instanceof ToolError && error.status === 404)) throw error;
+    }
+  }
+  const resolve = resolver(call);
+  /** @type {z.output<typeof added>[]} */
+  const items = [];
+  const writes = [];
+  const first = /** @type {Record<string,unknown>} */ ({});
+  for (const row of rows) {
+    const lower = row.title.toLowerCase();
+    if (shopping && items.some((i) => i.title.toLowerCase() === lower))
+      continue;
+    const count = shopping
+      ? titles.filter((t) => t.toLowerCase() === lower).length
+      : 1;
+    const matches = shopping ? await resolve(row.title, true) : [];
+    if (matches.length > 1)
+      return { items: [], candidates: matches.map((i) => item.parse(i)) };
+    const metadata = items.length
+      ? /** @type {Record<string,unknown>} */ ({})
+      : first;
+    if (matches.length) {
+      const current = await lookup(call, matches[0].id);
+      if (
+        current.status !== 'open' ||
+        current.title.toLowerCase() !== lower ||
+        !current.labels?.includes('shopping')
+      )
+        throw new ToolError('Changed', 409);
+      const quantity = (current.quantity ?? 1) + count;
+      metadata.quantity = quantity;
+      writes.push({
+        kind: 'update',
+        update: {
+          target: { id: current.id },
+          expected_version: current.revision,
+          patch: { metadata: { set: metadata } }
+        }
+      });
+      items.push(added.parse({ ...current, quantity, merged: true }));
+    } else {
+      const id =
+        'home-' +
+        (key
+          ? digest([actor, key, items.length]).slice(0, 32)
+          : randomUUID().replaceAll('-', ''));
+      if (count > 1) metadata.quantity = count;
+      writes.push({ kind: 'create', create: { ...row, id, metadata } });
+      items.push(
+        added.parse({
+          ...row,
+          id,
+          status: 'open',
+          quantity: count > 1 ? count : undefined,
+          merged: count > 1 ? true : undefined
+        })
+      );
+    }
+  }
+  if (key) first[tag] = { request_hash, items };
+  await apply(
+    call,
+    actor,
+    writes,
+    items.map((i) => i.id)
+  );
+  return { items };
 }
 
 /**
@@ -229,74 +459,50 @@ async function matches(call, title) {
  * @param {string} actor
  * @param {Name} name
  * @param {unknown} input
+ * @param {string[]} grants
  */
-async function invoke(gateway, actor, name, input) {
+async function invoke(gateway, actor, name, input, grants) {
   /** @type {Call} */
   const call = (req) => gateway(name, actor, req);
-  if (name === 'add' || name === 'plan_meal') {
+  if (name === 'add_items' || name === 'plan_meal') {
     const args = tools[name][1].parse(input);
-    const items = await create(call, actor, args);
-    return 'date' in args ? items[0] : { items };
-  }
-  if (name === 'done' || name === 'edit' || name === 'reopen') {
-    const args = tools[name][1].parse(input);
-    const requested = 'title' in args ? args.title : undefined;
-    let target = args.id;
-    let expected_version;
-    if (!target) {
-      const candidates = await matches(call, title.parse(requested));
-      if (candidates.length > 1) return { candidates };
-      target = candidates[0].id;
-    }
-    const path = '/issues/' + target;
-    if (name === 'edit' || !args.id) {
-      const current = item
-        .extend({ revision: z.string().min(1) })
-        .parse(await call({ method: 'GET', path }));
-      if (
-        !args.id &&
-        (current.status !== 'open' ||
-          current.title.toLowerCase() !== requested?.toLowerCase())
-      )
-        throw new ToolError('Item changed.', 409);
-      expected_version = current.revision;
-    }
-    const reopen = name === 'reopen';
-    const result = await call(
-      name === 'edit'
-        ? {
-            method: 'PATCH',
-            path,
-            body: { actor, patch: { title: requested }, expected_version }
-          }
-        : {
-            method: 'POST',
-            path: path + (reopen ? ':reopen' : ':close'),
-            body: {
-              actor,
-              reason: reopen ? 'Reopened' : 'Done',
-              expected_version
-            }
-          }
+    // Old add-only clients never had permission to look up existing groceries.
+    if (
+      'shopping' in args &&
+      args.shopping &&
+      !grants.includes('add_items') &&
+      !permitted(grants).includes('list_items')
+    )
+      throw new ToolError('Permission required', 403);
+    const result = pending.then(() => create(call, actor, args));
+    pending = result.then(
+      () => {},
+      () => {}
     );
-    const changed = z.object({ issue: item }).parse(result).issue;
-    return name === 'done' ? { item: changed } : changed;
+    const receipt = await result;
+    return 'date' in args ? item.parse(receipt.items[0]) : receipt;
   }
-  if (name === 'list') {
-    const args = tools.list[1].parse(input);
-    const result = await readPage(call, args.cursor, args.status);
+  if (name === 'update_items')
+    return update(call, actor, tools.update_items[1].parse(input), grants);
+  if (name === 'list_items') {
+    const args = tools.list_items[1].parse(input);
+    const result = args.ids
+      ? { items: /** @type {Item[]} */ ([]) }
+      : await readPage(call, args.cursor, args.status);
+    for (const id of args.ids ?? []) result.items.push(await lookup(call, id));
     const search = args.search?.toLowerCase();
-    return {
+    return page.parse({
       ...result,
       items: result.items.filter(
         (i) =>
+          (!args.status || args.status === i.status) &&
           (!args.kind || i.labels?.includes(args.kind)) &&
           (!search ||
             [i.title, i.description].some((s) =>
               s?.toLowerCase().includes(search)
             ))
       )
-    };
+    });
   }
   const result = await readPage(
     call,
@@ -305,7 +511,7 @@ async function invoke(gateway, actor, name, input) {
   return {
     ...result,
     items: result.items.flatMap(
-      /** @returns {{title:string,id?:string,meal_id?:string}[]} */
+      /** @returns {{title:string,id?:string,quantity?:number,meal_id?:string}[]} */
       (i) =>
         i.labels?.includes('meal')
           ? (i.description ?? '')
@@ -314,7 +520,7 @@ async function invoke(gateway, actor, name, input) {
               .filter(Boolean)
               .map((title) => ({ title, meal_id: i.id }))
           : i.labels?.includes('shopping')
-            ? [{ title: i.title, id: i.id }]
+            ? [{ title: i.title, id: i.id, quantity: i.quantity }]
             : []
     )
   };
@@ -323,6 +529,12 @@ async function invoke(gateway, actor, name, input) {
 /** @param {unknown} error */
 function failure(error) {
   const status = error instanceof ToolError ? error.status : 503;
+  if (
+    status === 403 &&
+    error instanceof ToolError &&
+    error.message === 'Permission required'
+  )
+    return error;
   if (status === 404) return new ToolError('Household item not found.', 404);
   if (status === 400 || status === 422)
     return new ToolError(
@@ -351,9 +563,7 @@ export function mountHousehold(app, gateway, file) {
     const identity = await spaceIdentity(file, bearerToken(req), 'household');
     if (!identity) return res.set('WWW-Authenticate', 'Bearer').sendStatus(401);
     const { actor } = identity;
-    const allowed = Object.keys(tools).filter(
-      /** @returns {name is Name} */ (name) => identity.tools.includes(name)
-    );
+    const allowed = permitted(identity.tools);
     if (req.params.tool !== undefined) {
       if (req.method !== 'POST')
         return res.set('Allow', 'POST').sendStatus(405);
@@ -363,12 +573,7 @@ export function mountHousehold(app, gateway, file) {
         const input = JSON.parse(res.locals.raw_body.toString('utf8'));
         if (!tools[name][1].safeParse(input).success)
           throw new ToolError('Invalid input', 400);
-        const result = await invoke(gateway, actor, name, input);
-        // Keep the original single-item HTTP response for existing clients.
-        if ('item' in result) res.json(result.item);
-        else if (name === 'add' && input.title && 'items' in result)
-          res.json(result.items[0]);
-        else res.json(result);
+        res.json(await invoke(gateway, actor, name, input, identity.tools));
       } catch (error) {
         const problem = failure(
           error instanceof SyntaxError
@@ -380,7 +585,7 @@ export function mountHousehold(app, gateway, file) {
       return;
     }
     await serveMcp(req, res, (server) =>
-      registerHousehold(server, gateway, actor, allowed)
+      registerHousehold(server, gateway, actor, identity.tools)
     );
   });
 }
@@ -397,9 +602,17 @@ export function registerHousehold(
   actor,
   allowed = householdTools
 ) {
-  for (const name of householdTools) {
-    if (!allowed.includes(name)) continue;
-    const [description, inputSchema, outputSchema] = tools[name];
+  for (const name of permitted(allowed)) {
+    const [summary, inputSchema, outputSchema] = tools[name];
+    const description =
+      name === 'update_items' && !allowed.includes(name)
+        ? summary +
+          ' This connection permits only: ' +
+          ['done', 'edit', 'reopen']
+            .filter((t) => allowed.includes(t))
+            .join(', ') +
+          '.'
+        : summary;
     server.registerTool(
       name,
       {
@@ -407,7 +620,7 @@ export function registerHousehold(
         inputSchema,
         outputSchema,
         annotations: {
-          readOnlyHint: name === 'list' || name === 'shopping_list',
+          readOnlyHint: name === 'list_items' || name === 'shopping_list',
           destructiveHint: false,
           openWorldHint: false
         }
@@ -418,7 +631,7 @@ export function registerHousehold(
        */
       async (input) => {
         try {
-          const result = await invoke(gateway, actor, name, input);
+          const result = await invoke(gateway, actor, name, input, allowed);
           return {
             structuredContent: result,
             content: [
@@ -426,10 +639,13 @@ export function registerHousehold(
                 type: 'text',
                 text:
                   'candidates' in result
-                    ? 'Several items match. Ask which one to close.'
-                    : 'items' in result
-                      ? result.items.length + ' items returned.'
-                      : 'Household item confirmed.'
+                    ? 'Several items match. Nothing changed. Ask which one.'
+                    : 'items' in result &&
+                        result.items.some((i) => 'merged' in i && i.merged)
+                      ? 'Merged matching groceries and increased quantity.'
+                      : 'items' in result
+                        ? result.items.length + ' items returned.'
+                        : 'Household item confirmed.'
               }
             ]
           };
