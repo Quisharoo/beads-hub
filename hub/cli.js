@@ -53,6 +53,46 @@ const routes = Object.entries({
   operation
 }));
 
+/**
+ * Core 1.3.4 has distinct create, update and batch envelopes. Walk only
+ * those envelopes. User metadata and issue text are opaque to core.
+ *
+ * @param {unknown} value
+ * @param {string} actor
+ * @param {string} operation
+ */
+function checkIdentity(value, actor, operation) {
+  if (!value || typeof value !== 'object') return;
+  for (const [key, field] of Object.entries(value)) {
+    const name = key.toUpperCase();
+    // Native clients populate owner from Git and session from the environment.
+    // Replace both with authenticated attribution even in batch envelopes.
+    if (name === 'OWNER' || name === 'SESSION') {
+      Reflect.set(value, key, actor);
+      continue;
+    }
+    if (
+      [
+        'FORCE_ASSIGNEE_TRANSFER',
+        'EXPECTED_ASSIGNEE',
+        'CLOSED_BY_SESSION',
+        'ACTOR',
+        'AUTHOR',
+        'CREATED_BY'
+      ].includes(name) ||
+      (name === 'FORCE' && operation === 'issues.release') ||
+      (['ASSIGNEE', 'SENDER'].includes(name) && field !== actor)
+    ) {
+      throw new Error('invalid identity');
+    }
+    if (name === 'ITEMS' && Array.isArray(field)) {
+      for (const item of field) checkIdentity(item, actor, operation);
+    } else if (['CREATE', 'UPDATE', 'CLOSE', 'PATCH'].includes(name)) {
+      checkIdentity(field, actor, operation);
+    }
+  }
+}
+
 const payload = z.record(z.string(), z.unknown());
 const prefix = '/v0/beads/';
 
@@ -106,6 +146,7 @@ export function mountCli(app, directory, project, send = fetch) {
         for (const field of Object.keys(input)) {
           if (/^(actor|author)$/i.test(field)) delete input[field];
         }
+        checkIdentity(input, actor, operation);
         let holder = actor;
         // A machine can run concurrent agents. Only lease operations carry the
         // session qualifier. The authenticated machine owns the namespace.

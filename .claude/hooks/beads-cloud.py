@@ -10,7 +10,7 @@ import sys
 home = Path.home()
 config = home / ".config/beads-hub"
 binary = home / ".local/bin/bdh"
-digest = "0c73ec7b6a6d964ec892795a6ae2ff3b95a3abf72a9a76416777d1b9ab91fbff"
+digest = "a0ed3411dedc2723dbc4c734872d8fdcc53fbea94dc584975dec3550f4e23636"
 
 
 def install():
@@ -28,7 +28,11 @@ def install():
             ["curl", "-qfsS", "--max-time", "15", f"https://{host}/install/v2"],
             env=env,
         )
-        if hashlib.sha256(script).hexdigest() != digest:
+        own = b"e427e18829e2d8e7061b85189bc9e789bb6d35cfbf11f18dfd538ba475ffa1e0  beads-agent-setup.js"
+        if script.count(own) != 1:
+            return
+        canonical = script.replace(own, b"0" * 64 + b"  beads-agent-setup.js")
+        if hashlib.sha256(canonical).hexdigest() != digest:
             return
         env.update(BEADS_CLOUD_TOKEN=key, BEADS_HUB_HOST=host)
         subprocess.run(["bash", "-s", "--", "--no-wait"], input=script, env=env, check=True)

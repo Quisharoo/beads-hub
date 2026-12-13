@@ -100,7 +100,7 @@ if [[ $status == 401 && $token_file == "$pending" ]]; then
   code=$(curl -qsS --max-time 15 -H "X-Beads-Client: $machine" --data-binary "$digest" -o "$stage/link" -w '%{http_code}' "https://$host/enroll") || network_error "$host"
   case $code in
     200) link=$(cat "$stage/link") ;;
-    400|429) cat "$stage/link" >&2; echo >&2; exit 1 ;;
+    400|409|429) cat "$stage/link" >&2; echo >&2; exit 1 ;;
     *) echo "Enrollment failed (HTTP $code)." >&2; network_error "$host" ;;
   esac
   [[ $link == "https://$host:10000/approve/${link##*/}" && ${link##*/} =~ ^[0-9a-f]{32}$ ]] || { echo 'Unexpected approval link. Check the hub URL with the owner.' >&2; exit 1; }
@@ -149,7 +149,13 @@ elif [[ $token_file == "$pending" ]]; then
   token_file="$config/$name.gateway.token"
   mv "$pending" "$token_file"
 fi
-for file in beads-read.py beads-attribution.py beads-agent-setup.js beads-task-hook beads-close-merged; do
+while read -r expected file; do
   authenticated -f "https://$host/client/$file" -o "$stage/$file" || network_error "$host"
-done
+  if [[ $("${check[@]}" "$stage/$file" | cut -d' ' -f1) != "$expected" ]]; then
+    echo "Client checksum mismatch for $file. Download the current installer." >&2
+    exit 1
+  fi
+done <<'CLIENT_DIGESTS'
+# CLIENT_DIGESTS
+CLIENT_DIGESTS
 # INSTALL_WRAPPER

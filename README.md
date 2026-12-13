@@ -15,7 +15,7 @@ installer=$(curl -qfsS https://hub.example.test/install) && bash -c "$installer"
 ```
 
 For a [verified dry run](docs/beads-hub.md#verify-the-installer), use `/install/v2`.
-Its SHA-256 is `0c73ec7b6a6d964ec892795a6ae2ff3b95a3abf72a9a76416777d1b9ab91fbff`.
+Its SHA-256 is `f147f2fc51f796a00bb75741b0f5ff66d0ef8387dd627fcebf0021b386ae109e`.
 
 The owner checks the machine name and code on the private link and taps
 **Approve** within ten minutes. Set `BEADS_CLIENT_NAME` to override the hostname.

@@ -223,7 +223,8 @@ test('limits each proxy client independently', async (t) => {
 
   const first = await submit('::1');
   const repeated = await submit('0:0:0:0:0:0:0:1');
-  const other = await submit('::2');
+  assert.equal((await submit('::2')).status, 429);
+  const other = await submit('2001:db8::2');
 
   assert.deepEqual(
     [first.status, repeated.status, other.status],

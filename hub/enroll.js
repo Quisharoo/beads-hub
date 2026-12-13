@@ -1,15 +1,40 @@
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { lstat, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { authenticate } from './automation.js';
 import { mountCli } from './cli.js';
-import { bearerToken, createGatewayApp } from './http.js';
+import {
+  bearerToken,
+  clientAddress,
+  createGatewayApp,
+  createGatewayServer
+} from './http.js';
 import { ACTOR } from './tools.js';
 
 /** @import { Express } from 'express' */
+
+const privateSockets = new WeakSet();
+
+/**
+ * Serve runs as root. The service umask and private directory prevent
+ * unrelated local users from supplying trusted proxy headers.
+ *
+ * @param {Express} app
+ * @param {string} directory
+ */
+export async function listenPrivate(app, directory) {
+  const path = join(directory, 'serve.sock');
+  const existing = await lstat(path).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (existing?.isSocket()) await rm(path);
+  const server = createGatewayServer(app);
+  server.on('connection', (socket) => privateSockets.add(socket));
+  return server.listen(path);
+}
 
 const settings = z.object({
   host: z.string().regex(/^[a-z0-9][a-z0-9.-]+$/),
@@ -91,8 +116,15 @@ export function enrollment(
       new URL('install-wrapper.sh', scripts),
       'utf8'
     );
+    const manifest = await Promise.all(
+      assets.map(async (file) => {
+        const bytes = await readFile(new URL(file, scripts));
+        return createHash('sha256').update(bytes).digest('hex') + '  ' + file;
+      })
+    );
     res.type('text').send(
       template
+        .replace('# CLIENT_DIGESTS', manifest.join('\n'))
         .replace('# INSTALL_WRAPPER', () => wrapper)
         .replace(
           'HUB_HOST_PLACEHOLDER',
@@ -112,7 +144,7 @@ export function enrollment(
       .type('text')
       .send(await readFile(new URL(file, scripts), 'utf8'));
   });
-  /** @type {Map<string,{digest:string,actor:string,expires:number,failure?:string,busy?:boolean}>} */
+  /** @type {Map<string,{digest:string,actor:string,source:string,created:number,expires:number,failure?:string,busy?:boolean}>} */
   const pending = new Map();
   app.post('/enroll/status', (_req, res) => {
     res.set('Cache-Control', 'no-store').type('text');
@@ -126,7 +158,7 @@ export function enrollment(
       .status(410)
       .send('Request expired or no longer pending. Rerun the installer.');
   });
-  app.post('/enroll', (req, res) => {
+  app.post('/enroll', async (req, res) => {
     res.set('Cache-Control', 'no-store').type('text');
     const digest = res.locals.raw_body.toString('utf8');
     const proposed = req.get('X-Beads-Client');
@@ -143,8 +175,25 @@ export function enrollment(
         .send(
           'Invalid machine name. Set BEADS_CLIENT_NAME to a short hostname.'
         );
+    if (proposed) {
+      const registry = JSON.parse(
+        await readFile(join(directory, 'cli.json'), 'utf8')
+      );
+      if (
+        /^(cloud-|oauth-)/i.test(proposed) ||
+        Object.keys(registry).some(
+          (name) => name.toLowerCase() === proposed.toLowerCase()
+        )
+      )
+        return res
+          .status(409)
+          .send(
+            'Name reserved or already registered. Choose another BEADS_CLIENT_NAME.'
+          );
+    }
+    const source = clientAddress(req);
     for (const [id, entry] of pending) {
-      if (entry.expires <= now()) pending.delete(id);
+      if (!entry.busy && entry.expires <= now()) pending.delete(id);
       else if (entry.digest === digest) {
         if (
           entry.busy ||
@@ -154,17 +203,28 @@ export function enrollment(
         pending.delete(id);
       }
     }
-    if (pending.size >= 256)
-      return res.status(429).send('Approval queue full. Retry in ten minutes.');
+    if ([...pending.values()].filter((e) => e.source === source).length >= 3)
+      return res
+        .status(429)
+        .send('Too many pending requests from this network.');
+    if (pending.size >= 256) {
+      const oldest = [...pending].find(([, entry]) => !entry.busy);
+      if (!oldest) return res.sendStatus(429);
+      pending.delete(oldest[0]);
+    }
     const id = randomBytes(16).toString('hex');
     pending.set(id, {
       digest,
       actor: proposed ?? 'client-' + id.slice(0, 12),
+      source,
+      created: now(),
       expires: now() + 600000
     });
     return res.send(origin + '/approve/' + id);
   });
   privateApp.all('/approve/:id', async (req, res) => {
+    // The TCP listener is still used for bearer-authorized automation.
+    if (!privateSockets.has(req.socket)) return res.sendStatus(403);
     res.set({
       'Cache-Control': 'no-store',
       'Content-Security-Policy':
@@ -198,7 +258,7 @@ export function enrollment(
       return res
         .type('html')
         .send(
-          `<meta name="viewport" content="width=device-width"><h1>Connect ${actor}?</h1><p>Match this code to your installer: <strong>${digest.slice(0, 12)}</strong>. Only approve a machine you requested. It can read and update shared tasks and memories, including closing tasks. No delete or sweep.</p><form method="post"><button>Approve ${actor}</button></form>`
+          `<meta name="viewport" content="width=device-width"><h1>Connect ${actor}?</h1><p>Requested at ${new Date(entry.created).toISOString()} from ${entry.source}</p><p>Match this code to your installer: <strong>${digest.slice(0, 12)}</strong>. Only approve a machine you requested. It can read and update shared tasks and memories, including closing tasks. No delete or sweep.</p><form method="post"><button>Approve ${actor}</button></form>`
         );
     if (req.method !== 'POST' || req.get('origin') !== origin)
       return res

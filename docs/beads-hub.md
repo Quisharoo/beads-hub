@@ -3,12 +3,13 @@
 Beads tracks shared agent tasks. The hub keeps its database outside the
 checkout.
 
-| Loopback listener | Service            | Ingress                          |
-| ----------------- | ------------------ | -------------------------------- |
-| 18130             | Dolt SQL           | Tailnet TCP on 13306             |
-| 18131             | Beads v1.3.4 HTTP  | None                             |
-| 18132             | MCP and OAuth      | Funnel HTTPS on 443              |
-| 18133             | CLI and automation | Tailnet HTTPS on 10000 and 10443 |
+| Loopback listener | Service            | Ingress                |
+| ----------------- | ------------------ | ---------------------- |
+| 18130             | Dolt SQL           | Tailnet TCP on 13306   |
+| 18131             | Beads v1.3.4 HTTP  | None                   |
+| 18132             | MCP and OAuth      | Funnel HTTPS on 443    |
+| 18133             | CLI and automation | Tailnet HTTPS on 10443 |
+| serve.sock        | Private gateway    | Tailnet HTTPS on 10000 |
 
 Keep core credentials on the hub. Only the gateway and an optional local
 break-glass operator need one. Both HTTPS ports terminate at the gateway. The
@@ -105,7 +106,7 @@ dependencies from `hub/package-lock.json`.
    `sudo -n` because the unprivileged user lacked permission.
 
    ```bash
-   sudo -n tailscale serve --bg --https=10000 http://127.0.0.1:18133
+   sudo -n tailscale serve --bg --https=10000 "unix:$HOME/.config/beads-hub/serve.sock"
    sudo -n tailscale serve --bg --https=10443 http://127.0.0.1:18133
    tailscale serve status
    ```
@@ -191,11 +192,11 @@ the old credential during a live rotation. Optionally pin running legacy
 heartbeat workers with a `holders` map from issue ID to the existing full
 machine-qualified holder. Remove pins when leases end.
 
-Test the new credentials through 10443 before redirecting 10000 to 18133.
-Reconnect and check every client, including active claims. Only then remove old
-client entries from `core-tokens`, drop previous digests and retire old client
-files. Never restore direct Serve access to core during rollback. Use a
-gateway-capable release. CLI writes get their actor or comment author from the
+Test the new credentials through 10443 before redirecting 10000 to the service
+socket. Reconnect and check every client, including active claims. Only then
+remove old client entries from `core-tokens`, drop previous digests and retire
+old client files. Never restore direct Serve access to core during rollback. Use
+a gateway-capable release. CLI writes get their actor or comment author from the
 machine token. Lease operations can additionally identify concurrent sessions
 within that machine. Metadata is descriptive, not proof of identity. Issue
 delete and sweep have no gateway routes.
@@ -333,9 +334,11 @@ is unchanged. Read attribution with `bdh show ID --json`.
 ## Optional public CLI installation
 
 Reserve Funnel port 443 for either this installer or the OAuth MCP service. Keep
-Serve port 10000 private and mapped to 127.0.0.1 port 18133. Only Tailscale
-Serve may supply the Tailscale-User-Login header there. Trust local processes on
-the hub accordingly. Never forward a public proxy to that port.
+Serve port 10000 private and mapped to the service socket as shown above. On
+upgrade, repeat the port 10000 command after deployment. Keep the configuration
+directory mode 0700. TCP approval attempts are refused. Only Tailscale Serve may
+supply the Tailscale-User-Login header there. Protect the service account. Never
+forward a public proxy to that port.
 
 Create a mode 0600 `~/.config/beads-hub/enroll.json` with the hub DNS name and
 the owner's exact Tailscale login. Initialize `cli.json` to `{}` with mode 0600
@@ -407,7 +410,7 @@ export BEADS_HUB_HOST=hub.example.test
   trap 'rm -f "$file"' EXIT
   curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' 0c73ec7b6a6d964ec892795a6ae2ff3b95a3abf72a9a76416777d1b9ab91fbff "$file" | "$@" -c -
+  printf '%s  %s\n' f147f2fc51f796a00bb75741b0f5ff66d0ef8387dd627fcebf0021b386ae109e "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```
