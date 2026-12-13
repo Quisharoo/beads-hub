@@ -193,12 +193,13 @@ switch_release() {
   for unit in "${all_units[@]}"; do
     install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
   done
-  unit=beads-hub-household.service
-  if [[ -f $root/$target/hub/units/$unit ]]; then
-    install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
-  else
-    rm -f -- "$units/$unit" || return
-  fi
+  for unit in beads-hub-household.service beads-hub-space@.service; do
+    if [[ -f $root/$target/hub/units/$unit ]]; then
+      install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
+    else
+      rm -f -- "$units/$unit" || return
+    fi
+  done
   ln -sf "$target" "$stage/current" || return
   mv -Tf "$stage/current" "$root/current" || return
   systemctl --user daemon-reload

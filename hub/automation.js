@@ -3,7 +3,15 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { bearerToken, createGatewayApp } from './http.js';
-import { ACTOR, ToolError, invokeTool, isTool } from './tools.js';
+import { serveMcp } from './mcp.js';
+import {
+  ACTOR,
+  ToolError,
+  invokeTool,
+  isTool,
+  registerTools,
+  workTools
+} from './tools.js';
 
 /** @import { Gateway } from './tools.js' */
 
@@ -63,8 +71,18 @@ export async function authenticate(file, token, rotation = false) {
  */
 export function createAutomationApp(gateway, file, limits) {
   const app = createGatewayApp(limits);
-  app.post('/tools/:tool', async (request, response) => {
-    const identity = await spaceIdentity(file, bearerToken(request), 'work');
+  mountTasks(app, file, { name: 'work', gateway, tools: workTools });
+  return app;
+}
+/**
+ * @param {import('express').Express} app
+ * @param {string} file
+ * @param {import('./spaces.js').Space} space
+ */
+export function mountTasks(app, file, { name: space, gateway, tools }) {
+  const base = space === 'work' ? '' : '/' + space;
+  app.all([base + '/tools/:tool', base + '/mcp'], async (request, response) => {
+    const identity = await spaceIdentity(file, bearerToken(request), space);
     if (!identity) {
       response.set('WWW-Authenticate', 'Bearer').status(401).json({
         error:
@@ -72,8 +90,14 @@ export function createAutomationApp(gateway, file, limits) {
       });
       return;
     }
+    const allowed = tools.filter((tool) => identity.tools.includes(tool));
+    if (request.params.tool === undefined)
+      return serveMcp(request, response, (server) =>
+        registerTools(server, gateway, identity.actor, allowed)
+      );
+    if (request.method !== 'POST') return response.sendStatus(405);
     const name = request.params.tool;
-    if (!isTool(name) || !identity.tools.includes(name)) {
+    if (!isTool(name) || !allowed.includes(name)) {
       response.status(403).json({
         error: isTool(name)
           ? 'Ask the hub owner to grant automation scope ' + name
@@ -100,7 +124,6 @@ export function createAutomationApp(gateway, file, limits) {
       response.status(503).json({ error: 'Beads is unavailable' });
     }
   });
-  return app;
 }
 
 /**
@@ -109,7 +132,9 @@ export function createAutomationApp(gateway, file, limits) {
  * @param {string} space
  */
 export async function spaceIdentity(file, token, space) {
-  const existing = await authenticate(file, token);
+  const existing =
+    (space === 'work' || space === 'household') &&
+    (await authenticate(file, token));
   if (existing) return existing;
   const identity = await authenticate(join(dirname(file), 'cli.json'), token);
   const tools = identity?.grants?.[space];

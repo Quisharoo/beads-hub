@@ -526,3 +526,30 @@ requires no social provider. Connect to `/household/mcp` or `/mcp`, request a
 code, match the space and code on the private page, approve the selected tools,
 then Continue and Allow. The subject, client and audience must all match on each
 MCP call.
+
+## Create a space
+
+On the Linux hub, choose a unique lowercase alphanumeric name (2–20 characters,
+starting with a letter), an unused loopback port from 18200 through 18299 and a
+subset of the work tools. Check the slice budget first. Each new core has a 128
+MiB ceiling. This command creates a new database, starts the service and
+restarts automation, expiring pending requests.
+
+```bash
+cd ~/services/beads-hub/current
+flock -n ~/services/beads-hub/deploy.lock ./node hub/create-space.js garden 18201 list ready create close
+```
+
+The example creates `beads_space_garden` with its own project and core
+credential. No clients receive access automatically. Approve an app for selected
+garden tools or connect OAuth to `/garden/mcp`. Private endpoints are
+`/garden/tools/<tool>` and `/garden/mcp`. Work retains its root routes.
+Household retains its five specialised tools. CLI keys remain work-only.
+
+Inspect `systemctl --user status beads-hub-space@garden` and the private
+`~/.local/state/beads-hub/spaces/garden` directory if creation fails. Keep
+partial data for recovery. To narrow the toolset, edit the tools array in
+space.json there and restart automation. Previously approved tools can become
+active again if restored. The normal backup includes a separate
+`beads_space_garden` snapshot. Older releases without space support cannot serve
+or back up additional spaces.
