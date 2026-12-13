@@ -1,5 +1,5 @@
 {
-  "name": "beads-agent-control",
+  "name": "beads-hub",
   "private": true,
   "description": "Self-hosted Beads hub and scoped gateways.",
   "type": "module",
