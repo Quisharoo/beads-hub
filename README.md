@@ -1,83 +1,78 @@
-# Beads hub
+# beads hub
 
-This project runs a shared Beads queue backed by Dolt. Trusted CLI clients
-connect over Tailscale. The hub also provides a scoped automation API and an
-optional OAuth MCP endpoint. It includes deployment, rollback, backup, and queue
-status tooling.
+A self-hosted Beads task queue on Dolt that coding agents on several machines share over Tailscale.
 
-See the [hub runbook](docs/beads-hub.md) for architecture, client setup, and
-operations.
+## use
 
-## Connect a machine
+The [hub runbook](docs/beads-hub.md) sets up the hub host: binaries, secrets,
+release, Tailscale routes, backups and the optional browser board and public MCP
+endpoint.
 
-On each machine, set `BEADS_HUB_SSH_TARGET` to the operator's SSH destination
-(such as `operator@hub.example.test`) and run
-`./scripts/connect-machine.sh <client-name>`. Set `BEADS_HUB_HOST` to the hub
-DNS name or enter it when prompted. On the hub itself, the scripts can use the
-local client registry. Use `bdh` from `~/.local/bin` after setup. Run
-`./scripts/disconnect-machine.sh <client-name>` from the client to revoke its
-credential and remove its local copy.
-
-## Set up agent hooks in a hub repository
-
-**Never run plain `bd setup` in a hub-connected repository.** Upstream setup
-installs hooks and instructions that can route agents to the checkout's local
-`.beads` database.
-
-Run the current `connect-machine.sh` with your existing client name to install
-or update `bdh`. Then run `bdh setup` anywhere inside the Git checkout you want
-to configure. Node.js must be on the agent's PATH. Review the project files
-before committing them and restart Claude Code or Codex. In Codex, use `/hooks`
-to review and trust the project hooks. If hooks were explicitly disabled, enable
-the `hooks` feature in your Codex configuration.
-
-The setup adds hub guidance to `AGENTS.md`, installs Claude Code's
-`SessionStart` hook (including after compaction), and sets up Codex's startup
-and compaction refresh. Running it again keeps one copy of each hook. It
-replaces recognized upstream project hooks and managed instructions while
-preserving other entries. If you previously enabled a Beads plugin, global hook,
-or generated standalone Beads skill, review that integration separately for
-plain `bd` commands. The setup leaves the checkout's `.beads` directory and Git
-hooks alone.
-
-### Agent task hooks
-
-`connect-machine.sh` also installs two helpers in `~/.local/bin`:
-
-- `beads-task-hook start` claims the task named by `BEADS_TASK` when a Claude
-  Code or Codex session starts. Register it as a `SessionStart` hook. It does
-  nothing when `BEADS_TASK` is unset, runs in the background for at most 10
-  seconds, and always exits 0. Example: `BEADS_TASK=hub-abc codex "<prompt>"`.
-- `beads-close-merged` closes open tasks whose metadata `pr` (comma-separated
-  pull request numbers, with a `repo` or the operator’s `BEADS_DEFAULT_PR_REPO`)
-  have all merged. Link a task with `bdh update <id> --set-metadata pr=123`. Run
-  it on one always-on machine, for example from a launchd agent every 10
-  minutes. `--dry-run` reports without closing.
-
-## Development
-
-Use Node.js 22.16 or newer. CI tests on Node 22 and 24.
+To connect a client machine, give it a name and point it at the hub. Off the
+hub, `BEADS_HUB_SSH_TARGET` is the SSH destination that issues the client's
+token. `BEADS_HUB_HOST` is the hub's Tailscale DNS name; the script asks for it
+if unset.
 
 ```sh
-npm run setup
-npm run all
+export BEADS_HUB_SSH_TARGET=operator@hub.example.test
+export BEADS_HUB_HOST=hub.example.test
+./scripts/connect-machine.sh laptop
+bdh ready
 ```
 
-Setup installs the locked dependencies for the root, hub and board. CI uses the
-same command. To reproduce just the board fallback checks with a local stand-in
-for the backend, run `node --test hub/board/unsupported-http.spec.js`.
+This installs a checksum-verified Beads client and the `bdh` wrapper in
+`~/.local/bin`. Use `bdh` wherever you would use `bd`, for example
+`bdh update <id> --claim`. `./scripts/disconnect-machine.sh laptop` revokes the
+client's token and removes its local copy.
 
-## Viewers
+Never run plain `bd setup` in a hub-connected repository: upstream hooks route
+agents to the checkout's local `.beads` database. Run `bdh setup` inside the
+checkout instead. It adds hub guidance to `AGENTS.md` and installs Claude Code
+and Codex session-start and compaction hooks, once each. Review the files before
+committing, then restart the agent (in Codex, trust the hooks with `/hooks`).
+Node.js must be on the agent's PATH.
 
-[btui](https://github.com/AndreasDellrud/beads-tui) is a terminal viewer that
-can open sessions in Herdr.
-[Upstream beads-ui](https://github.com/mantoni/beads-ui) and
-[b9s](https://github.com/vanderheijden86/b9s) are browser viewers. Check each
-viewer's backend requirements against your Beads connection before using it with
-the shared queue.
+`connect-machine.sh` also installs two helpers:
 
-## Attribution
+- `beads-task-hook start` claims the task in `BEADS_TASK` when a session starts,
+  for example `BEADS_TASK=hub-abc codex "<prompt>"`. Register it as a
+  `SessionStart` hook. It never blocks or fails the session.
+- `beads-close-merged [--dry-run]` closes open tasks whose linked pull requests
+  have all merged. Link one with `bdh update <id> --set-metadata pr=123`, plus
+  `repo` or `BEADS_DEFAULT_PR_REPO`. Run it from one always-on machine.
 
-This repository originated as a fork of Maximilian Antoni's
-[beads-ui](https://github.com/mantoni/beads-ui). Its MIT notice remains in
-[LICENSE](LICENSE).
+[b9s](https://github.com/vanderheijden86/b9s) and
+[btui](https://github.com/AndreasDellrud/beads-tui) can view the queue; check
+their backend needs against your connection first.
+
+## how it works
+
+Dolt and the Beads server listen only on loopback. Tailscale Serve and Funnel
+are the only ingress, so the tailnet policy decides who can reach what. Core
+tokens can do anything, including delete, so only trusted CLI clients get one.
+Everything else goes through a gateway: the automation API stores only the
+SHA-256 of each client token with its allowed tools, and the optional OAuth MCP
+endpoint lets one GitHub account in. Both use the same tool table in
+[hub/tools.js](hub/tools.js), which validates input and stamps the authenticated
+actor on every write, so attribution can't be asserted by the caller.
+
+Releases are immutable directories named by the full `origin/main` SHA. Deploy
+prepares and tests a release, then switches a `current` symlink; rollback
+switches it back to an already prepared SHA. The database, OAuth state and
+secrets live outside the release, so a rollback changes code only.
+
+## develop
+
+Node.js 22.16 or newer.
+
+```sh
+npm run setup && npm run all
+```
+
+`all` runs the secret scan, ESLint, TypeScript, Prettier and the hub tests.
+
+## license
+
+MIT, see [LICENSE](LICENSE). This repository began as a fork of Maximilian
+Antoni's [beads-ui](https://github.com/mantoni/beads-ui), whose notice the
+license keeps.

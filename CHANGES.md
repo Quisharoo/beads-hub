@@ -140,7 +140,7 @@ _Released by [Maximilian Antoni](https://github.com/mantoni) on 2025-12-22._
     > - Auto-fill author from git config user.name
     > - Fetch comments when loading issue details
     >
-    > 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+    > 🤖 Generated with [Claude Code](https://claude.com/product/claude-code)
     >
     > Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
     >
