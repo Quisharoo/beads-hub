@@ -42,7 +42,7 @@ async function main() {
     for (const space of custom)
       mountTasks(app, join(directory, 'automation.json'), space);
     mountCli(app, directory, project_id);
-    const binary = join(homedir(), 'services/beads-hub/bin/bd');
+    const binary = join(homedir(), 'services/beads-hub/current/core/bd');
     app.locals.coreVersion = execFileSync(binary, ['--version'], {
       encoding: 'utf8'
     })

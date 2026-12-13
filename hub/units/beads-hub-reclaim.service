@@ -1,0 +1,17 @@
+[Unit]
+Description=Reclaim expired Beads Hub leases
+Requires=beads-hub-dolt.service
+After=beads-hub-dolt.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/state/beads-hub/workspace
+EnvironmentFile=%h/.config/beads-hub/deploy.env
+Environment=BEADS_ACTOR=hub-reaper
+Environment=BD_NO_HOOKS=1
+ExecStart=/bin/bash %h/services/beads-hub/current/hub/reclaim.sh
+TimeoutStartSec=90
+Slice=beads-hub.slice
+CPUQuota=15%
+MemoryMax=128M
+UMask=0077

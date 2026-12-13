@@ -8,7 +8,7 @@ After=beads-hub-dolt.service
 [Service]
 WorkingDirectory=%h/.local/state/beads-hub/household
 EnvironmentFile=%h/.config/beads-hub/deploy.env
-ExecStart=%h/services/beads-hub/bin/bd serve --addr 127.0.0.1:18136 --allowed-host ${BEADS_EXPECTED_HOST} --auth-token-file %h/.config/beads-hub/household-token
+ExecStart=%h/services/beads-hub/current/core/bd serve --addr 127.0.0.1:18136 --allowed-host ${BEADS_EXPECTED_HOST} --auth-token-file %h/.config/beads-hub/household-token
 Restart=on-failure
 Slice=beads-hub.slice
 CPUQuota=25%

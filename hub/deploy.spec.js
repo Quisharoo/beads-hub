@@ -53,7 +53,7 @@ async function fixture(t) {
   await mkdir(bin);
   await writeFile(
     deploy_config,
-    `BEADS_EXPECTED_HOST=hub.example.test\nBEADS_RELEASE_ORIGIN=https://git.example.test/org/beads-agent-control.git\nBEADS_SYNC_WINDOWS_UTC=0550-0700 1750-1900\nBEADS_SYNC_LOCK=${lock}\nBEADS_SYNC_UNIT=example-sync.service\n`,
+    `BEADS_EXPECTED_HOST=hub.example.test\nBEADS_RELEASE_ORIGIN=https://git.example.test/org/beads-hub.git\nBEADS_SYNC_WINDOWS_UTC=0550-0700 1750-1900\nBEADS_SYNC_LOCK=${lock}\nBEADS_SYNC_UNIT=example-sync.service\n`,
     {
       mode: 0o600
     }
@@ -96,7 +96,7 @@ if [[ "$*" == 'rev-parse --show-toplevel' ]]; then echo "$HOME"; exit 0; fi
 [[ $1 == -C && $2 == "$HOME" ]] || exit 98
 shift 2
 case "$*" in
-  'remote get-url origin') echo https://git.example.test/org/beads-agent-control.git ;;
+  'remote get-url origin') echo https://git.example.test/org/beads-hub.git ;;
   'symbolic-ref --quiet --short HEAD') echo "$TEST_BRANCH" ;;
   'fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main') ;;
   'rev-parse refs/remotes/origin/main') echo "$TEST_MAIN" ;;
@@ -357,4 +357,53 @@ exit 3
   assert.equal(result.status, 1);
   assert.match(result.stderr, /conflicting sync is active/);
   await assert.rejects(stat(join(root, 'current')), { code: 'ENOENT' });
+});
+
+test('reclaim observes the release windows and uses twice the claim TTL', async (t) => {
+  const { root, lock, stub } = await fixture(t);
+  const bin = join(root, '..', '..', 'bin');
+  const reclaim = fileURLToPath(new URL('reclaim.sh', import.meta.url));
+
+  await mkdir(join(root, 'bin'), { recursive: true });
+  await mkdir(join(lock, '..'), { recursive: true });
+  await writeFile(join(root, 'deploy.lock'), '');
+  await writeFile(lock, '');
+  await writeFile(join(root, 'bin', 'bd'), '#!/bin/sh\nprintf "%s\\n" "$*"\n', {
+    mode: 0o700
+  });
+  await stub(
+    'flock',
+    '[[ "$*" == "-sn -E 75 9" || "$*" == "-sn -E 75 8" ]] || exit 98\n[[ "$TEST_LOCK_HELD" == "$4" ]] && exit 75\nexit 0'
+  );
+
+  /**
+   * @param {string} utc
+   * @param {string} lockHeld
+   * @param {string} sync
+   */
+  function run(utc, lockHeld = '', sync = 'inactive') {
+    const { stdout, status, stderr } = spawnSync('bash', [reclaim], {
+      encoding: 'utf8',
+      timeout: 3000,
+      env: {
+        HOME: join(root, '..', '..'),
+        PATH: bin + ':' + process.env.PATH,
+        BEADS_SYNC_WINDOWS_UTC: '0550-0700 1750-1900',
+        BEADS_SYNC_LOCK: lock,
+        BEADS_SYNC_UNIT: 'example-sync.service',
+        TEST_UTC: utc,
+        TEST_LOCK_HELD: lockHeld,
+        TEST_SYNC: sync
+      }
+    });
+    assert.equal(status, 0, stderr);
+    return stdout.trim();
+  }
+
+  assert.equal(run('0550'), '');
+  assert.equal(run('1859'), '');
+  assert.equal(run('1900', '8'), '');
+  assert.equal(run('1900', '9'), '');
+  assert.equal(run('1900', '', 'active'), '');
+  assert.equal(run('1900'), 'reclaim --older-than 10m');
 });

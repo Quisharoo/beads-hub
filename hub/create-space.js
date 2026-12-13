@@ -19,7 +19,7 @@ const root = join(state, 'spaces');
 const cwd = join(root, name);
 const database = 'beads_space_' + name;
 const unit = 'beads-hub-space@' + name + '.service';
-const bd = join(homedir(), 'services/beads-hub/bin/bd');
+const bd = join(homedir(), 'services/beads-hub/current/core/bd');
 const options = { cwd, stdio: /** @type {const} */ ('inherit') };
 if (existsSync(join(state, 'dolt', database)))
   throw new Error('Database already exists');
