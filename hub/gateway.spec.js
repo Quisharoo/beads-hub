@@ -590,20 +590,23 @@ test('binds owner consent and tokens to one board', async (t) => {
     result.result.tools.map(
       /** @param {{name:string}} tool */ (tool) => tool.name
     ),
-    ['add', 'list', 'done', 'plan_meal', 'shopping_list', 'edit', 'reopen']
+    ['add_items', 'list_items', 'update_items', 'plan_meal', 'shopping_list']
   );
-  for (const name of ['list', 'show', 'done']) {
+  for (const name of ['list_items', 'show', 'update_items', 'done']) {
     const reply = await (
       await callMcp(
         access_token,
         {
           method: 'tools/call',
-          params: { name, arguments: name === 'list' ? {} : { id: 'hub-1' } }
+          params: {
+            name,
+            arguments: name === 'list_items' ? {} : { id: 'hub-1' }
+          }
         },
         path
       )
     ).json();
-    if (name === 'list')
+    if (name === 'list_items')
       assert.equal(reply.result.structuredContent.items[0].id, 'home-1');
     else assert(reply.error || reply.result.isError);
   }
@@ -755,7 +758,7 @@ test('private approval binds a single-use browser proof to the selected househol
     'workspace',
     { host, owner: 'owner' },
     Date.now,
-    { household: ['list', 'add'] }
+    { household: ['list_items', 'add_items'] }
   );
   const oauth = await createPublicApp(gateway, {
     app,
@@ -800,7 +803,9 @@ test('private approval binds a single-use browser proof to the selected househol
           }
         )
           .on('error', reject)
-          .end(method === 'POST' ? 'household=list&work=show' : undefined);
+          .end(
+            method === 'POST' ? 'household=list_items&work=show' : undefined
+          );
       });
     const page = await send();
     assert(page.body.includes(code));
@@ -820,10 +825,10 @@ test('private approval binds a single-use browser proof to the selected househol
     result.result.tools.map(
       /** @param {{name:string}} tool */ (tool) => tool.name
     ),
-    ['list']
+    ['list_items']
   );
   const [grant] = oauth.grants.list();
-  assert.deepEqual(grant.grants, { household: ['list'] });
+  assert.deepEqual(grant.grants, { household: ['list_items'] });
   assert(oauth.grants.revoke(grant.actor));
   assert.equal(
     (await callMcp(access_token, list, '/household/mcp')).status,

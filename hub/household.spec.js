@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createAutomationApp } from './automation.js';
 import { householdTools, mountHousehold } from './household.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
@@ -77,7 +78,7 @@ async function fixture(t, names, gateway) {
 }
 
 test('household HTTP and MCP share a revocable grant and cannot reach work', async (t) => {
-  const names = ['add', 'list', 'done', 'plan_meal', 'shopping_list'];
+  const names = householdTools;
   const meal = {
     id: 'home-abc',
     title: 'Soup',
@@ -94,6 +95,7 @@ test('household HTTP and MCP share a revocable grant and cannot reach work', asy
       calls++;
       assert.equal(actor, 'kitchen');
       if (req.method === 'GET') {
+        if (req.path === '/issues/home-abc') return { ...meal, revision: 'v1' };
         assert.equal(req.path, '/issues');
         assert.equal(req.params?.status, 'open');
         return {
@@ -106,34 +108,40 @@ test('household HTTP and MCP share a revocable grant and cannot reach work', asy
         };
       }
       assert.equal(Reflect.get(req.body ?? {}, 'actor'), 'kitchen');
-      if (name === 'done') {
-        assert.equal(req.path, '/issues/home-abc:close');
-        return { issue: { ...meal, status: 'closed' } };
-      }
-      assert.equal(req.path, '/issues');
+      assert.equal(req.path, '/issues:batchApply');
+      const [write] = Reflect.get(req.body ?? {}, 'items');
       if (name === 'plan_meal')
-        assert.equal(
-          Reflect.get(req.body ?? {}, 'description'),
-          meal.description
-        );
-      return meal;
+        assert.equal(write.create.description, meal.description);
+      return {
+        items: [
+          { issue_id: write.create?.id ?? write.close.target.id, changed: true }
+        ]
+      };
     }
   );
   assert.equal((await post('/tools/list')).status, 401);
-  assert.equal((await post('/household/tools/list', {}, other)).status, 401);
+  assert.equal(
+    (await post('/household/tools/list_items', {}, other)).status,
+    401
+  );
   assert.equal((await post('/household/mcp', {}, other)).status, 401);
   for (const name of ['show', 'delete', 'sweep', 'claim', 'constructor'])
     assert.equal((await post('/household/tools/' + name)).status, 403);
   assert.equal(
-    (await post('/household/tools/add', { title: 'x', actor: 'owner' })).status,
+    (await post('/household/tools/add_items', { title: 'x', actor: 'owner' }))
+      .status,
     400
   );
   assert.equal(
-    (await post('/household/tools/done', { id: 'hub-abc' })).status,
+    (
+      await post('/household/tools/update_items', {
+        items: [{ id: 'hub-abc', reason: 'completed' }]
+      })
+    ).status,
     400
   );
   assert.equal(
-    (await post('/household/tools/list', { board: 'work' })).status,
+    (await post('/household/tools/list_items', { board: 'work' })).status,
     400
   );
   assert.equal(
@@ -157,7 +165,7 @@ test('household HTTP and MCP share a revocable grant and cannot reach work', asy
   );
   assert.equal(calls, 0);
   assert.equal(
-    (await post('/household/tools/add', { title: 'Soup' })).status,
+    (await post('/household/tools/add_items', { title: 'Soup' })).status,
     200
   );
   assert.equal(
@@ -180,61 +188,79 @@ test('household HTTP and MCP share a revocable grant and cannot reach work', asy
       next_cursor: 'more'
     }
   );
-  const list = await rpc('tools/call', { name: 'list', arguments: {} });
+  const list = await rpc('tools/call', { name: 'list_items', arguments: {} });
   assert.equal(list.result.structuredContent.items.length, 3);
   assert(!JSON.stringify(list).includes('private'));
   assert.equal(
-    (await (await post('/household/tools/done', { id: meal.id })).json())
-      .status,
+    (
+      await (
+        await post('/household/tools/update_items', {
+          items: [{ id: meal.id, reason: 'completed' }]
+        })
+      ).json()
+    ).items[0].status,
     'closed'
   );
   await writeFile(home, grant(key, ['list']));
   assert.equal(
-    (await post('/household/tools/add', { title: 'Soup' })).status,
+    (await post('/household/tools/add_items', { title: 'Soup' })).status,
     403
   );
   assert.equal((await rpc('tools/list')).result.tools.length, 1);
   await writeFile(home, '{}');
   assert.equal((await post('/household/mcp')).status, 401);
-  assert.equal((await post('/household/tools/list')).status, 401);
+  assert.equal((await post('/household/tools/list_items')).status, 401);
   assert.equal(workCalls(), 0);
-  assert.equal(calls, 5);
+  assert.equal(calls, 6);
 });
 
-test('one MCP call per shopping turn, undo, rename and filter', async (t) => {
-  /** @type {{id:string,title:string,status:string,labels:string[],revision:string}[]} */
-  let rows = [];
+test('one MCP call per shopping turn, merge, undo, rename and filter', async (t) => {
+  const rows = new Map();
   const { rpc } = await fixture(
     t,
     householdTools,
     async (_, actor, { method, path, params, body }) => {
       assert.equal(actor, 'kitchen');
-      if (path === '/issues:batchCreate') {
-        assert.equal(Reflect.get(body ?? {}, 'actor'), actor);
-        rows = Reflect.get(body ?? {}, 'items').map(
-          /** @param {object} row
-           * @param {number} i */
-          (row, i) => ({
-            ...row,
-            id: 'home-' + i,
-            status: 'open',
-            revision: 'v1'
-          })
-        );
-        return { items: rows };
-      }
       if (path === '/issues')
-        return { items: rows.filter((r) => r.status === params?.status) };
-      const row = rows.find((r) => path.split(':')[0] === '/issues/' + r.id);
-      assert(row);
-      if (method === 'GET') return row;
+        return {
+          items: [...rows.values()].filter(
+            (r) =>
+              r.status === params?.status &&
+              (!params?.has_metadata_key || r.metadata[params.has_metadata_key])
+          )
+        };
+      if (method === 'GET') {
+        const row = rows.get(path.slice('/issues/'.length));
+        if (!row) throw new ToolError('Missing', 404);
+        return row;
+      }
+      assert.equal(path, '/issues:batchApply');
       assert.equal(Reflect.get(body ?? {}, 'actor'), actor);
-      if (method === 'PATCH' || path.endsWith(':close'))
-        assert.equal(Reflect.get(body ?? {}, 'expected_version'), row.revision);
-      if (method === 'PATCH')
-        Object.assign(row, Reflect.get(body ?? {}, 'patch'));
-      else row.status = path.endsWith(':reopen') ? 'open' : 'closed';
-      return { issue: row };
+      const items = [];
+      for (const { create, update, close } of Reflect.get(
+        body ?? {},
+        'items'
+      )) {
+        const id = create?.id ?? (update ?? close).target.id;
+        if (create) rows.set(id, { ...create, revision: 'v1', status: 'open' });
+        else {
+          const row = rows.get(id);
+          assert.equal((update ?? close).expected_version, row.revision);
+          if (close)
+            Object.assign(row, {
+              status: 'closed',
+              close_reason: close.reason
+            });
+          if (update?.patch.metadata)
+            Object.assign(row.metadata, update.patch.metadata.set);
+          else if (update) {
+            Object.assign(row, update.patch);
+            if (row.status === 'open') delete row.close_reason;
+          }
+        }
+        items.push({ issue_id: id, changed: true });
+      }
+      return { items };
     }
   );
   for (const tool of (await rpc('tools/list')).result.tools)
@@ -247,56 +273,164 @@ test('one MCP call per shopping turn, undo, rename and filter', async (t) => {
     assert(!result.content[0].text.startsWith('{'));
     return result.structuredContent;
   }
-  assert.equal(
-    (await call('add', { items: ['Milk', 'Eggs', 'Bread'], shopping: true }))
-      .items.length,
-    3
-  );
-  assert.equal((await call('done', { title: 'eggs' })).item.status, 'closed');
+  const {
+    items: [milk, eggs, bread]
+  } = await call('add_items', {
+    items: ['Milk', 'Eggs', 'Bread', 'bread'],
+    shopping: true
+  });
+  assert.equal(bread.quantity, 2);
+  const retry = {
+    title: 'milk',
+    shopping: true,
+    idempotency_key: 'milk-again'
+  };
+  const merged = await call('add_items', retry);
+  assert.equal(merged.items[0].merged, true);
+  assert.equal(merged.items[0].quantity, 2);
+  assert.equal(rows.size, 3);
   assert.deepEqual((await call('shopping_list', {})).items, [
-    { title: 'Milk', id: 'home-0' },
-    { title: 'Bread', id: 'home-2' }
+    { title: 'Milk', id: milk.id, quantity: 2 },
+    { title: 'Eggs', id: eggs.id },
+    { title: 'Bread', id: bread.id, quantity: 2 }
   ]);
-  assert.equal((await call('done', { title: 'bread' })).item.id, 'home-2');
+  const closed = await call('update_items', {
+    items: [
+      { title: 'milk', reason: 'completed' },
+      { title: 'eggs', reason: 'removed' }
+    ]
+  });
+  assert.equal(closed.items[0].close_reason, 'completed');
+  assert.equal(closed.items[1].close_reason, 'removed');
+  assert.deepEqual(
+    await call('list_items', { ids: [milk.id, eggs.id] }),
+    closed
+  );
+  assert.deepEqual(await call('add_items', retry), merged);
   assert.equal(
-    (await call('list', { kind: 'shopping', status: 'closed', search: 'REA' }))
-      .items.length,
+    (
+      await call('list_items', {
+        kind: 'shopping',
+        status: 'closed',
+        search: 'EGG'
+      })
+    ).items.length,
     1
   );
-  assert.equal((await call('reopen', { id: 'home-2' })).status, 'open');
+  const {
+    items: [oat]
+  } = await call('update_items', {
+    items: [{ title: 'Milk', reopen: true, new_title: 'Oat milk' }]
+  });
+  assert.equal(oat.status, 'open');
+  assert.equal(oat.title, 'Oat milk');
+  assert(!oat.close_reason);
+  const {
+    items: [fresh]
+  } = await call('add_items', { title: 'Eggs', shopping: true });
+  assert.notEqual(fresh.id, eggs.id);
   assert.equal(
-    (await call('edit', { id: 'home-2', title: 'Rye' })).title,
-    'Rye'
+    (
+      await call('update_items', {
+        items: [{ title: 'eggs', new_title: 'Large eggs' }]
+      })
+    ).items[0].id,
+    fresh.id
   );
-  assert.deepEqual((await call('list', { kind: 'meal' })).items, []);
+  assert.deepEqual((await call('list_items', { kind: 'meal' })).items, []);
+});
+
+test('legacy grants cannot combine permissions they lack', async (t) => {
+  let calls = 0;
+  const { post, rpc } = await fixture(t, ['add', 'list', 'done'], async () => {
+    calls++;
+    return {};
+  });
+  assert.deepEqual(
+    (await rpc('tools/list')).result.tools.map(
+      /** @param {{name:string}} tool */ (tool) => tool.name
+    ),
+    ['add_items', 'list_items', 'update_items']
+  );
+  for (const change of [{ reopen: true }, { new_title: 'Other' }]) {
+    const items = [
+      { title: 'milk', reason: 'completed' },
+      { id: 'home-a', ...change }
+    ];
+    assert.equal(
+      (await post('/household/tools/update_items', { items })).status,
+      403
+    );
+    assert(
+      (await rpc('tools/call', { name: 'update_items', arguments: { items } }))
+        .result.isError
+    );
+  }
+  assert.equal(calls, 0);
 });
 
 test('title resolution checks every page and never guesses or leaks upstream failures', async (t) => {
-  const { post, rpc } = await fixture(t, ['done'], async (_, __, req) => {
+  const { post, rpc } = await fixture(t, householdTools, async (_, __, req) => {
     assert.equal(req.method, 'GET');
+    if (req.path === '/issues/home-c')
+      return { id: 'home-c', title: 'Tea', status: 'open', revision: 'v1' };
     const more = req.params?.cursor;
     return {
       items: [
-        { id: more ? 'home-b' : 'home-a', title: 'Milk', status: 'open' }
+        {
+          id: more ? 'home-b' : 'home-a',
+          title: 'Milk',
+          status: 'open',
+          labels: ['shopping']
+        }
       ],
       next_cursor: more ? undefined : 'more'
     };
   });
-  const path = '/household/tools/done';
+  const path = '/household/tools/update_items';
+  const close = { title: 'milk', reason: 'completed' };
   assert.equal(
-    (await (await post(path, { title: 'milk' })).json()).candidates.length,
+    (
+      await (
+        await post(path, {
+          items: [{ id: 'home-c', reason: 'removed' }, close]
+        })
+      ).json()
+    ).candidates.length,
     2
   );
-  assert.equal((await post(path, { title: 'mil' })).status, 404);
-  assert.equal((await post(path, { id: 'home-a', title: 'Milk' })).status, 400);
+  assert.equal(
+    (
+      await (
+        await post('/household/tools/add_items', {
+          items: ['Tea', 'Milk'],
+          shopping: true
+        })
+      ).json()
+    ).candidates.length,
+    2
+  );
+  assert.equal(
+    (await post(path, { items: [{ ...close, title: 'mil' }] })).status,
+    404
+  );
+  for (const bad of [
+    { ...close, id: 'home-a' },
+    { ...close, reopen: true },
+    { ...close, actor: 'owner' },
+    { title: 'Milk' },
+    { ...close, reason: 'delete' }
+  ])
+    assert.equal((await post(path, { items: [bad] })).status, 400);
   assert(
-    (await rpc('tools/call', { name: 'done', arguments: {} })).result.isError
+    (await rpc('tools/call', { name: 'update_items', arguments: {} })).result
+      .isError
   );
   const offline = await fixture(t, ['list'], async () => {
     throw new ToolError('private', 503);
   });
   const reply = await offline.rpc('tools/call', {
-    name: 'list',
+    name: 'list_items',
     arguments: {}
   });
   assert(reply.result.isError);
@@ -308,9 +442,15 @@ test('an uncertain atomic batch or meal can be retried only with the same input'
   const stored = new Map();
   const { post } = await fixture(
     t,
-    ['add', 'plan_meal'],
-    async (_, actor, { path, body, method }) => {
-      if (method === 'GET') return stored.get(path.slice('/issues/'.length));
+    ['add_items', 'plan_meal'],
+    async (_, actor, { path, body, method, params }) => {
+      if (path === '/issues')
+        return {
+          items: [...stored.values()].filter(
+            (r) => r.metadata[String(params?.has_metadata_key)]
+          )
+        };
+      if (method === 'GET') throw new ToolError('Missing', 404);
       assert.equal(path, '/issues:batchApply');
       assert.equal(Reflect.get(body ?? {}, 'actor'), actor);
       const items = Reflect.get(body ?? {}, 'items');
@@ -320,7 +460,7 @@ test('an uncertain atomic batch or meal can be retried only with the same input'
     }
   );
   for (const [name, args] of /** @type {const} */ ([
-    ['add', { items: ['Milk', 'Bread'], idempotency_key: 'one' }],
+    ['add_items', { items: ['Milk', 'Bread'], idempotency_key: 'one' }],
     ['plan_meal', { title: 'Soup', date: '2027-01-03', idempotency_key: 'two' }]
   ])) {
     const path = '/household/tools/' + name;
@@ -332,11 +472,130 @@ test('an uncertain atomic batch or meal can be retried only with the same input'
       (
         await post(path, {
           ...args,
-          ...(name === 'add' ? { items: ['Milk'] } : { title: 'Stew' })
+          ...(name === 'add_items' ? { items: ['Milk'] } : { title: 'Stew' })
         })
       ).status,
       409
     );
   }
   assert.equal(stored.size, 3);
+});
+
+test('legacy full grants support compound changes, stale titles fail before writing', async (t) => {
+  const legacy = [
+    'add',
+    'list',
+    'done',
+    'edit',
+    'reopen',
+    'plan_meal',
+    'shopping_list'
+  ];
+  const row = {
+    id: 'home-a',
+    title: 'Tea',
+    status: 'closed',
+    revision: 'v1',
+    close_reason: 'removed'
+  };
+  let changed = false,
+    writes = 0;
+  const { post, rpc } = await fixture(
+    t,
+    legacy,
+    async (_, actor, { path, body, params }) => {
+      if (path === '/issues')
+        return { items: params?.status === 'open' ? [] : [row] };
+      if (path === '/issues/home-a')
+        return changed ? { ...row, title: 'Other' } : row;
+      writes++;
+      assert.deepEqual(body, {
+        actor,
+        items: [
+          {
+            kind: 'update',
+            update: {
+              target: { id: row.id },
+              expected_version: 'v1',
+              patch: { status: 'open', title: 'Green tea' }
+            }
+          }
+        ]
+      });
+      return { items: [{ issue_id: row.id, changed: true }] };
+    }
+  );
+  assert.deepEqual(
+    (await rpc('tools/list')).result.tools.map(
+      /** @param {{name:string}} tool */ (tool) => tool.name
+    ),
+    householdTools
+  );
+  const input = {
+    items: [{ title: 'tea', reopen: true, new_title: 'Green tea' }]
+  };
+  const path = '/household/tools/update_items';
+  assert.equal((await post(path, input)).status, 200);
+  changed = true;
+  assert.equal((await post(path, input)).status, 409);
+  assert.equal(writes, 1);
+});
+
+test('legacy add alone cannot inspect existing shopping items', async (t) => {
+  let calls = 0;
+  const { post } = await fixture(t, ['add'], async () => {
+    calls++;
+    return {};
+  });
+  assert.equal(
+    (await post('/household/tools/add_items', { title: 'Tea', shopping: true }))
+      .status,
+    403
+  );
+  assert.equal(calls, 0);
+});
+
+test('independent household gateways serialize matching and creation on the same board', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'groceries-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const rows = new Map();
+  /** @type {import('./tools.js').Gateway} */
+  const core = async (_, __, { method, path, body }) => {
+    if (path === '/issues') {
+      const items = [...rows.values()];
+      await delay(50);
+      return { items };
+    }
+    if (method === 'GET') return rows.get(path.slice('/issues/'.length));
+    const [{ create, update }] = Reflect.get(body ?? {}, 'items');
+    const id = create?.id ?? update.target.id;
+    if (create) rows.set(id, { ...create, status: 'open', revision: 'v1' });
+    else Object.assign(rows.get(id).metadata, update.patch.metadata.set);
+    return { items: [{ issue_id: id, changed: true }] };
+  };
+  const make = () =>
+    fixture(
+      t,
+      householdTools,
+      Object.assign(core.bind(null), {
+        householdLock: join(root, 'household.lock')
+      })
+    );
+  const clients = await Promise.all([make(), make()]);
+  const results = await Promise.all(
+    clients.map(async (client) =>
+      (
+        await client.post('/household/tools/add_items', {
+          title: 'Milk',
+          shopping: true
+        })
+      ).json()
+    )
+  );
+  assert.equal(rows.size, 1);
+  assert.equal(
+    results.filter((r) => r.items[0].merged && r.items[0].quantity === 2)
+      .length,
+    1
+  );
 });

@@ -286,9 +286,14 @@ needed.
    the alert or private `https://<host>:10000/admin` page. Match the space and
    12-character code. Review the requested tools and approve only those needed.
 3. Return to the connection tab, wait for consent and select **Allow**. The
-   server assigns the actor and checks the grant on every call. Refresh the
-   connector's tools after an update. Reconnect and approve again to add
-   permissions to an existing grant.
+   server assigns the actor and checks the grant on every call. ChatGPT caches
+   the connector’s tool list until you select **Refresh**. Do that after an
+   update. Existing household grants keep their permissions. The old add and
+   list names map to add_items and list_items. Each of done, edit and reopen
+   authorizes only its corresponding action in update_items. For example, a
+   done-only grant cannot rename or reopen. Legacy grocery adds need list access
+   to match existing items. To expand access, reconnect, match the code, approve
+   the needed tools and select **Allow** again.
 
 Under **Phone alerts**, enable ntfy.sh if desired. With ntfy installed, use
 **Subscribe on this phone** or scan the locally generated QR code on another
@@ -411,13 +416,11 @@ newline in the mode 0600 `household.json` registry. For example
   "kitchen": {
     "sha256": "<64 lowercase hex characters>",
     "tools": [
-      "add",
-      "list",
-      "done",
+      "add_items",
+      "list_items",
+      "update_items",
       "plan_meal",
-      "shopping_list",
-      "edit",
-      "reopen"
+      "shopping_list"
     ]
   }
 }
@@ -435,30 +438,38 @@ access. Send `Authorization: Bearer <key>` and JSON on every POST. Keep the key
 out of browser code. Use Streamable HTTP MCP at `/mcp` or send the arguments
 directly to `/tools/<name>` under that base.
 
-| Tool          | Example arguments                                                              |
-| ------------- | ------------------------------------------------------------------------------ |
-| add           | `{"title":"Milk","shopping":true}` (omit shopping for a to-do)                 |
-| add           | `{"items":["Milk","Eggs","Bread"],"shopping":true,"idempotency_key":"trip-1"}` |
-| list          | `{"kind":"shopping","status":"open","search":"milk"}`                          |
-| done          | `{"id":"home-abc"}`                                                            |
-| done          | `{"title":"Eggs"}`                                                             |
-| edit          | `{"id":"home-abc","title":"Rye bread"}`                                        |
-| reopen        | `{"id":"home-abc"}`                                                            |
-| plan_meal     | `{"date":"2027-01-03","title":"Soup","ingredients":["Carrots"]}`               |
-| shopping_list | `{}`                                                                           |
+| Tool          | Example arguments                                                                       |
+| ------------- | --------------------------------------------------------------------------------------- |
+| add_items     | `{"title":"Milk","shopping":true}` (omit shopping for a to-do)                          |
+| add_items     | `{"items":["Milk","Eggs","Bread"],"shopping":true,"idempotency_key":"trip-1"}`          |
+| list_items    | `{"kind":"shopping","status":"open","search":"milk"}`                                   |
+| list_items    | `{"ids":["home-abc","home-def"]}`                                                       |
+| update_items  | `{"items":[{"title":"Milk","reason":"completed"},{"title":"Eggs","reason":"removed"}]}` |
+| update_items  | `{"items":[{"id":"home-abc","reopen":true,"new_title":"Oat milk"}]}`                    |
+| plan_meal     | `{"date":"2027-01-03","title":"Soup","ingredients":["Carrots"]}`                        |
+| shopping_list | `{}`                                                                                    |
 
 For both lists, pass `next_cursor` back as `cursor` until absent, including
 after an empty filtered page. Shopping entries with an `id` can be marked done
 individually. Ingredients with a `meal_id` disappear when that meal is done.
 List defaults to open. Filter by status (open or closed), kind (todo, shopping
-or meal) and case-insensitive text in titles or descriptions. Done closes
-without deleting. An exact title ignores case and must match one open item. For
-multiple matches, ask which candidate and pass its ID.
+or meal) and case-insensitive text in titles or descriptions. Pass up to 40
+exact IDs without a cursor to look up items across both statuses.
 
-Add takes one title or 1–40 titles in a single transaction. For add and
-plan_meal use a fresh optional `idempotency_key` per request. Retrying identical
-input as the same actor returns the original receipt, even after edits. Changed
-input conflicts. Without a key, check the list after an uncertain write before
+Update takes 1–40 changes in one transaction. Use one entry per item, with an ID
+or an exact case-insensitive title. Open matches take precedence over closed
+ones. On ambiguity nothing changes. Ask which candidate and retry by ID. Closing
+keeps the item and its first `close_reason` until reopened. Use `completed` for
+bought or finished and `removed` for cancelled. Rename with `new_title`, alone
+or alongside a status change.
+
+Add takes one title or 1–40 titles in one transaction. Matching open groceries
+ignore case and merge by increasing `quantity` (one if absent). The receipt
+marks them `merged`. This includes repeats within a batch. Multiple existing
+matches return candidates without writing. For add_items and plan_meal use a
+fresh optional `idempotency_key` per request. Retrying identical input as the
+same actor returns the original receipt, even after edits. Changed input
+conflicts. Without a key, check the list after an uncertain write before
 retrying.
 
 ## Approval codes for people, agents and apps

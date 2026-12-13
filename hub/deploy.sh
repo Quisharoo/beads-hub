@@ -310,7 +310,7 @@ if [[ -f $config/household.json && -f $release/hub/household.js ]]; then
     printf 'header = "Authorization: Bearer %s"\n' "$(< "$config/household-token")"
   } | curl --config - --retry 5 --retry-connrefused --retry-delay 1 -fsS \
     'http://127.0.0.1:18136/v0/beads/ready?limit=1' >/dev/null
-  [[ $(curl -sS -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:18133/household/tools/list) == 401 ]]
+  [[ $(curl -sS -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:18133/household/tools/list_items) == 401 ]]
   [[ $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18133/household/mcp) == 401 ]]
 fi
 if [[ -f $units/$reclaim_timer ]]; then
