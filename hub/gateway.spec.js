@@ -811,4 +811,11 @@ test('private approval binds a single-use browser proof to the selected househol
     ),
     ['list']
   );
+  const [grant] = oauth.grants.list();
+  assert.deepEqual(grant.grants, { household: ['list'] });
+  assert(oauth.grants.revoke(grant.actor));
+  assert.equal(
+    (await callMcp(access_token, list, '/household/mcp')).status,
+    401
+  );
 });

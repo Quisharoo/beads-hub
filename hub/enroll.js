@@ -4,6 +4,12 @@ import { lstat, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import {
+  administration,
+  notifications,
+  ownerHead,
+  ownerStyleHash
+} from './admin.js';
 import { authenticate } from './automation.js';
 import { cliTools, mountCli } from './cli.js';
 import {
@@ -149,6 +155,22 @@ export function enrollment(
   /** @typedef {{digest:string,actor:string,source:string,kind:string,space?:string,created:number,expires:number,failure?:string,busy?:boolean,approved?:string[]}} Entry */
   /** @type {Map<string,Entry>} */
   const pending = new Map();
+  const alerts = notifications(directory, fetch, now);
+  const admin = administration(
+    directory,
+    spaces,
+    alerts,
+    () =>
+      [...pending]
+        .filter(([, e]) => !e.failure && !e.busy && e.expires > now())
+        .map(([id, e]) => ({
+          id,
+          actor: e.actor,
+          kind: e.kind + (e.approved ? ' approved, awaiting exchange' : ''),
+          code: e.digest.slice(0, 12)
+        })),
+    (id) => !pending.get(id)?.busy && pending.delete(id)
+  );
   /** @param {Omit<Entry,'created'|'expires'>} request */
   function enqueue(request) {
     for (const [id, e] of pending)
@@ -165,6 +187,7 @@ export function enrollment(
     }
     const id = randomBytes(16).toString('hex');
     pending.set(id, { ...request, created: now(), expires: now() + 600000 });
+    void alerts.notify();
     return origin + '/approve/' + id;
   }
   /** @type {import('./public.js').Approval} */
@@ -264,13 +287,12 @@ export function enrollment(
       ? res.send(url)
       : res.status(429).send('Too many pending requests from this network.');
   });
-  privateApp.all('/approve/:id', async (req, res) => {
+  privateApp.all(['/admin', '/approve/:id'], async (req, res) => {
     // The TCP listener is still used for bearer-authorized automation.
     if (!privateSockets.has(req.socket)) return res.sendStatus(403);
     res.set({
       'Cache-Control': 'no-store',
-      'Content-Security-Policy':
-        "default-src 'none'; frame-ancestors 'none'; form-action 'self'",
+      'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${ownerStyleHash}'; frame-ancestors 'none'; form-action 'self'`,
       // Browsers send `Origin: null` on form posts under no-referrer, which
       // fails the origin check below. same-origin keeps the real origin.
       'Referrer-Policy': 'same-origin'
@@ -290,6 +312,14 @@ export function enrollment(
         .send(
           'Owner identity required. Open this link on the owner’s signed-in Tailscale device.'
         );
+    if (req.path === '/admin') {
+      if (
+        req.method !== 'GET' &&
+        (req.method !== 'POST' || req.get('origin') !== origin)
+      )
+        return res.sendStatus(403);
+      return admin.handle(req, res);
+    }
     const id = req.params.id;
     const entry = pending.get(id);
     if (
@@ -321,7 +351,7 @@ export function enrollment(
       return res
         .type('html')
         .send(
-          `<meta name="viewport" content="width=device-width"><h1>Connect ${actor}?</h1><p>Requested at ${new Date(entry.created).toISOString()} from ${entry.source}</p><p>Match this code to your ${entry.kind}: <strong>${digest.slice(0, 12)}</strong>. Only approve requests you initiated. Selected tools may read or change data. No delete or sweep.</p><form method="post">${fields}<button>Approve ${actor}</button></form>`
+          `${ownerHead}<a href="/admin">Back to pending requests</a><h1>Connect ${actor}?</h1><p>Requested at ${new Date(entry.created).toISOString()} from ${entry.source}</p><p>Match this code to your ${entry.kind}: <strong>${digest.slice(0, 12)}</strong>. Only approve requests you initiated. Selected tools may read or change data. No delete or sweep.</p><form method="post">${fields}<button>Approve ${actor}</button></form>`
         );
     if (req.method !== 'POST' || req.get('origin') !== origin)
       return res
@@ -373,5 +403,5 @@ export function enrollment(
       .type('text')
       .send('Approved ' + actor + '. Rerun the installer if it exited.');
   });
-  return Object.assign(app, { approval });
+  return Object.assign(app, { approval, admin });
 }

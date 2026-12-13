@@ -1,0 +1,202 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { z } from 'zod';
+import { ACTOR } from './tools.js';
+
+const style = `body{font:1rem/1.5 system-ui;margin:auto;padding:1rem;max-width:38rem;color:#17283b;overflow-wrap:anywhere}h2{font-size:1.2rem;margin:1.6rem 0 .4rem}ul{padding:0;list-style:none}li,fieldset,details{margin:.65rem 0;padding:.8rem;border:1px solid #c9d6de;border-radius:.7rem}hr{display:none}strong{font: bold 1.2rem monospace}summary,a,label,button{cursor:pointer;display:block;padding:.65rem 0}button,input{font:inherit}button{background:#115c54;color:white;border:0;border-radius:.55rem;width:100%;margin:.4rem 0}button[value=deny],button[value=revoke]{background:#922942}input[type=checkbox]{width:1.2rem;height:1.2rem;vertical-align:middle;margin-right:.6rem}input[readonly]{width:95%;padding:.4rem}`;
+export const ownerStyleHash = createHash('sha256')
+  .update(style)
+  .digest('base64');
+export const ownerHead = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Beads Hub</title><style>${style}</style>`;
+
+/** @typedef {{actor:string,label?:string,grants:Record<string,string[]>,kind:string,version:string}} Access */
+/** @typedef {{list:()=>Access[],revoke:(actor:string)=>boolean}} OAuthAdmin */
+/** @param {string} value */
+function html(value) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+/** @param {string} path */
+async function optional(path) {
+  return readFile(path, 'utf8').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+}
+/**
+ * @param {string} directory
+ * @param {typeof fetch} [send]
+ * @param {()=>number} [now]
+ */
+export function notifications(directory, send = fetch, now = Date.now) {
+  const file = join(directory, 'ntfy-topic');
+  let next = 0;
+  let status = '';
+  async function topic() {
+    const value = (await optional(file))?.trim();
+    if (value && !/^[a-f0-9]{48}$/.test(value))
+      throw new Error('Invalid topic');
+    return value;
+  }
+  /** @param {boolean} [test] */
+  async function notify(test = false) {
+    if (!test && now() < next) return;
+    if (!test) next = now() + 60000;
+    try {
+      const name = await topic();
+      if (!name) return;
+      const result = await send('https://ntfy.sh/' + name, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+        headers: { Cache: 'no' },
+        body: test
+          ? 'Beads Hub test alert.'
+          : 'Beads Hub approval pending. Open your private admin bookmark.'
+      });
+      await result.body?.cancel();
+      if (!result.ok) throw new Error();
+      status = 'Accepted by ntfy';
+    } catch {
+      status = 'Delivery failed. Check the pending list.';
+    }
+  }
+  return {
+    notify,
+    async panel() {
+      const name = await topic();
+      return name
+        ? `<p>Subscribe in ntfy on ntfy.sh. Keep this topic private.</p><input readonly size="22" aria-label="Topic" value="${name}"><p>${status}</p><form method="post"><button name="action" value="test">Send test alert</button></form>`
+        : `<p>Off. Enabling sends generic alerts through ntfy.sh. Codes and links stay private.</p><form method="post"><button name="action" value="enable">Enable ntfy.sh</button></form>`;
+    },
+    async enable() {
+      await writeFile(file, randomBytes(24).toString('hex') + '\n', {
+        mode: 0o600,
+        flag: 'wx'
+      });
+      next = 0;
+    }
+  };
+}
+
+const registry = z.record(
+  z.string().regex(ACTOR),
+  z.object({
+    kind: z.string().optional(),
+    tools: z.array(z.string()),
+    grants: z.record(z.string(), z.array(z.string())).optional()
+  })
+);
+/**
+ * @param {string} directory
+ * @param {Record<string,string[]>} spaces
+ * @param {ReturnType<typeof notifications>} alerts
+ * @param {()=>{id:string,actor:string,kind:string,code:string}[]} pending
+ * @param {(id:string)=>boolean} deny
+ */
+export function administration(directory, spaces, alerts, pending, deny) {
+  /** @type {OAuthAdmin|undefined} */
+  let oauth;
+  const files = ['cli', 'automation', 'household'];
+  /** @returns {Promise<Access[]>} */
+  async function access() {
+    const rows = oauth?.list() ?? [];
+    for (const kind of files) {
+      const data = await optional(join(directory, kind + '.json'));
+      if (data === undefined) continue;
+      const version = createHash('sha256').update(data).digest('hex');
+      for (const [actor, rule] of Object.entries(
+        registry.parse(JSON.parse(data))
+      )) {
+        const grants =
+          kind === 'cli' && !rule.tools.length
+            ? (rule.grants ?? {})
+            : {
+                [kind === 'household'
+                  ? 'household'
+                  : kind === 'cli'
+                    ? 'work CLI'
+                    : 'work']: rule.tools
+              };
+        rows.push({ kind, label: rule.kind, actor, grants, version });
+      }
+    }
+    return rows;
+  }
+  /**
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   */
+  async function handle(req, res) {
+    if (req.method === 'POST') {
+      const form = new URLSearchParams(res.locals.raw_body.toString('utf8'));
+      const action = form.get('action');
+      if (action === 'test') await alerts.notify(true);
+      else if (action === 'enable') await alerts.enable();
+      else if (action === 'deny') {
+        if (!deny(form.get('id') ?? '')) return res.sendStatus(410);
+      } else if (action === 'revoke' && form.get('confirm') === 'yes') {
+        const row = (await access()).find(
+          (r) =>
+            r.kind === form.get('kind') &&
+            r.actor === form.get('actor') &&
+            r.version === form.get('version')
+        );
+        if (!row) return res.sendStatus(409);
+        if (row.kind === 'oauth') {
+          if (!oauth?.revoke(row.actor)) return res.sendStatus(409);
+        } else if (files.includes(row.kind)) {
+          await promisify(execFile)(
+            'bash',
+            [
+              new URL('revoke.sh', import.meta.url).pathname,
+              directory,
+              row.kind,
+              row.actor,
+              row.version
+            ],
+            { timeout: 10000 }
+          );
+        } else return res.sendStatus(400);
+      } else return res.sendStatus(400);
+      return res.redirect(303, '/admin');
+    }
+    const requests = pending()
+      .map(
+        (e) =>
+          `<li><a href="/approve/${e.id}">${html(e.actor)} (${html(e.kind)}) · ${e.code}</a><form method="post"><input type="hidden" name="id" value="${e.id}"><button name="action" value="deny">Deny</button></form></li>`
+      )
+      .join('');
+    const boards = Object.entries(spaces)
+      .map(
+        ([name, tools]) =>
+          `<li><b>${html(name)}</b> · ${html(tools.join(', '))}</li>`
+      )
+      .join('');
+    const rows = (await access())
+      .map(({ actor, kind, label, grants, version }) => {
+        const scopes = Object.entries(grants)
+          .filter(([, tools]) => tools.length)
+          .map(([name, tools]) => html(name + ' · ' + tools.join(', ')))
+          .join('<br>');
+        return `<details><summary>${html(actor)} (${html(label ?? kind)})</summary><p>${scopes}</p><form method="post"><input type="hidden" name="kind" value="${kind}"><input type="hidden" name="actor" value="${html(actor)}"><input type="hidden" name="version" value="${version}"><label><input type="checkbox" required name="confirm" value="yes">Remove all access for this entry</label> <button name="action" value="revoke">Revoke</button></form></details><hr>`;
+      })
+      .join('');
+    return res
+      .type('html')
+      .send(
+        `${ownerHead}<h1>Beads Hub</h1><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}<h2>Phone alerts</h2>${await alerts.panel()}`
+      );
+  }
+  return {
+    handle,
+    /** @param {OAuthAdmin} store */ attach(store) {
+      oauth = store;
+    }
+  };
+}
