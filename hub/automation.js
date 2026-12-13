@@ -63,15 +63,19 @@ export function createAutomationApp(gateway, file, limits) {
   app.post('/tools/:tool', async (request, response) => {
     const identity = await authenticate(file, bearerToken(request));
     if (!identity) {
-      response
-        .set('WWW-Authenticate', 'Bearer')
-        .status(401)
-        .json({ error: 'unauthorized' });
+      response.set('WWW-Authenticate', 'Bearer').status(401).json({
+        error:
+          'Missing or invalid automation bearer. Ask the hub owner for a registered credential.'
+      });
       return;
     }
     const name = request.params.tool;
     if (!isTool(name) || !identity.tools.includes(name)) {
-      response.status(403).json({ error: 'forbidden' });
+      response.status(403).json({
+        error: isTool(name)
+          ? 'Ask the hub owner to grant automation scope ' + name
+          : 'Unsupported automation tool.'
+      });
       return;
     }
     try {

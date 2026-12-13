@@ -86,6 +86,10 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
       body: method === 'GET' ? undefined : body
     });
   assert.equal((await call('issues', 'POST', 'bad')).status, 401);
+  assert.match(
+    (await (await call('issues/job-1:close')).json()).error,
+    /owner.*issues.close/
+  );
   for (const path of [
     'issues:delete',
     'issues:sweep',

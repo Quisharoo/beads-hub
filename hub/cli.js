@@ -74,10 +74,10 @@ export function mountCli(app, directory, project, send = fetch) {
       true
     );
     if (!identity)
-      return res
-        .set('WWW-Authenticate', 'Bearer')
-        .status(401)
-        .json({ error: 'unauthorized' });
+      return res.set('WWW-Authenticate', 'Bearer').status(401).json({
+        error:
+          'Missing or invalid CLI bearer. Ask the hub owner for a registered credential.'
+      });
     const { actor, tools } = identity;
     const target = req.originalUrl;
     const path = target.split('?')[0];
@@ -88,7 +88,11 @@ export function mountCli(app, directory, project, send = fetch) {
         route.pattern.test(req.method + ' ' + path.slice(prefix.length))
       )?.operation;
     if (!operation || !tools.includes(operation))
-      return res.status(403).json({ error: 'forbidden' });
+      return res.status(403).json({
+        error: operation
+          ? 'Ask the hub owner to grant CLI scope ' + operation
+          : 'Unsupported CLI route. Delete and sweep are disabled.'
+      });
     const stamps = req.headersDistinct['bd-project-id'];
     if (stamps && (stamps.length !== 1 || stamps[0] !== project))
       return res.status(400).json({ error: 'project mismatch' });

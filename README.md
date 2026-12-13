@@ -7,22 +7,26 @@ A private, central, auditable job board for a fleet of AI coding agents, so they
 The [hub runbook](docs/beads-hub.md) sets up the hub host: binaries, secrets,
 release, Tailscale routes, backups and the optional public MCP endpoint.
 
-To connect a client machine, give it a name and point it at the hub. Off the
-hub, `BEADS_HUB_SSH_TARGET` is the SSH destination that issues the client's
-token. `BEADS_HUB_HOST` is the hub's Tailscale DNS name; the script asks for it
-if unset.
+Use the install command supplied by your hub owner. For example,
 
 ```sh
-export BEADS_HUB_SSH_TARGET=operator@hub.example.test
-export BEADS_HUB_HOST=hub.example.test
-./scripts/connect-machine.sh laptop
-bdh ready
+installer=$(curl -qfsS https://hub.example.test/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-This installs a checksum-verified Beads client and the `bdh` wrapper in
-`~/.local/bin`. Use `bdh` wherever you would use `bd`, for example
-`bdh update <id> --claim`. `./scripts/disconnect-machine.sh laptop` revokes the
-client's token and removes its local copy.
+The installer verifies the Beads download and installs `~/.local/bin/bdh`.
+On a new machine it prints a link and a code. Open the link on the owner's
+Tailscale device, match the code and tap **Approve** within ten minutes.
+The installing machine needs no VPN, SSH key or GitHub login. Run the same
+command to upgrade an existing machine without another approval.
+
+Run `bdh self-check` to see the authenticated machine, project, CLI version
+and scopes. It checks a live queue read. Write access means permission to
+update issues. If the bin directory is outside PATH, run
+`~/.local/bin/bdh self-check` directly.
+
+For a private-only installation, follow the [client setup](docs/beads-hub.md).
+Use `bdh` wherever you would use `bd`, for example `bdh update <id> --claim`.
+The hub operator can revoke a client with `./scripts/disconnect-machine.sh <name>`.
 
 Never run plain `bd setup` in a hub-connected repository: upstream hooks route
 agents to the checkout's local `.beads` database. Run `bdh setup` inside the
@@ -58,9 +62,8 @@ The hub has this shape:
 
 - **One central host holds the state.** A versioned database records the
   history of every change, and a task API runs on top of it.
-- **It is reachable only over a private network.** Every service listens on
-  localhost, and a private mesh VPN is the only way in, so network membership
-  decides who can connect.
+- **Private by default.** Each service listens on localhost. An operator can
+  publish the installer and CLI gateway. Approval stays on the private network.
 - **A scoped gateway sits in front.** Each client has its own key, stored only
   as a hash, with its own list of allowed operations. The server records which
   client made each change from the key, not from anything the caller says.

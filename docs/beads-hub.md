@@ -329,3 +329,34 @@ services can set `BEADS_CALLER` and optionally `BEADS_CALLER_SESSION`. Set these
 explicitly when launching one agent inside another. Existing issues claimed with
 `bdh update ID --claim` record `metadata.claimed_via`; machine lease ownership
 is unchanged. Read attribution with `bdh show ID --json`.
+
+## Optional public CLI installation
+
+Reserve Funnel port 443 for either this installer or the OAuth MCP service. Keep
+Serve port 10000 private and mapped to 127.0.0.1 port 18133. Only Tailscale
+Serve may supply the Tailscale-User-Login header there. Trust local processes on
+the hub accordingly. Never forward a public proxy to that port.
+
+Create a mode 0600 `~/.config/beads-hub/enroll.json` with the hub DNS name and
+the owner's exact Tailscale login. Initialize `cli.json` to `{}` with mode 0600
+only if it does not exist. Deploy normally, then enable the separate listener.
+
+```json
+{ "host": "hub.example.test", "owner": "operator@example.test" }
+```
+
+```sh
+tailscale funnel --bg --https=443 http://127.0.0.1:18135
+```
+
+Give clients the command in the README with your HTTPS host substituted. The
+client needs Bash, curl, tar and standard macOS or Linux utilities on arm64 or
+x86-64. Python 3 enables attribution helpers. Node runs setup hooks. The client
+generates its own key. Only its digest enters the approval queue. Links expire
+after ten minutes or on gateway restart. The owner checks the code on a
+signed-in tailnet device before approving the new client. An interrupted install
+can resume with the same key. Revoke on the hub using
+`scripts/disconnect-machine.sh <client-name>` and remove the corresponding
+gateway token on the client before enrolling again. To disable public CLI
+access, turn off the 443 Funnel, move enroll.json aside and restart the
+automation service. Existing private access remains available.
