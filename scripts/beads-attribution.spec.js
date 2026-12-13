@@ -50,6 +50,41 @@ test('other commands are unchanged', () => {
   ]);
 });
 
+test('every command passes the native error exit code through (hub-8yz.4)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bdh-'));
+  const fake = join(dir, 'bd');
+  // Fail every call, including the claim path's follow-up reads.
+  writeFileSync(fake, '#!/bin/sh\necho "Error: fake failure" >&2\nexit 3\n', {
+    mode: 0o755
+  });
+  const commands = [
+    ['show', 'hub-missing'],
+    ['update', 'hub-missing', '--status', 'bogus'],
+    ['update', 'hub-missing', '--claim'],
+    ['ready', '--json'],
+    ['list', '--status', 'bogus'],
+    ['search', 'nothing'],
+    ['create', 'title', '--acceptance', 'done'],
+    ['close', 'hub-missing', '--reason', 'x']
+  ];
+  try {
+    for (const args of commands) {
+      let status = 0;
+      try {
+        execFileSync('python3', [script, fake, ...args], {
+          env: { ...process.env, BEADS_HUB_MACHINE: 'test', BEADS_DIR: dir },
+          stdio: 'pipe'
+        });
+      } catch (error) {
+        status = /** @type {{ status: number }} */ (error).status;
+      }
+      assert.notEqual(status, 0, `bdh ${args.join(' ')} exited 0 on error`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 /** @param {string} source */
 function python(source) {
   return execFileSync(
