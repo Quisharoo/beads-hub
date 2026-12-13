@@ -3,18 +3,17 @@
 Beads tracks shared agent tasks. The hub keeps its database outside the
 checkout.
 
-| Loopback listener | Service                | Ingress                |
-| ----------------- | ---------------------- | ---------------------- |
-| 18130             | Dolt SQL               | Tailnet TCP on 13306   |
-| 18131             | Beads v1.3.4 HTTP      | Tailnet HTTPS on 10000 |
-| 18132             | MCP and OAuth          | Funnel HTTPS on 443    |
-| 18133             | Scoped automation HTTP | Tailnet HTTPS on 10443 |
+| Loopback listener | Service            | Ingress                          |
+| ----------------- | ------------------ | -------------------------------- |
+| 18130             | Dolt SQL           | Tailnet TCP on 13306             |
+| 18131             | Beads v1.3.4 HTTP  | None                             |
+| 18132             | MCP and OAuth      | Funnel HTTPS on 443              |
+| 18133             | CLI and automation | Tailnet HTTPS on 10000 and 10443 |
 
-Core tokens grant every upstream operation, including delete and sweep. CLI
-actors are caller asserted. Restrict core access to trusted CLI clients with
-tailnet grants. Use the automation gateway for scoped access and authenticated
-attribution. The Dolt route is for the read-only `beads_ro` user; root stays
-loopback-only.
+Keep core credentials on the hub. Only the gateway and an optional local
+break-glass operator need one. Both HTTPS ports terminate at the gateway. The
+CLI and automation APIs have separate token registries and scopes. The Dolt
+route is for the read-only `beads_ro` user; root stays loopback-only.
 
 ## Release constraints
 
@@ -78,7 +77,6 @@ dependencies from `hub/package-lock.json`.
    | Credential                      | Destination                                                                                   |
    | ------------------------------- | --------------------------------------------------------------------------------------------- |
    | `BEADS_HUB_GATEWAY_TOKEN`       | `gateway-token` and one line in `core-tokens`                                                 |
-   | `BEADS_HUB_CLI_<CLIENT>`        | One line per trusted CLI client in `core-tokens`                                              |
    | `BEADS_HUB_AUTOMATION_<CLIENT>` | Deliver to that client, store only the SHA-256 digest and its tool scope in `automation.json` |
 
    Use [automation.json.example](../hub/automation.json.example). Generate each
@@ -107,7 +105,7 @@ dependencies from `hub/package-lock.json`.
    `sudo -n` because the unprivileged user lacked permission.
 
    ```bash
-   sudo -n tailscale serve --bg --https=10000 http://127.0.0.1:18131
+   sudo -n tailscale serve --bg --https=10000 http://127.0.0.1:18133
    sudo -n tailscale serve --bg --https=10443 http://127.0.0.1:18133
    tailscale serve status
    ```
@@ -176,32 +174,41 @@ relies on Tailscale Serve/Funnel replacing `X-Forwarded-For` with the source IP,
 so keep direct access to the loopback listener restricted to trusted code on the
 host.
 
+## Upgrading an existing hub
+
+Before switching releases, disable any retired browser unit with
+`systemctl --user disable --now beads-hub-board.service`, remove its unit file
+from `~/.config/systemd/user`, run `systemctl --user daemon-reload` and remove
+its Serve route after verifying the destination. Retire its token.
+
+Stage a fresh 32-byte hex bearer on each client in
+`~/.config/beads-hub/<name>.gateway.token` (0600). In the hub's 0600 `cli.json`,
+use one entry per machine keyed by name, with `sha256` (digest of the bearer
+without the newline) and `tools` (allowed operation names from `hub/cli.js`,
+including `context`). The installer registers these automatically on new setups.
+Reinstalling preserves restricted scopes. Use `previous_sha256` temporarily for
+the old credential during a live rotation. Optionally pin running legacy
+heartbeat workers with a `holders` map from issue ID to the existing full
+machine-qualified holder. Remove pins when leases end.
+
+Test the new credentials through 10443 before redirecting 10000 to 18133.
+Reconnect and check every client, including active claims. Only then remove old
+client entries from `core-tokens`, drop previous digests and retire old client
+files. Never restore direct Serve access to core during rollback. Use a
+gateway-capable release. CLI writes get their actor or comment author from the
+machine token. Lease operations can additionally identify concurrent sessions
+within that machine. Metadata is descriptive, not proof of identity. Issue
+delete and sweep have no gateway routes.
+
 ## CLI and automation clients
 
-Use the checksum-verified
-[v1.4.0-rc.4 CLI](https://github.com/gastownhall/beads/releases/tag/v1.4.0-rc.4)
-or a later client verified against this server. The v1.3.4 CLI lacks `connect`.
-Set up the client outside all repository worktrees.
-
-```bash
-client="$HOME/.local/share/beads-hub/client"
-install -d -m 700 "$client"
-git -C "$client" init -q
-export BEADS_DIR="$client/.beads"
-export BEADS_ACTOR=codex-your-pane
-export BD_BACKUP_ENABLED=0
-hub_dns_name='REPLACE_WITH_TAILNET_DNS_NAME'
-export BEADS_HTTP_TOKEN_COMMAND="$hub_dns_name:10000=/absolute/path/to/token-helper"
-(cd "$client" && bd connect "https://$hub_dns_name:10000" --expect-project-id '<hub-project-id>')
-bd ready
-```
-
-The token helper prints only the client bearer. Set a distinct actor per
-parallel pane. Assign a specific issue with
-`bd update <id> --status in_progress --assignee <client-name>`, record decisions
-and PR links with `bd comments add <id> "<note>"`, and close with
-`bd close <id> --reason "<outcome>"`. Use `npm run hub:status` for the queue and
-PRs. Set `BD_BIN` if your verified CLI is installed under another name. Its
+Set `BEADS_HUB_SSH_TARGET` and `BEADS_HUB_HOST`, then run
+`scripts/connect-machine.sh <name>` and `bdh ready`. The wrapper pins the
+project and uses the machine's gateway token. Assign a specific issue with
+`bdh update <id> --status in_progress --assignee <client-name>`, record
+decisions and PR links with `bdh comments add <id> "<note>"`, and close with
+`bdh close <id> --reason "<outcome>"`. Use `npm run hub:status` for the queue
+and PRs. Set `BD_BIN` if your verified CLI is installed under another name. Its
 blocked section shows explicitly blocked issues. Ready work excludes issues with
 active dependencies. Automation sends JSON and its bearer to
 `https://<hub-dns-name>:10443/tools/<tool>` via POST. For example,
@@ -276,10 +283,10 @@ to endpoints listed in `B9S_TRUSTED_DOLT_ENDPOINTS`, so set that to
 ## Revocation and recovery
 
 Replace `automation.json` atomically with the revoked entry removed. The gateway
-reads it for every request. Atomically remove a CLI token from `core-tokens`,
-keeping the gateway token. Beads reloads within about a second and retains the
-last valid non-empty file. For OAuth, disconnect the connector and revoke the
-GitHub OAuth App grant to invalidate its GitHub sessions.
+reads both registries for every request. Revoke a CLI machine with
+`scripts/disconnect-machine.sh <name>` or atomically remove its entire
+`cli.json` entry. For OAuth, disconnect the connector and revoke the GitHub
+OAuth App grant to invalidate its GitHub sessions.
 
 In `~/.local/state/beads-hub/dolt/beads_hub`, inspect `dolt log` and
 `dolt diff <parent> <commit>`. Correlate issue history with the gateway journal.

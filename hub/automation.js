@@ -8,14 +8,20 @@ import { ACTOR, ToolError, invokeTool, isTool } from './tools.js';
 
 const RULE = z.object({
   sha256: z.string().regex(/^[a-f\d]{64}$/),
-  tools: z.array(z.string())
+  tools: z.array(z.string()),
+  previous_sha256: z
+    .string()
+    .regex(/^[a-f\d]{64}$/)
+    .optional(),
+  holders: z.record(z.string(), z.string()).optional()
 });
 
 /**
  * @param {string} file
  * @param {string | undefined} token
+ * @param {boolean} [rotation]
  */
-async function authenticate(file, token) {
+export async function authenticate(file, token, rotation = false) {
   if (!token || token.length < 32) {
     return;
   }
@@ -26,7 +32,7 @@ async function authenticate(file, token) {
       .record(z.string(), z.unknown())
       .parse(JSON.parse(await readFile(file, 'utf8')));
   } catch {
-    console.error('automation_registry_unavailable');
+    console.error('gateway_registry_unavailable');
     return;
   }
   for (const [actor, entry] of Object.entries(registry)) {
@@ -34,9 +40,15 @@ async function authenticate(file, token) {
     if (
       ACTOR.test(actor) &&
       rule.success &&
-      timingSafeEqual(Buffer.from(rule.data.sha256, 'hex'), digest)
+      (timingSafeEqual(Buffer.from(rule.data.sha256, 'hex'), digest) ||
+        (rotation &&
+          rule.data.previous_sha256 &&
+          timingSafeEqual(
+            Buffer.from(rule.data.previous_sha256, 'hex'),
+            digest
+          )))
     ) {
-      return { actor, tools: rule.data.tools };
+      return { actor, ...rule.data };
     }
   }
 }

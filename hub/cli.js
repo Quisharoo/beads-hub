@@ -1,0 +1,219 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { z } from 'zod';
+import { authenticate } from './automation.js';
+import { bearerToken } from './http.js';
+
+/** @import { Express } from 'express' */
+
+// Match the raw request target before URL normalization. No wildcard proxy.
+const key = '[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}';
+const routes = Object.entries({
+  'GET context': 'context',
+  'GET ready': 'ready.list',
+  'GET ready:count': 'ready.count',
+  'GET stats': 'stats.get',
+  'GET issues': 'issues.list',
+  'GET issues:query': 'issues.query',
+  'GET issues:count': 'issues.count',
+  'GET issues/{}': 'issues.get',
+  'GET issues/{}/related': 'issues.related',
+  'GET dependencies': 'dependencies.list',
+  'GET dependencies:count': 'dependencies.count',
+  'GET dependencies/blocking': 'dependencies.blocking',
+  'GET dependencies/tree': 'dependencies.tree',
+  'GET dependencies/cycles': 'dependencies.cycles',
+  'GET config': 'config.list',
+  'GET config/{}': 'config.get',
+  'GET memories': 'memories.list',
+  'GET memories/{}': 'memories.get',
+  'GET events:watch': 'events.watch',
+  'GET events': 'events.list',
+  'POST memories': 'memories.remember',
+  'POST issues': 'issues.create',
+  'PATCH issues/{}': 'issues.update',
+  'POST issues/{}/comments': 'issues.addComment',
+  'POST issues/{}:claim': 'issues.claim',
+  'POST issues/{}:heartbeat': 'issues.heartbeat',
+  'POST issues/{}:release': 'issues.release',
+  'POST issues/{}:close': 'issues.close',
+  'POST issues/{}:reopen': 'issues.reopen',
+  'POST issues/{}:casMetadata': 'issues.casMetadata',
+  'POST issues:claimNext': 'issues.claimNext',
+  'POST issues:batchClose': 'issues.batchClose',
+  'POST issues:batchCreate': 'issues.batchCreate',
+  'POST issues:batchApply': 'issues.batchApply',
+  'POST dependencies:add': 'dependencies.add',
+  'POST dependencies:remove': 'dependencies.remove'
+}).map(([pattern, operation]) => ({
+  pattern: new RegExp('^' + pattern.replace('{}', key) + '$'),
+  operation
+}));
+
+const payload = z.record(z.string(), z.unknown());
+const prefix = '/v0/beads/';
+
+/**
+ * @param {Express} app
+ * @param {string} directory
+ * @param {string} project
+ * @param {typeof fetch} [send]
+ */
+export function mountCli(app, directory, project, send = fetch) {
+  app.use('/v0/beads', async (req, res) => {
+    const credential =
+      /^([a-f0-9]{64})(?:\.(codex|claude|grok|agy|shell)\.([a-f0-9]{64}))?$/.exec(
+        bearerToken(req) ?? ''
+      );
+    const identity = await authenticate(
+      join(directory, 'cli.json'),
+      credential?.[1],
+      true
+    );
+    if (!identity)
+      return res
+        .set('WWW-Authenticate', 'Bearer')
+        .status(401)
+        .json({ error: 'unauthorized' });
+    const { actor, tools } = identity;
+    const target = req.originalUrl;
+    const path = target.split('?')[0];
+    const operation =
+      path.startsWith(prefix) &&
+      !target.includes('#') &&
+      routes.find((route) =>
+        route.pattern.test(req.method + ' ' + path.slice(prefix.length))
+      )?.operation;
+    if (!operation || !tools.includes(operation))
+      return res.status(403).json({ error: 'forbidden' });
+    const stamps = req.headersDistinct['bd-project-id'];
+    if (stamps && (stamps.length !== 1 || stamps[0] !== project))
+      return res.status(400).json({ error: 'project mismatch' });
+    let body;
+    if (req.method !== 'GET') {
+      try {
+        const input = payload.parse(
+          JSON.parse(res.locals.raw_body.toString('utf8'))
+        );
+        // Remove ambiguous spellings instead of relying on the Go decoder's casing.
+        for (const field of Object.keys(input)) {
+          if (/^(actor|author)$/i.test(field)) delete input[field];
+        }
+        let holder = actor;
+        // A machine can run concurrent agents. Only lease operations carry the
+        // session qualifier. The authenticated machine owns the namespace.
+        if (
+          [
+            'issues.claim',
+            'issues.claimNext',
+            'issues.heartbeat',
+            'issues.release'
+          ].includes(operation)
+        ) {
+          if (credential?.[3]) {
+            holder +=
+              '/' +
+              credential[2] +
+              '/' +
+              createHash('sha256')
+                .update(credential[3])
+                .digest('hex')
+                .slice(0, 12);
+          } else if (operation === 'issues.heartbeat') {
+            // Already-running workers can only renew an operator-pinned prior lease.
+            const pinned =
+              identity.holders?.[
+                path.slice('/v0/beads/issues/'.length, -':heartbeat'.length)
+              ];
+            if (pinned?.startsWith(actor + '/')) holder = pinned;
+          }
+        }
+        if (operation === 'issues.addComment') input.author = actor;
+        else if (operation !== 'memories.remember') input.actor = holder;
+        body = JSON.stringify(input);
+      } catch {
+        return res.status(400).json({ error: 'invalid arguments' });
+      }
+    }
+    try {
+      const token = (
+        await readFile(join(directory, 'gateway-token'), 'utf8')
+      ).trim();
+      if (!token) throw new Error();
+      const streaming = operation === 'events.watch';
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      const result = await send('http://127.0.0.1:18131' + target, {
+        method: req.method,
+        body,
+        redirect: 'error',
+        signal: streaming
+          ? controller.signal
+          : AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+        headers: {
+          ...(streaming && req.headers['last-event-id']
+            ? { 'Last-Event-ID': String(req.headers['last-event-id']) }
+            : {}),
+          Authorization: 'Bearer ' + token,
+          'Bd-Project-Id': project,
+          'Content-Type': 'application/json'
+        }
+      });
+      console.info(
+        'actor=%s operation=%s upstream_status=%s',
+        actor,
+        operation,
+        result.status
+      );
+
+      res
+        .status(result.status)
+        .type(result.headers.get('content-type') ?? 'application/json');
+      if (streaming && result.ok && result.body) {
+        res.flushHeaders();
+        const check = setInterval(async () => {
+          const current = await authenticate(
+            join(directory, 'cli.json'),
+            credential?.[1],
+            true
+          );
+          if (current?.actor !== actor || !current.tools.includes(operation))
+            controller.abort();
+        }, 15000);
+        try {
+          await pipeline(
+            Readable.fromWeb(
+              /** @type {import('node:stream/web').ReadableStream<Uint8Array>} */ (
+                result.body
+              )
+            ),
+            res,
+            { signal: controller.signal }
+          );
+        } finally {
+          clearInterval(check);
+        }
+        return;
+      }
+      const data = await result.text();
+      if (operation === 'context' && result.ok) {
+        const context = JSON.parse(data);
+        context.capabilities = context.capabilities.filter(
+          /** @param {string} item */ (item) =>
+            item === 'project.enforce' ||
+            (tools.includes(item) && routes.some((r) => r.operation === item))
+        );
+        return res.json(context);
+      }
+      return res.end(data);
+    } catch {
+      if (res.headersSent || res.destroyed) return res.destroy();
+      return res
+        .status(503)
+        .json({ error: 'Beads unavailable. Check before retrying a write.' });
+    }
+  });
+}

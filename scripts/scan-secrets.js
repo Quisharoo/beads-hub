@@ -16,7 +16,7 @@ const RULES = [
 ];
 
 const PRIVATE_CONFIG =
-  /(?:^|\/)(?:deploy\.env|hub\.env|core-tokens|gateway-token|github-client-secret|oauth-signing-key|[^/]+\.(?:token|secret))$/;
+  /(?:^|\/)(?:deploy\.env|hub\.env|core-tokens|cli\.json|gateway-token|github-client-secret|oauth-signing-key|[^/]+\.(?:token|secret))$/;
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 const LOCAL_ADDRESSES = new Set(['127.0.0.1', '0.0.0.0']);
 const CREDENTIAL_ASSIGNMENT =
