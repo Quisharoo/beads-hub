@@ -28,35 +28,34 @@ async function main() {
     .object({ project_id: z.string() })
     .parse(JSON.parse(await readFile(metadata, 'utf8')));
   const gateway = createGateway(directory, project_id);
+  let household;
+  if (
+    (mode === 'automation' || process.env.BEADS_PUBLIC_HOUSEHOLD === '1') &&
+    existsSync(join(directory, 'household.json'))
+  ) {
+    const home = z
+      .object({
+        project_id: z.uuid(),
+        dolt_database: z.literal('beads_household'),
+        dolt_mode: z.literal('server'),
+        dolt_server_port: z.literal(18130)
+      })
+      .parse(
+        JSON.parse(
+          await readFile(join(state, 'household/.beads/metadata.json'), 'utf8')
+        )
+      );
+    if (home.project_id === project_id)
+      throw new Error('Duplicate board project');
+    household = createGateway(directory, home.project_id, 'household');
+  }
   if (mode === 'automation') {
     const app = createAutomationApp(
       gateway,
       join(directory, 'automation.json')
     );
-    if (existsSync(join(directory, 'household.json'))) {
-      const home = z
-        .object({
-          project_id: z.uuid(),
-          dolt_database: z.literal('beads_household'),
-          dolt_mode: z.literal('server'),
-          dolt_server_port: z.literal(18130)
-        })
-        .parse(
-          JSON.parse(
-            await readFile(
-              join(state, 'household/.beads/metadata.json'),
-              'utf8'
-            )
-          )
-        );
-      if (home.project_id === project_id)
-        throw new Error('Duplicate board project');
-      mountHousehold(
-        app,
-        createGateway(directory, home.project_id, 'household'),
-        join(directory, 'household.json')
-      );
-    }
+    if (household)
+      mountHousehold(app, household, join(directory, 'household.json'));
     mountCli(app, directory, project_id);
     const binary = join(homedir(), 'services/beads-hub/bin/bd');
     app.locals.coreVersion = execFileSync(binary, ['--version'], {
@@ -81,6 +80,7 @@ async function main() {
 
   const { createPublicApp } = await import('./public.js');
   const { app, close } = await createPublicApp(gateway, {
+    household,
     origin: process.env.BEADS_PUBLIC_URL ?? '',
     secret: (
       await readFile(join(directory, 'oauth-signing-key'), 'utf8')

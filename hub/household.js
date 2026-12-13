@@ -137,39 +137,54 @@ export function mountHousehold(app, gateway, file) {
       }
       return;
     }
-    await serveMcp(req, res, (server) => {
-      for (const name of allowed) {
-        const [description, inputSchema] = tools[name];
-        server.registerTool(
-          name,
-          {
-            description,
-            inputSchema,
-            annotations: {
-              readOnlyHint: name === 'list' || name === 'shopping_list',
-              destructiveHint: false,
-              openWorldHint: false
-            }
-          },
-          /**
-           * @param {unknown} input
-           * @returns {Promise<import('@modelcontextprotocol/sdk/types.js').CallToolResult>}
-           */
-          async (input) => {
-            try {
-              const result = await invoke(gateway, actor, name, input);
-              return {
-                content: [{ type: 'text', text: JSON.stringify(result) }]
-              };
-            } catch {
-              return {
-                isError: true,
-                content: [{ type: 'text', text: failure }]
-              };
-            }
-          }
-        );
-      }
-    });
+    await serveMcp(req, res, (server) =>
+      registerHousehold(server, gateway, actor, allowed)
+    );
   });
+}
+
+/**
+ * @param {import('@modelcontextprotocol/sdk/server/mcp.js').McpServer} server
+ * @param {Gateway} gateway
+ * @param {string} actor
+ * @param {Name[]} [allowed]
+ */
+export function registerHousehold(
+  server,
+  gateway,
+  actor,
+  allowed = /** @type {Name[]} */ (Object.keys(tools))
+) {
+  for (const name of allowed) {
+    const [description, inputSchema] = tools[name];
+    server.registerTool(
+      name,
+      {
+        description,
+        inputSchema,
+        annotations: {
+          readOnlyHint: name === 'list' || name === 'shopping_list',
+          destructiveHint: false,
+          openWorldHint: false
+        }
+      },
+      /**
+       * @param {unknown} input
+       * @returns {Promise<import('@modelcontextprotocol/sdk/types.js').CallToolResult>}
+       */
+      async (input) => {
+        try {
+          const result = await invoke(gateway, actor, name, input);
+          return {
+            content: [{ type: 'text', text: JSON.stringify(result) }]
+          };
+        } catch {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: failure }]
+          };
+        }
+      }
+    );
+  }
 }

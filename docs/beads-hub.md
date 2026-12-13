@@ -439,7 +439,16 @@ The tailnet gateway serves a second Beads database on a separate authenticated
 loopback core. Each board has its own registry. Grant a front door one fresh key
 per board. Use the same actor name across registries if needed. Never copy a key
 between boards. The server chooses the project, upstream token and actor.
-Household access needs no public listener, enrollment or OAuth changes.
+Tailnet household access needs no public listener, enrollment or OAuth changes.
+
+For optional owner-only ChatGPT access, provision this board first. Set
+`BEADS_PUBLIC_HOUSEHOLD=1` in the operator's `hub.env` and follow the public MCP
+release instructions. Use the same OAuth registration flow with
+`https://<host>/household/mcp`. Approve only a consent page naming the household
+board. This resource offers add, list, done, plan_meal and shopping_list. A
+token for one board cannot be used on the other. The work endpoint remains
+`/mcp`, including for clients that omit the resource at authorization. Remove
+the flag and restart the public service to withdraw the household route.
 
 Provision once on the service host with Dolt running. Check the new paths and
 database are unused. In a fresh Bash shell as the service user run

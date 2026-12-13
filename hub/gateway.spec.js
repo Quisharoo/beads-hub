@@ -23,6 +23,7 @@ const HEADERS = {
 };
 const ORIGIN = 'https://hub.example.test';
 const CALLBACK = 'https://client.example.test/callback';
+const HOME = ORIGIN + '/household/mcp';
 const RESOURCE = ORIGIN + '/mcp';
 
 /** @type {Gateway} */
@@ -289,6 +290,9 @@ const githubFetch = async () =>
 
 before(async () => {
   public_listener = await createPublicApp(gateway, {
+    household: async () => ({
+      items: [{ id: 'home-1', title: 'Milk', status: 'open' }]
+    }),
     origin: ORIGIN,
     secret: randomBytes(32).toString('hex'),
     github_client_id: 'fixture-client',
@@ -356,8 +360,11 @@ test('refuses registration for a redirect outside the operator allowlist', async
   assert.equal(response.status, 400);
 });
 
-/** @param {boolean} [with_resource] */
-async function authorize(with_resource = true) {
+/**
+ * @param {boolean} [with_resource]
+ * @param {string} [resource]
+ */
+async function authorize(with_resource = true, resource = RESOURCE) {
   const proof = randomBytes(32).toString('base64url');
   const response = await fetch(public_base + '/auth/oauth2/register', {
     method: 'POST',
@@ -381,7 +388,7 @@ async function authorize(with_resource = true) {
     scope: 'beads offline_access'
   });
   if (with_resource) {
-    query.set('resource', RESOURCE);
+    query.set('resource', resource);
   }
   const first = await fetch(public_base + '/auth/oauth2/authorize?' + query, {
     redirect: 'manual',
@@ -432,6 +439,11 @@ async function authorize(with_resource = true) {
   if (redirect.pathname !== '/oauth/consent') {
     return { redirect, client_id, proof };
   }
+  const page = await fetch(public_base + redirect.pathname + redirect.search);
+  assert.match(
+    await page.text(),
+    resource === HOME ? /household board/ : /work board/
+  );
   const session = (callback.headers['set-cookie'] ?? [])
     .map((value) => value.split(';')[0])
     .join('; ');
@@ -467,11 +479,11 @@ test('requires GitHub owner identity before authorizing a connector', async (t) 
 
 /**
  * @param {Awaited<ReturnType<typeof authorize>>} flow
- * @param {{proof?: string, with_resource?: boolean}} [options]
+ * @param {{proof?: string, with_resource?: boolean, resource?: string}} [options]
  */
 async function exchange(
   flow,
-  { proof = flow.proof, with_resource = true } = {}
+  { proof = flow.proof, with_resource = true, resource = RESOURCE } = {}
 ) {
   const { redirect, client_id } = flow;
   assert.equal(redirect.origin + redirect.pathname, CALLBACK, redirect.href);
@@ -486,7 +498,7 @@ async function exchange(
     code_verifier: proof
   });
   if (with_resource) {
-    body.set('resource', RESOURCE);
+    body.set('resource', resource);
   }
   return fetch(public_base + '/auth/oauth2/token', { method: 'POST', body });
 }
@@ -494,14 +506,84 @@ async function exchange(
 /**
  * @param {string} token
  * @param {object} message
+ * @param {string} [path]
  */
-function callMcp(token, message) {
-  return fetch(public_base + '/mcp', {
+function callMcp(token, message, path = '/mcp') {
+  return fetch(public_base + path, {
     method: 'POST',
     headers: { ...HEADERS, Authorization: `Bearer ${token}` },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...message })
   });
 }
+
+test('binds owner consent and tokens to one board', async (t) => {
+  mockGithubExchange(t);
+  const path = '/household/mcp';
+  const list = { method: 'tools/list' };
+  const discovery = '/.well-known/oauth-protected-resource' + path;
+  const challenge = await callMcp('invalid', list, path);
+  assert.equal(challenge.status, 401);
+  assert.equal(
+    challenge.headers.get('www-authenticate'),
+    `Bearer resource_metadata="${ORIGIN}${discovery}"`
+  );
+  assert.equal(
+    (await (await fetch(public_base + discovery)).json()).resource,
+    HOME
+  );
+  const work = await (await exchange(await authorize())).json();
+  assert.equal((await callMcp(work.access_token, list, path)).status, 401);
+  const wrong = await exchange(await authorize(true, HOME));
+  assert.equal(wrong.status, 400);
+  const flow = await authorize(true, HOME);
+  const token = await exchange(flow, { resource: HOME });
+  assert.equal(token.status, 200, await token.clone().text());
+  const { access_token, refresh_token } = await token.json();
+  assert.equal((await callMcp(access_token, list)).status, 401);
+  const result = await (await callMcp(access_token, list, path)).json();
+  assert.deepEqual(
+    result.result.tools.map(
+      /** @param {{name:string}} tool */ (tool) => tool.name
+    ),
+    ['add', 'list', 'done', 'plan_meal', 'shopping_list']
+  );
+  for (const name of ['list', 'show', 'done']) {
+    const reply = await (
+      await callMcp(
+        access_token,
+        {
+          method: 'tools/call',
+          params: { name, arguments: name === 'list' ? {} : { id: 'hub-1' } }
+        },
+        path
+      )
+    ).json();
+    if (name === 'list')
+      assert.equal(
+        JSON.parse(reply.result.content[0].text).items[0].id,
+        'home-1'
+      );
+    else assert(reply.error || reply.result.isError);
+  }
+  const refresh = await fetch(public_base + '/auth/oauth2/token', {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: flow.client_id,
+      refresh_token,
+      resource: RESOURCE
+    })
+  });
+  assert.equal(refresh.status, 400);
+  const mixed = await fetch(
+    public_base +
+      '/auth/oauth2/authorize?resource=' +
+      HOME +
+      '&resource=' +
+      RESOURCE
+  );
+  assert.equal(mixed.status, 400);
+});
 
 test('attributes authenticated MCP calls to the OAuth client', async (t) => {
   mockGithubExchange(t);
