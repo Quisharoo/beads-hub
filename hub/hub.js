@@ -66,7 +66,7 @@ async function main() {
       );
       if (settings.redirect_uris) {
         const { createPublicApp } = await import('./public.js');
-        await createPublicApp(gateway, {
+        const { grants } = await createPublicApp(gateway, {
           app: listener,
           custom,
           approval: listener.approval,
@@ -79,6 +79,7 @@ async function main() {
           labels: {},
           database_path: join(state, 'oauth/join.sqlite')
         });
+        listener.admin.attach(grants);
       }
       await once(
         createGatewayServer(listener).listen(18135, LOOPBACK),

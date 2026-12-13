@@ -553,3 +553,26 @@ space.json there and restart automation. Previously approved tools can become
 active again if restored. The normal backup includes a separate
 `beads_space_garden` snapshot. Older releases without space support cannot serve
 or back up additional spaces.
+
+## Approve on a phone
+
+On the owner's Tailscale device, bookmark `https://<host>:10000/admin`. The
+private Serve socket checks the original host and owner login. Form submissions
+also require the same origin. Keep port 10000 off Funnel.
+
+1. Open Phone alerts and select **Enable ntfy.sh** if you want to use that
+   external service. The hub creates a random topic in the private configuration
+   directory. Treat it as a password. Subscribe to that topic in the ntfy phone
+   app using ntfy.sh. Use **Send test alert** to check delivery.
+2. Open your bookmark for each alert. Match the 12 characters with the device
+   requesting access. Deny unfamiliar requests. Select the space and tools, then
+   approve. For OAuth, return to the requesting browser to finish.
+3. Expand an entry under Saved grants to review access. To revoke the whole
+   entry, tick the confirmation and press **Revoke**. The next request must
+   authenticate again. After concurrent registry changes, refresh and recheck.
+
+Alerts contain only a generic message, with no identity, link or code. The
+service can observe timing and source address. New requests share one alert per
+minute. Check the pending list directly if notifications fail. Provider
+acceptance does not confirm delivery to a phone. To disable alerts, move
+`ntfy-topic` outside the configuration directory and keep it private.

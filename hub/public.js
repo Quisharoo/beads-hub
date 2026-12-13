@@ -645,5 +645,25 @@ export async function createPublicApp(gateway, config) {
     mount('/household/mcp', config.household, registerHousehold);
   for (const space of config.custom ?? [])
     mount('/' + space.name + '/mcp', space.gateway, registerTools, space.tools);
-  return { app, close: () => database.close() };
+  /** @type {import('./admin.js').OAuthAdmin} */
+  const grants = {
+    list: () =>
+      database
+        .prepare('SELECT actor,audience,tools FROM hub_grants')
+        .all()
+        .map((row) => ({
+          kind: 'oauth',
+          actor: String(row.actor),
+          version: String(row.actor),
+          grants: {
+            [names.get(String(row.audience)) ?? 'inactive']: z
+              .array(z.string())
+              .parse(JSON.parse(String(row.tools)))
+          }
+        })),
+    revoke: (actor) =>
+      database.prepare('DELETE FROM hub_grants WHERE actor=?').run(actor)
+        .changes === 1
+  };
+  return { app, grants, close: () => database.close() };
 }
