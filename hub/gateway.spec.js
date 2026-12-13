@@ -69,7 +69,7 @@ async function automation(t, options, header_timeout) {
     JSON.stringify({
       ci: {
         sha256: createHash('sha256').update(bearer).digest('hex'),
-        tools: ['ready', 'claim', 'comment']
+        tools: ['ready', 'claim', 'comment', 'create']
       }
     })
   );
@@ -168,6 +168,25 @@ test('attributes a claim to the registry identity', async (t) => {
     method: 'POST',
     path: '/issues/hub-1:claim',
     body: { actor: 'ci' }
+  });
+});
+
+test('records the registry identity as the creator', async (t) => {
+  const { base, headers } = await automation(t);
+
+  const result = await fetch(base + '/tools/create', {
+    method: 'POST',
+    body: '{"title":"Review"}',
+    headers
+  });
+
+  assert.deepEqual(Reflect.get(await result.json(), 'body'), {
+    title: 'Review',
+    description: '',
+    issue_type: 'task',
+    priority: 2,
+    actor: 'ci',
+    owner: 'ci'
   });
 });
 

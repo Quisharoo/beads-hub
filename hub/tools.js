@@ -150,7 +150,7 @@ const TOOLS = Object.freeze({
     (input, actor) => ({
       method: 'POST',
       path: '/issues',
-      body: { ...input, actor }
+      body: { ...input, actor, owner: actor }
     })
   ),
   update: tool(

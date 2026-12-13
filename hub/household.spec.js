@@ -110,6 +110,7 @@ test('household HTTP and MCP share a revocable grant and cannot reach work', asy
       assert.equal(Reflect.get(req.body ?? {}, 'actor'), 'kitchen');
       assert.equal(req.path, '/issues:batchApply');
       const [write] = Reflect.get(req.body ?? {}, 'items');
+      if (write.create) assert.equal(write.create.owner, 'kitchen');
       if (name === 'plan_meal')
         assert.equal(write.create.description, meal.description);
       return {
