@@ -33,6 +33,7 @@ if [[ ! -f $config/core-tokens ]]; then
   hub=(ssh -o BatchMode=yes -- "$target")
 fi
 # Only the digest crosses SSH. Reconnects retain any narrower operator scope.
+pin_hub
 token_file="$config/$name.gateway.token"
 if [[ ! -e $token_file ]]; then
   openssl rand -hex 32 > "$stage/token"

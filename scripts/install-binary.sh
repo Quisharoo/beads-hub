@@ -1,3 +1,18 @@
+# A machine credential only goes to the hub that issued it.
+pin_hub() {
+  local pin="$config/issuer"
+  if compgen -G "$config/*.gateway.token" >/dev/null || [[ -f $config/enrolling.token ]]; then
+    if [[ -f $pin ]]; then
+      [[ $(cat "$pin") == "$host" ]] && return
+    elif grep -Eqs "https://${host//./\\.}([:/\"]|\$)" "$client/.beads/http_target.json"; then
+      printf '%s\n' "$host" > "$pin"
+      return
+    fi
+    echo "Nothing was sent to $host: the saved Beads credential is for a different or unknown hub. Ask the owner. For the same hub, write its DNS name to $pin. To change hubs, remove $config/*.token first." >&2
+    exit 1
+  fi
+  printf '%s\n' "$host" > "$pin"
+}
 version=$(cd "$client" && "$bin/bd-hub" --version 2>/dev/null) || version=
 if [[ ! $version =~ ^bd\ version\ 1\.4\.0-rc\.4([[:space:]]|$) ]]; then
   # SHA-256 digests from the official v1.4.0-rc.4 release assets.
