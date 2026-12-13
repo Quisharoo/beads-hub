@@ -61,10 +61,15 @@ export const cliTools = routes.map((route) => route.operation);
  * @param {unknown} value
  * @param {string} actor
  * @param {string} operation
+ * @param {string} [releaseHolder] Authenticated holder for the top-level release only.
  */
-function checkIdentity(value, actor, operation) {
+function checkIdentity(value, actor, operation, releaseHolder) {
   if (!value || typeof value !== 'object') return;
   for (const [key, field] of Object.entries(value)) {
+    // A conditional release can name only the session making the request.
+    // Forward the condition so core checks it atomically against the current claim.
+    if (releaseHolder && key === 'expected_assignee' && field === releaseHolder)
+      continue;
     const name = key.toUpperCase();
     // Native clients populate owner from Git and session from the environment.
     // Replace both with authenticated attribution even in batch envelopes.
@@ -147,7 +152,6 @@ export function mountCli(app, directory, project, send = fetch) {
         for (const field of Object.keys(input)) {
           if (/^(actor|author)$/i.test(field)) delete input[field];
         }
-        checkIdentity(input, actor, operation);
         let holder = actor;
         // A machine can run concurrent agents. Only lease operations carry the
         // session qualifier. The authenticated machine owns the namespace.
@@ -177,6 +181,12 @@ export function mountCli(app, directory, project, send = fetch) {
             if (pinned?.startsWith(actor + '/')) holder = pinned;
           }
         }
+        checkIdentity(
+          input,
+          actor,
+          operation,
+          operation === 'issues.release' ? holder : undefined
+        );
         if (operation === 'issues.addComment') input.author = actor;
         else if (operation !== 'memories.remember') input.actor = holder;
         body = JSON.stringify(input);
