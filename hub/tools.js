@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
+import { intakeProblem } from './intake.js';
 
 /** @import { CallToolResult } from '@modelcontextprotocol/sdk/types.js' */
 /** @import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js' */
@@ -144,14 +145,22 @@ const TOOLS = Object.freeze({
     {
       title: TITLE,
       description: DESCRIPTION.default(''),
+      acceptance_criteria: DESCRIPTION.describe(
+        'Done when: the observable outcome and what confirms it.'
+      ),
+      external_ref: z
+        .string()
+        .max(255)
+        .optional()
+        .describe('Evidence: source link or ID. Required for P0/P1.'),
       issue_type: ISSUE_TYPE.default('task'),
       priority: PRIORITY.default(2)
     },
-    (input, actor) => ({
-      method: 'POST',
-      path: '/issues',
-      body: { ...input, actor }
-    })
+    (input, actor) => {
+      const problem = intakeProblem(input);
+      if (problem) throw new ToolError(problem, 422);
+      return { method: 'POST', path: '/issues', body: { ...input, actor } };
+    }
   ),
   update: tool(
     'Update an issue using the revision returned by show.',

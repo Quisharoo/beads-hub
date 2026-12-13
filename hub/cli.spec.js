@@ -145,14 +145,17 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
   }
   assert.equal(hits, 0);
   for (const [path, body] of /** @type {const} */ ([
-    ['issues', { owner: 'other' }],
+    ['issues', { owner: 'other', acceptance_criteria: 'done' }],
     ['issues:batchClose', { session: 'other' }],
-    ['issues:batchCreate', { items: [{ owner: 'other' }] }],
+    [
+      'issues:batchCreate',
+      { items: [{ owner: 'other', acceptance_criteria: 'done' }] }
+    ],
     [
       'issues:batchApply',
       {
         items: [
-          { create: { owner: 'other' } },
+          { create: { owner: 'other', acceptance_criteria: 'done' } },
           { close: { session: 'other' } },
           { update: { patch: { owner: 'other' } } }
         ]
@@ -178,7 +181,11 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
         'POST',
         token,
         'workspace',
-        JSON.stringify({ owner: 'desk', metadata: { owner: 'other' } })
+        JSON.stringify({
+          owner: 'desk',
+          metadata: { owner: 'other' },
+          acceptance_criteria: 'done'
+        })
       )
     ).status,
     200
@@ -196,10 +203,75 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     (await (await call('issues?limit=5', 'GET')).json()).url,
     'http://127.0.0.1:18131/v0/beads/issues?limit=5'
   );
-  assert.deepEqual((await (await call('issues')).json()).body, {
-    actor: 'desk',
-    text: 'note'
-  });
+  assert.deepEqual(
+    (
+      await (
+        await call(
+          'issues',
+          'POST',
+          token,
+          'workspace',
+          '{"actor":"other","title":"t","acceptance_criteria":"done"}'
+        )
+      ).json()
+    ).body,
+    { actor: 'desk', title: 't', acceptance_criteria: 'done' }
+  );
+  const before = hits;
+  for (const [path, body, fix] of /** @type {const} */ ([
+    ['issues', { title: 't' }, /--acceptance/],
+    ['issues', { title: 't', acceptance_criteria: '  ' }, /--acceptance/],
+    [
+      'issues',
+      { title: 't', acceptance_criteria: 'done', priority: 1 },
+      /--external-ref/
+    ],
+    [
+      'issues',
+      { title: 't', acceptance_criteria: 'done', issue_type: 'bug' },
+      /steps to reproduce/
+    ],
+    ['issues:batchCreate', { items: [{ title: 't' }] }, /--acceptance/],
+    [
+      'issues:batchApply',
+      { items: [{ create: { title: 't' } }] },
+      /--acceptance/
+    ]
+  ])) {
+    const response = await call(
+      path,
+      'POST',
+      token,
+      'workspace',
+      JSON.stringify(body)
+    );
+    assert.equal(response.status, 422);
+    assert.equal(
+      response.headers.get('content-type'),
+      'application/problem+json; charset=utf-8'
+    );
+    assert.match((await response.json()).detail, fix);
+  }
+  assert.equal(hits, before, 'refused creates never reach core');
+  for (const body of [
+    {
+      title: 't',
+      acceptance_criteria: 'done',
+      priority: 1,
+      external_ref: 'sentry:1'
+    },
+    {
+      title: 't',
+      acceptance_criteria: 'done',
+      issue_type: 'bug',
+      description: 'steps'
+    }
+  ])
+    assert.equal(
+      (await call('issues', 'POST', token, 'workspace', JSON.stringify(body)))
+        .status,
+      200
+    );
   assert.deepEqual((await (await call('issues/job-1/comments')).json()).body, {
     author: 'desk',
     text: 'note'

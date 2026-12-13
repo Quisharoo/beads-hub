@@ -649,6 +649,34 @@ test('attributes authenticated MCP calls to the OAuth client', async (t) => {
   });
 });
 
+test('MCP create needs a done-when and P1 evidence before reaching core', async (t) => {
+  mockGithubExchange(t);
+  const flow = await authorize();
+  const response = await exchange(flow);
+  assert.equal(response.status, 200, await response.clone().text());
+  const { access_token } = await response.json();
+  /** @param {Record<string, unknown>} args */
+  const create = async (args) =>
+    (
+      await callMcp(access_token, {
+        method: 'tools/call',
+        params: { name: 'create', arguments: { title: 't', ...args } }
+      })
+    ).json();
+
+  const missing = await create({});
+  assert(missing.error || missing.result.isError);
+  assert.match(JSON.stringify(missing), /acceptance_criteria/);
+  const p1 = await create({ acceptance_criteria: 'done', priority: 1 });
+  assert(p1.result.isError);
+  assert.match(p1.result.content[0].text, /--external-ref/);
+  const ok = await create({ acceptance_criteria: 'done' });
+  assert.equal(
+    JSON.parse(ok.result.content[0].text).body.acceptance_criteria,
+    'done'
+  );
+});
+
 test('rejects an authorization code exchange with the wrong PKCE verifier', async (t) => {
   mockGithubExchange(t);
   const flow = await authorize();

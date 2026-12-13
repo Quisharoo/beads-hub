@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import { authenticate } from './automation.js';
 import { bearerToken } from './http.js';
+import { IntakeError, checkIntake } from './intake.js';
 
 /** @import { Express } from 'express' */
 
@@ -187,10 +188,18 @@ export function mountCli(app, directory, project, send = fetch) {
           operation,
           operation === 'issues.release' ? holder : undefined
         );
+        checkIntake(operation, input);
         if (operation === 'issues.addComment') input.author = actor;
         else if (operation !== 'memories.remember') input.actor = holder;
         body = JSON.stringify(input);
-      } catch {
+      } catch (error) {
+        // The native client prints only a problem document's detail.
+        if (error instanceof IntakeError)
+          return res.status(422).type('application/problem+json').json({
+            title: 'Issue is missing what an agent needs to finish it',
+            status: 422,
+            detail: error.message
+          });
         return res.status(400).json({ error: 'invalid arguments' });
       }
     }
