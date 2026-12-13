@@ -120,6 +120,9 @@ umask 077
 DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" config --global --add versioncheck.disabled true >/dev/null
 [[ $(DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" version 2>/dev/null) == 'dolt version 2.7.5' ]]
 config_files=(core-tokens gateway-token automation.json)
+if [[ -f $config/household.json ]]; then
+  config_files+=(household.json household-token)
+fi
 if [[ $option == --enable-public ]]; then
   config_files+=(hub.env github-client-secret oauth-signing-key)
 fi
@@ -190,6 +193,12 @@ switch_release() {
   for unit in "${all_units[@]}"; do
     install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
   done
+  unit=beads-hub-household.service
+  if [[ -f $root/$target/hub/units/$unit ]]; then
+    install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
+  else
+    rm -f -- "$units/$unit" || return
+  fi
   ln -sf "$target" "$stage/current" || return
   mv -Tf "$stage/current" "$root/current" || return
   systemctl --user daemon-reload
@@ -270,6 +279,15 @@ if [[ -f $config/enroll.json && ( $mode == deploy || -f $release/hub/enroll.js )
     printf '%s  %s\n' f147f2fc51f796a00bb75741b0f5ff66d0ef8387dd627fcebf0021b386ae109e "$stage/installer" | sha256sum --check
   fi
   [[ $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18135/v0/beads/context) == 401 ]]
+fi
+if [[ -f $config/household.json && -f $release/hub/household.js ]]; then
+  systemctl --user is-active --quiet beads-hub-household.service
+  {
+    printf 'header = "Authorization: Bearer %s"\n' "$(< "$config/household-token")"
+  } | curl --config - --retry 5 --retry-connrefused --retry-delay 1 -fsS \
+    'http://127.0.0.1:18136/v0/beads/ready?limit=1' >/dev/null
+  [[ $(curl -sS -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:18133/household/tools/list) == 401 ]]
+  [[ $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18133/household/mcp) == 401 ]]
 fi
 systemctl --user start "$backup_unit"
 systemctl --user enable "${services[@]}" "$timer"

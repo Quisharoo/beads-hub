@@ -31,14 +31,17 @@ export class ToolError extends Error {
 /**
  * @param {string} directory
  * @param {string} project_id
+ * @param {'work'|'household'} [board]
  * @returns {Gateway}
  */
-export function createGateway(directory, project_id) {
+export function createGateway(directory, project_id, board = 'work') {
+  const household = board === 'household';
+  const base = household ? 'http://127.0.0.1:18136' : 'http://127.0.0.1:18131';
   if (!project_id) {
     throw new Error('Beads project ID is required');
   }
   return async (name, actor, { method, path, params, body }) => {
-    const url = new URL('http://127.0.0.1:18131/v0/beads' + path);
+    const url = new URL(base + '/v0/beads' + path);
     for (const [key, value] of Object.entries(params ?? {})) {
       if (value !== undefined) {
         url.searchParams.set(key, String(value));
@@ -47,7 +50,10 @@ export function createGateway(directory, project_id) {
     let result;
     try {
       const token = (
-        await readFile(join(directory, 'gateway-token'), 'utf8')
+        await readFile(
+          join(directory, household ? 'household-token' : 'gateway-token'),
+          'utf8'
+        )
       ).trim();
       if (!token) {
         throw new Error('Empty gateway token');

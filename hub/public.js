@@ -4,14 +4,13 @@ import {
   oauthProviderAuthServerMetadata,
   verifyOAuthQueryParams
 } from '@better-auth/oauth-provider';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { betterAuth } from 'better-auth';
 import { createAuthEndpoint } from 'better-auth/api';
 import { getMigrations } from 'better-auth/db/migration';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { bearerToken, createGatewayApp } from './http.js';
+import { serveMcp } from './mcp.js';
 import { ACTOR, registerTools } from './tools.js';
 
 /**
@@ -475,37 +474,12 @@ export async function createPublicApp(gateway, config) {
         .json({ error: 'unauthorized' });
       return;
     }
-    if (request.method !== 'POST') {
-      response.set('Allow', 'POST').status(405).end();
-      return;
-    }
-
-    let body;
-    try {
-      body = JSON.parse(response.locals.raw_body.toString('utf8'));
-    } catch {
-      response.status(400).json({
-        jsonrpc: '2.0',
-        error: { code: -32700, message: 'Parse error' },
-        id: null
-      });
-      return;
-    }
-    const server = new McpServer({ name: 'Beads Hub', version: '1.0.0' });
     const actor = Object.hasOwn(config.labels, client_id)
       ? config.labels[client_id]
       : `oauth-${client_id}`;
-    registerTools(server, gateway, actor);
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-      enableJsonResponse: true
-    });
-    try {
-      await server.connect(transport);
-      await transport.handleRequest(request, response, body);
-    } finally {
-      await server.close();
-    }
+    await serveMcp(request, response, (server) =>
+      registerTools(server, gateway, actor)
+    );
   });
 
   return { app, close: () => database.close() };

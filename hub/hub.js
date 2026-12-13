@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,7 @@ import { z } from 'zod';
 import { createAutomationApp } from './automation.js';
 import { mountCli } from './cli.js';
 import { enrollment, identityRoute, listenPrivate } from './enroll.js';
+import { mountHousehold } from './household.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
 import { createGateway } from './tools.js';
 
@@ -31,6 +33,30 @@ async function main() {
       gateway,
       join(directory, 'automation.json')
     );
+    if (existsSync(join(directory, 'household.json'))) {
+      const home = z
+        .object({
+          project_id: z.uuid(),
+          dolt_database: z.literal('beads_household'),
+          dolt_mode: z.literal('server'),
+          dolt_server_port: z.literal(18130)
+        })
+        .parse(
+          JSON.parse(
+            await readFile(
+              join(state, 'household/.beads/metadata.json'),
+              'utf8'
+            )
+          )
+        );
+      if (home.project_id === project_id)
+        throw new Error('Duplicate board project');
+      mountHousehold(
+        app,
+        createGateway(directory, home.project_id, 'household'),
+        join(directory, 'household.json')
+      );
+    }
     mountCli(app, directory, project_id);
     const binary = join(homedir(), 'services/beads-hub/bin/bd');
     app.locals.coreVersion = execFileSync(binary, ['--version'], {

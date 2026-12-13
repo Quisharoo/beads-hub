@@ -1,7 +1,8 @@
 [Unit]
 Description=Beads Hub automation gateway
 Requires=beads-hub-core.service
-After=beads-hub-core.service
+Wants=beads-hub-household.service
+After=beads-hub-core.service beads-hub-household.service
 
 [Service]
 WorkingDirectory=%h/services/beads-hub/current
