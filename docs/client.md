@@ -21,6 +21,8 @@ Exit 75 means approval is pending. Show the owner the printed line, which holds
 the approval link and match code. Once they approve, run the same block again.
 Then check access with `bdh health`. Pick work with `bdh ready`, claim it with
 `bdh update <id> --claim` and finish with `bdh close <id> --reason "<outcome>"`.
+To hand off unfinished work, run `bdh unclaim <id>` in the claiming session.
+This stops its heartbeat and returns the task to open and unassigned.
 
 The installer requires curl, Python 3, Node.js, tar and sha256sum or shasum, on
 arm64 or x86-64 macOS or glibc Linux. Use a Debian-based container for the
@@ -121,7 +123,7 @@ export BEADS_HUB_HOST=hub.example.test
     curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' 220d6d37926d9bae6861ee6815c1f7926449e144544dff71d7049e02fa86a83b "$file" | "$@" -c -
+  printf '%s  %s\n' 8f66f96e44638b46fe34064b728c8a72b60afc4d8475d5091d00e12139c7a68b "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```

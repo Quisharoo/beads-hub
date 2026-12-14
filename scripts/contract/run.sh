@@ -9,7 +9,8 @@ set -euo pipefail
 core_bin=$1 client_bin=$2 dolt_bin=$3
 here=$(cd "$(dirname "$0")" && pwd)
 dolt_port=28130 core_port=28131 gateway_port=28132
-work=$(mktemp -d)
+# Core refuses workspaces under macOS /private/var/folders.
+work=$(mktemp -d "$HOME/beads-contract.XXXXXXXX")
 pids=()
 cleanup() {
   local status=$?
@@ -90,6 +91,17 @@ bd() {
     BEADS_HTTP_TOKEN=$lease \
     "$client_bin" "$@"
 }
+printf '%s' "$machine" > "$work/client/token"
+bdh_session() {
+  local caller=$1 session_enabled=1
+  shift
+  BEADS_DIR=$work/client/.beads BD_BACKUP_ENABLED=0 BD_NO_HOOKS=1 \
+    BEADS_CALLER=claude BEADS_CALLER_SESSION=$caller BEADS_HUB_MACHINE=ct \
+    BEADS_HUB_SESSION_TOKEN=$session_enabled BEADS_HUB_PROJECT=$project BEADS_HUB_TOKEN_FILE=$work/client/token \
+    BEADS_HUB_URL="http://127.0.0.1:$gateway_port" \
+    BEADS_HTTP_TOKEN_COMMAND="127.0.0.1:$gateway_port=cat '$work/client/token' && printf %s \$BEADS_HUB_LEASE" \
+    python3 "$here/../beads-attribution.py" "$client_bin" "$@"
+}
 failures=0
 check() {
   local name=$1; shift
@@ -110,6 +122,16 @@ refused 'create without acceptance names the fix' -- '--acceptance' \
   bd create 'no done-when' -d probe
 id=$(bd create 'work' -d probe --acceptance 'closed by the test' --json | jq -r .id || true)
 check 'create with acceptance' test -n "$id"
+check 'wrapper claim' bdh_session holder update "$id" --claim
+refused 'other session cannot unclaim' 'Cannot release' bdh_session other unclaim "$id"
+check 'holder can still heartbeat' bdh_session holder heartbeat "$id"
+locks=("$work/client/.beads/heartbeats/"*)
+check 'refusal preserves holder heartbeat' test -f "${locks[0]}"
+check 'holder can unclaim' bdh_session holder unclaim "$id"
+check 'release signals the worker' test ! -e "${locks[0]}"
+check 'released bead is open without owner or lease' jq -e \
+  '.[0] | .status == "open" and (.assignee // "") == "" and .lease_expires_at == null and .heartbeat_at == null' \
+  <<< "$(bd show "$id" --json)"
 check 'claim through update --claim' bd update "$id" --claim
 check 'heartbeat from the claiming session' bd heartbeat "$id"
 check 'comment on claimed work' bd comments add "$id" 'contract note'

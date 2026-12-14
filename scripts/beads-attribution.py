@@ -173,7 +173,7 @@ def heartbeat(binary, inherited_lock, pid, started, bead, activity=None):
     # exits, even if the foreground claim command has already returned.
     os.set_inheritable(inherited_lock, False)
     next_beat = time.monotonic()
-    while alive(pid, started) and active(activity):
+    while os.fstat(inherited_lock).st_nlink and alive(pid, started) and active(activity):
         if time.monotonic() >= next_beat:
             next_beat += HEARTBEAT_SECONDS
             try:
@@ -192,11 +192,46 @@ def heartbeat(binary, inherited_lock, pid, started, bead, activity=None):
         time.sleep(LIVENESS_SECONDS)
 
 
+def heartbeat_lock(bead):
+    key = digest(os.environ["BEADS_ACTOR"] + "\0" + bead)
+    return Path(os.environ["BEADS_DIR"]) / "heartbeats" / key
+
+
+def unclaim(bead, want_json):
+    # bd 1.4.0 calls UnclaimIssue on HTTP. Use core's atomic release instead.
+    env = os.environ
+    try:
+        token = Path(env["BEADS_HUB_TOKEN_FILE"]).read_text().strip()
+        headers = f"Authorization: Bearer {token}{env['BEADS_HUB_LEASE']}\n"
+        result = subprocess.run([
+            "curl", "-qsS", "--max-time", "20", "-H", "@-",
+            "-H", f"Bd-Project-Id: {env['BEADS_HUB_PROJECT']}",
+            "-H", "Content-Type: application/json",
+            "--data", json.dumps({"expected_assignee": env["BEADS_ACTOR"]}),
+            f"{env['BEADS_HUB_URL']}/v0/beads/issues/{bead}:release",
+        ], input=headers, text=True, stdout=subprocess.PIPE, check=True)
+        response = json.loads(result.stdout)
+        if response.get("changed") is not True:
+            print(f"Cannot release {bead}: {response.get('detail', 'check the claim holder and release scope')}", file=sys.stderr)
+            return 1
+        row = response["issue"]
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Cannot verify release of {bead}: {error}", file=sys.stderr)
+        return 1
+    # The detached worker observes its unlinked descriptor at the next liveness
+    # check. A new claim can lock a fresh inode immediately.
+    try:
+        heartbeat_lock(row["id"]).unlink(missing_ok=True)
+    except OSError as error:
+        print(f"Released, but could not signal heartbeat: {error}", file=sys.stderr)
+    print(json.dumps([row]) if want_json else f"✓ Unclaimed {row['id']}")
+    return 0
+
+
 def start_heartbeat(binary, process, row):
     state = Path(os.environ["BEADS_DIR"]) / "heartbeats"
     state.mkdir(mode=0o700, exist_ok=True)
-    key = digest(os.environ["BEADS_ACTOR"] + "\0" + row["id"])
-    fd = os.open(state / key, os.O_CREAT | os.O_RDWR, 0o600)
+    fd = os.open(heartbeat_lock(row["id"]), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -419,6 +454,10 @@ def main(machine, binary, args):
         if not closing_prior_claim(args, actor, pins):
             actor = f"{machine}/{tool}/{digest(nonce)}"
     os.environ["BEADS_ACTOR"] = actor
+    if args and args[0] == "unclaim" and os.environ.get("BEADS_HUB_SESSION_TOKEN"):
+        ids = [arg for arg in args[1:] if arg != "--json"]
+        if len(ids) == 1 and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", ids[0]):
+            return unclaim(ids[0], "--json" in args)
     args = shortcut(args)
     if args and args[0] == "wait":
         if any(arg in ("-h", "--help") for arg in args):
