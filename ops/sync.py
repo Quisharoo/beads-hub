@@ -27,7 +27,7 @@ CONFIG = Path(os.environ.get("OPS_CONFIG") or HOME / ".config/beads-hub/ops.json
 
 def configure(config):
     """Set the watched repos, projects and workflows from ops.json."""
-    global REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
+    global REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
     REPO = config["workflow_repo"]
     WORKFLOWS = tuple(config["workflows"])
     # Workflows that share one file and differ by run title (e.g. Coach eval modes).
@@ -38,8 +38,10 @@ def configure(config):
     # The owner's account, which agents share. Its PRs merge once required checks
     # pass, as that account, so post-merge workflows still run. Others wait.
     AUTO_MERGE_AUTHOR = config["auto_merge_author"]
-    # Repos where Codex reviews every PR: arming waits for that review to be clear.
+    # Repos where Codex reviews every PR; its verdict is the required status REVIEW_CHECK.
     REVIEWED_REPOS = tuple(config.get("reviewed_repos", ()))
+    # PR authors Codex never reviews (Dependabot): their status passes, saying so.
+    REVIEW_EXEMPT = tuple(config.get("review_exempt_authors", ()))
     SENTRY_ORG = config["sentry"]["org"]
     SENTRY_PROJECT = config["sentry"]["project"]
     SENTRY_SEARCHES = tuple(config["sentry"]["searches"])
@@ -374,24 +376,30 @@ def late_pushes(repo, existing):
 CODEX = "chatgpt-codex-connector"
 REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    reviewThreads(first: 100) { nodes { isResolved
+    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved
       comments(first: 1) { nodes { author { login } body } } } } } } }"""
 
 
-def review_blockers(repo, number):
-    """Why Codex's review keeps this PR from merging, or [] once it may.
-    Stopgap: hub-rb6k4 replaces it with a required check posted by the hub's app."""
+def review_blockers(repo, number, head):
+    """Why Codex's review of `head` keeps this PR from merging, or [] once it may."""
     comments = command("gh", "api", "--paginate", "--slurp",
                        f"repos/{repo}/issues/{number}/comments?per_page=100")
     states = [json.loads(match) for page in comments for comment in page
               if (comment.get("user") or {}).get("login", "").startswith(CODEX)
               for match in re.findall(r"codex-review-state:v1 (\{.*?\}) -->", comment.get("body") or "")]
-    if not states or (states[-1].get("code_review") or {}).get("status") != "completed":
+    review = (states[-1].get("code_review") or {}) if states else {}
+    if review.get("status") != "completed":
         return ["Codex review has not finished; it runs on open, or comment '@codex review'"]
+    if review.get("commit_sha") != head:
+        # A clear review of an earlier commit says nothing about what was pushed since.
+        return ["Codex review has not finished for the head commit; comment '@codex review'"]
     owner, name = repo.split("/")
     data = command("gh", "api", "graphql", "-f", f"query={REVIEW_THREADS}", "-F", f"owner={owner}",
                    "-F", f"name={name}", "-F", f"number={number}")
-    threads = data["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    page = data["data"]["repository"]["pullRequest"]["reviewThreads"]
+    if page["pageInfo"]["hasNextPage"]:
+        return ["over 100 review threads; ops-sync cannot see them all, so a person lands this PR"]
+    threads = page["nodes"]
     # Any open Codex thread blocks: matching its severity badge would fail open.
     open_findings = [thread for thread in threads if not thread["isResolved"]
                      for first in thread["comments"]["nodes"][:1]
@@ -400,27 +408,56 @@ def review_blockers(repo, number):
             if open_findings else [])
 
 
+REVIEW_CHECK = "codex-review"
+
+
+def review_status(repo, apply):
+    """Post Codex's verdict on every open PR's head as the required status
+    REVIEW_CHECK, so GitHub enforces it on every merge path (one owner)."""
+    prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200",
+                  "--json", "number,headRefOid,author")
+    # One status per commit: PRs sharing a head get the worst verdict among them.
+    verdicts = {}
+    for pr in prs:
+        sha, author = pr["headRefOid"], (pr.get("author") or {}).get("login", "")
+        if author in REVIEW_EXEMPT:
+            verdict = ("success", f"{author}: Codex does not review this author")
+        else:
+            blockers = review_blockers(repo, pr["number"], sha)
+            pending = blockers and blockers[0].startswith("Codex review has not finished")
+            verdict = (("pending" if pending else "failure") if blockers else "success",
+                       f"#{pr['number']}: {blockers[0]}" if blockers else "Codex review finished with no open threads")
+        verdicts.setdefault(sha, []).append((pr["number"], verdict))
+    rank = {"failure": 0, "pending": 1, "success": 2}
+    for sha, items in verdicts.items():
+        number, (state, description) = min(items, key=lambda item: rank[item[1][0]])
+        statuses = command("gh", "api", f"repos/{repo}/commits/{sha}/statuses?per_page=100")
+        current = next((item for item in statuses if item["context"] == REVIEW_CHECK), None)
+        if current and (current["state"], current["description"]) == (state, description[:140]):
+            continue
+        print(f"{repo}#{number}: {REVIEW_CHECK} {state}: {description}")
+        if apply:
+            command("gh", "api", "-X", "POST", f"repos/{repo}/statuses/{sha}", "-f", f"state={state}",
+                    "-f", f"context={REVIEW_CHECK}", "-f", f"description={description[:140]}",
+                    "-f", f"target_url=https://github.com/{repo}/pull/{number}")
+
+
 def auto_merge(repo, apply):
-    """Enable squash auto-merge on the owner's ready PRs once required checks
-    exist and Codex's review is clear; disable it when a finding appears."""
+    """Enable squash auto-merge on the owner's ready PRs. GitHub merges once the
+    required checks pass, Codex's review included in reviewed_repos."""
     # docs/decisions/0001: unattended landing only behind required checks.
-    if not required_checks(repo):
+    required = required_checks(repo)
+    if not required:
         raise RuntimeError(f"{repo} has no required checks on main; refusing to arm auto-merge. "
                            "Add a required check (org standard), or remove the repo from pr_repos.")
+    if repo in REVIEWED_REPOS and REVIEW_CHECK not in required:
+        raise RuntimeError(f"{repo} is in reviewed_repos but {REVIEW_CHECK} is not a required check on main; "
+                           f"refusing to arm auto-merge. Add {REVIEW_CHECK} to its required checks.")
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "--author", AUTO_MERGE_AUTHOR,
                   "-L", "200", "--json", "number,isDraft,autoMergeRequest")
     enabled = []
     for pr in prs:
-        if pr["isDraft"]:
-            continue
-        blockers = review_blockers(repo, pr["number"]) if repo in REVIEWED_REPOS else []
-        if blockers:
-            print(f"{repo}#{pr['number']}: not armed: {'; '.join(blockers)}")
-            if pr.get("autoMergeRequest") and apply:
-                error = arm(repo, pr["number"], disable=True)
-                print(f"{repo}#{pr['number']}: auto-merge {'disabled' if not error else 'not disabled: ' + error}")
-            continue
-        if pr.get("autoMergeRequest"):
+        if pr["isDraft"] or pr.get("autoMergeRequest"):
             continue
         # One PR that cannot be armed (closed meanwhile, conflicts) must not stop the rest.
         error = arm(repo, pr["number"]) if apply else None
@@ -432,10 +469,9 @@ def auto_merge(repo, apply):
     return enabled
 
 
-def arm(repo, number, disable=False):
-    """Enable (or disable) squash auto-merge; return gh's reason when it refuses (its errors carry no secrets)."""
-    result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo,
-                             *(["--disable-auto"] if disable else ["--auto", "--squash"])],
+def arm(repo, number):
+    """Enable squash auto-merge; return gh's reason when it refuses (its errors carry no secrets)."""
+    result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo, "--auto", "--squash"],
                             capture_output=True, text=True, timeout=55)
     if result.returncode:
         lines = [line for line in result.stderr.splitlines() if line.strip()]
@@ -654,6 +690,12 @@ def main():
             except Exception as error:
                 errors += 1
                 print(f"{name}: {type(error).__name__}: {error}", file=sys.stderr)
+        for repo in REVIEWED_REPOS:
+            try:
+                review_status(repo, args.apply)
+            except Exception as error:
+                errors += 1
+                print(f"{repo} {REVIEW_CHECK}: {type(error).__name__}: {error}", file=sys.stderr)
         for repo in PR_REPOS:
             try:
                 auto_merge(repo, args.apply)
