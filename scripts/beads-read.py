@@ -1,4 +1,5 @@
 """Keep common task searches usable on Beads HTTP backends without search."""
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import subprocess
@@ -54,10 +55,107 @@ def filtered_list(args):
     return forwarded + ["--limit=0", "--json"], query, titles, limit, output_json
 
 
+def timestamp(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def age(now, value):
+    if not value:
+        return "unknown"
+    try:
+        seconds = max(0, int((now - timestamp(value)).total_seconds()))
+    except (ValueError, TypeError, AttributeError):
+        return "unknown"
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+        if seconds >= size or size == 1:
+            return f"{seconds // size}{unit}"
+
+
+def timing(row, now):
+    parts = ["updated " + age(now, row.get("updated_at"))]
+    if row["status"] == "in_progress":
+        claim = (row.get("metadata") or {}).get("claimed_via")
+        if isinstance(claim, dict) and claim.get("at") and claim.get("holder") == row.get("assignee"):
+            parts.append("claimed " + age(now, claim["at"]))
+        else:
+            parts.append("started " + age(now, row.get("started_at")))
+        expiry = row.get("lease_expires_at")
+        if expiry:
+            parts.append("lease renewed " + age(now, row.get("heartbeat_at")))
+            if timestamp(expiry) <= now:
+                parts.append("EXPIRED")
+        else:
+            parts.append("no lease")
+    return "  [" + ", ".join(parts) + "]"
+
+
+def annotate(binary, args, output):
+    # Keep native tree ordering, parent lines, truncation notices and colours.
+    result = subprocess.run([binary, *args, "--json"], capture_output=True)
+    if result.returncode:
+        sys.stderr.buffer.write(result.stderr)
+        return result.returncode
+    now = datetime.now(timezone.utc)
+    by_id = {row["id"]: timing(row, now) for row in json.loads(result.stdout) or []}
+    for line in output.decode().splitlines():
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        match = re.search(r"\b[a-zA-Z0-9_]+-[a-zA-Z0-9.-]+\b", plain)
+        print(line + (by_id.get(match[0], "") if match else ""))
+    return 0
+
+
+def stale(binary, args):
+    import argparse
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("-d", "--days", type=int, default=30)
+    parser.add_argument("-n", "--limit", type=int, default=50)
+    parser.add_argument("-s", "--status")
+    parser.add_argument("--json", nargs="?", const="true", choices=("true", "false"))
+    options, flags = parser.parse_known_args(args)
+    if not 0 <= options.days <= 365000 or options.limit < 0:
+        parser.error("invalid days or limit")
+    if options.status:
+        flags.extend(["--status", options.status])
+    result = subprocess.run([binary, "list", "--all", "--limit=0", "--json", *flags],
+                            stdout=subprocess.PIPE)
+    if result.returncode:
+        return result.returncode
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=options.days)
+    statuses = {options.status} if options.status else {"open", "in_progress"}
+    rows = [row for row in json.loads(result.stdout) or []
+            if row["status"] in statuses and timestamp(row["updated_at"]) < cutoff]
+    rows.sort(key=lambda row: timestamp(row["updated_at"]))
+    if options.limit:
+        rows = rows[:options.limit]
+    if options.json == "true":
+        print(json.dumps(rows, indent=2))
+    elif not rows:
+        print("No stale issues.")
+    else:
+        for row in rows:
+            print(f"{row['id']} [P{row['priority']}] [{row['status']}] {row['title']}" + timing(row, now))
+    return 0
+
+
 def main(binary, args):
     # Native backends, invalid commands and unrelated failures keep their exact
     # output and exit status. Never interpret authentication errors as no hits.
     original = subprocess.run([binary, *args], capture_output=True)
+    if args[0] == "stale" and original.returncode:
+        error = original.stderr.decode(errors="replace")
+        try:
+            error += json.loads(original.stdout).get("error", "")
+        except (ValueError, AttributeError):
+            pass
+        if 'operation "GetStaleIssues" not supported by the http backend' in error:
+            return stale(binary, args[1:])
+    native = {"--json", "--format", "--help", "-h", "--long", "--quiet", "-q",
+              "--watch", "-w", "--count", "--dry-run", "--interactive", "--id-only"}
+    if (args[0] in ("list", "children") and not original.returncode and original.stdout
+            and not any(arg.split("=")[0] in native for arg in args)):
+        sys.stderr.buffer.write(original.stderr)
+        return annotate(binary, args, original.stdout)
     missing = re.search(rb'capability "issues\.list\.(?:search|title)" not advertised', original.stderr)
     parsed = filtered_list(args) if original.returncode and missing else None
     if parsed is None:
@@ -83,7 +181,8 @@ def main(binary, args):
         print(json.dumps(rows, indent=2))
     else:
         for row in rows:
-            print(f"{row['id']} [P{row['priority']}] [{row['issue_type']}] [{row['status']}] {row['title']}")
+            suffix = timing(row, datetime.now(timezone.utc)) if args[0] == "list" else ""
+            print(f"{row['id']} [P{row['priority']}] [{row['issue_type']}] [{row['status']}] {row['title']}" + suffix)
     return 0
 
 

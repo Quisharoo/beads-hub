@@ -266,8 +266,12 @@ def record_claim(binary, row, identity):
     lease = ("status", "assignee", "heartbeat_at", "lease_expires_at", "updated_at")
     if any(current.get(key) != row.get(key) for key in lease):
         raise ValueError("the lease changed")
-    if (current.get("metadata") or {}).get("claimed_via") == identity:
+    previous = (current.get("metadata") or {}).get("claimed_via") or {}
+    # started_at survives reassignment. Preserve the first lease timestamp on retries.
+    if isinstance(previous, dict) and previous.get("at") and previous.get("holder") == row.get("assignee"):
         return
+    if row.get("heartbeat_at") and row.get("assignee"):
+        identity = dict(identity, at=row["heartbeat_at"], holder=row["assignee"])
     result = subprocess.check_output([
         binary, "update", row["id"], "--if-revision", str(current["revision"]),
         "--metadata", json.dumps({"claimed_via": identity}), "--json",
@@ -470,7 +474,7 @@ def main(machine, binary, args):
             return 2
     if len(args) == 3 and args[0] == "--task-hook-claim":
         return hook_claim(binary, args[1], args[2], metadata, process)
-    if args and args[0] in ("search", "list"):
+    if args and args[0] in ("search", "list", "children", "stale"):
         read = Path(__file__).with_name("beads-read.py")
         os.execv(sys.executable, [sys.executable, str(read), binary, *args])
     if args and args[0] == "ready" and not any(

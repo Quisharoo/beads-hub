@@ -123,7 +123,7 @@ export BEADS_HUB_HOST=hub.example.test
     curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' 8f66f96e44638b46fe34064b728c8a72b60afc4d8475d5091d00e12139c7a68b "$file" | "$@" -c -
+  printf '%s  %s\n' 1d81f0eaa5977b8d34724b6514a7afda98720fef351bdd7d5a6934990571b453 "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```
