@@ -15,3 +15,13 @@
   release behavior with Node's test runner.
 - Run `npm run setup` and `npm run all` before handoff. The aggregate check
   includes the secret scan and hub tests.
+
+<!-- prettier-ignore-start -->
+Delegation principles: [the delegation manifesto](https://github.com/Quisharoo/delegation-manifesto).
+Enforce them with the strongest mechanism that fits (types, generated copies, behaviour tests), never a regex over source.
+When a breach slips through, the fix adds the check that would have caught it, and that check's failure names the principle and the fix.
+<!-- prettier-ignore-end -->
+
+## Review guidelines
+
+- A new second owner of an existing decision is a blocking finding.
