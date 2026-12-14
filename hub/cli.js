@@ -199,7 +199,10 @@ export function mountCli(app, directory, project, send = fetch) {
             'issues.claimNext',
             'issues.heartbeat',
             'issues.release'
-          ].includes(operation)
+          ].includes(operation) ||
+          // Core 1.4 claims inside an update (`bd update --claim`). It must hold
+          // the same session lease that heartbeat and release later name.
+          (operation === 'issues.update' && input.claim === true)
         ) {
           if (credential?.[3]) {
             holder +=

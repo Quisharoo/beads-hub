@@ -53,6 +53,14 @@ test('acceptance is required on every create envelope when enabled', () => {
     undefined
   );
   assert.equal(refusal(on, 'issues.update', { patch: {} }), undefined);
+  assert.equal(
+    refusal(on, 'issues.create', { title: 'g', issue_type: 'gate' }),
+    undefined
+  );
+  assert.equal(
+    refusal(on, 'issues.create', { title: 'g', await_type: 'human' }),
+    undefined
+  );
 });
 
 test('the tools gateway refuses a create without acceptance before core', async (t) => {
