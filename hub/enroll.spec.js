@@ -29,7 +29,7 @@ test('one-time enrollment separates public requests from owner consent', async (
   const file = join(directory, 'cli.json');
   await writeFile(file, '{}');
   const privateApp = createGatewayApp();
-  privateApp.locals.coreVersion = '1.3.4';
+  privateApp.locals.coreVersion = '1.4.0';
   let time = 0;
   const host = 'hub.example.test';
   const owner = 'operator@example.test';
@@ -105,7 +105,7 @@ test('one-time enrollment separates public requests from owner consent', async (
     join(bin, 'bd-hub'),
     `#!/bin/bash
 case $1 in
-  --version) echo "bd version 1.4.0-rc.4" ;;
+  --version) echo "bd version 1.4.0" ;;
   metrics) if [[ $2 == off ]]; then touch "$HOME/off"; else [[ -e $HOME/off ]] && echo 'Anonymous usage metrics: OFF'; fi ;;
   connect) [[ $HTTPS_PROXY == "$BEADS_HUB_PROXY" && -z \${NO_PROXY:-} ]] || exit 10; mkdir -p "$BEADS_DIR" ;;
   ready) exit 10 ;;
@@ -164,7 +164,7 @@ fi
 if [[ $out == */identity ]]; then
   if [[ -e $HOME/approved || -n \${EXPECTED_KEY:-} ]]; then echo 200; else echo 401; fi
 fi
-echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core=\${TEST_CORE:-1.3.4} client=\${TEST_RELEASE:-}" > "$out"
+echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core=\${TEST_CORE:-1.4.0} client=\${TEST_RELEASE:-}" > "$out"
 `,
     { mode: 0o700 }
   );
@@ -599,7 +599,7 @@ test('the hub serves its own join guide and owner conventions', async (t) => {
     JSON.stringify({ laptop: { sha256, tools: ['context'] } })
   );
   const privateApp = createGatewayApp();
-  privateApp.locals.coreVersion = '1.3.4';
+  privateApp.locals.coreVersion = '1.4.0';
   const app = enrollment(privateApp, directory, 'workspace', {
     host: 'hub.owner.test',
     owner: 'operator@example.test'

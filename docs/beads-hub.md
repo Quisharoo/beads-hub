@@ -6,7 +6,7 @@ checkout.
 | Loopback listener | Service            | Ingress                |
 | ----------------- | ------------------ | ---------------------- |
 | 18130             | Dolt SQL           | Tailnet TCP on 13306   |
-| 18131             | Beads v1.3.4 HTTP  | None                   |
+| 18131             | Beads v1.4.0 HTTP  | None                   |
 | 18132             | MCP and OAuth      | Funnel HTTPS on 443    |
 | 18133             | CLI and automation | Tailnet HTTPS on 10443 |
 | 18136             | Household HTTP     | None                   |
@@ -49,20 +49,19 @@ dependencies from `hub/package-lock.json`.
 ## Private first release
 
 1. Install verified Linux amd64
-   [Beads v1.3.4](https://github.com/gastownhall/beads/releases/tag/v1.3.4) and
+   [Beads v1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0) and
    [Dolt v2.7.5](https://github.com/dolthub/dolt/releases/tag/v2.7.5) binaries
    at `~/services/beads-hub/bin/bd` and `~/services/beads-hub/bin/dolt`. Verify
    the upstream checksums. Confirm Node.js 22.16+ (24 LTS recommended), npm, jq,
    curl, flock, patch, Go 1.26.5+ with toolchain downloads enabled and the
    systemd user manager are available. Release preparation installs the locked
    hub dependencies, runs the gateway tests, and builds the HTTP core from the
-   checksum-pinned Beads v1.3.4 source (`hub/prepare-core.sh`). The build adds
-   the HTTP heartbeat operation over the existing lease transaction
-   (`hub/core-heartbeat.patch`). The core units run `current/core/bd` and use
-   the same workspace, host allowlist and gateway token registry; the stock
-   `bin/bd` handles workspace initialization and administrative commands. Before
-   checking the pinned Dolt version, it disables update notices in the hub’s
-   isolated Dolt config under `~/.local/state/beads-hub/dolt-config`.
+   checksum-pinned Beads v1.4.0 source (`hub/prepare-core.sh`), unpatched. The
+   core units run `current/core/bd` and use the same workspace, host allowlist
+   and gateway token registry; the stock `bin/bd` handles workspace
+   initialization and administrative commands. Before checking the pinned Dolt
+   version, it disables update notices in the hub’s isolated Dolt config under
+   `~/.local/state/beads-hub/dolt-config`.
 2. Create `~/.config/beads-hub` mode 0700 on the hub host. Copy the structure of
    [deploy.env.example](../hub/deploy.env.example) to an operator-owned, mode
    0600 `~/.config/beads-hub/deploy.env`. Use literal assignments without quotes

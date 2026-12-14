@@ -115,7 +115,7 @@ exec 9>"$root/deploy.lock"
 flock -n 9
 umask 077
 
-[[ $("$root/bin/bd" --version) =~ ^bd\ version\ 1\.3\.4([[:space:]]|$) ]]
+[[ $("$root/bin/bd" --version) =~ ^bd\ version\ 1\.4\.0([[:space:]]|$) ]]
 # Dolt can append update notices to stdout, which breaks the exact version check.
 DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" config --global --add versioncheck.disabled true >/dev/null
 [[ $(DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" version 2>/dev/null) == 'dolt version 2.7.5' ]]

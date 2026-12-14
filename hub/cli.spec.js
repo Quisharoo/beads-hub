@@ -57,7 +57,14 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
       });
     if (String(url).endsWith('/context'))
       return Response.json({
-        capabilities: [...tools.slice(1), 'project.enforce', 'issues.close']
+        capabilities: [
+          ...tools.slice(1),
+          'project.enforce',
+          'issues.close',
+          'issues.create.gates',
+          'issues.close.gates',
+          'issues.arrivalSeq'
+        ]
       });
     if (init?.method === 'PATCH')
       return Response.json({ code: 'stale' }, { status: 409 });
@@ -188,9 +195,12 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     'data: ok\n\n'
   );
   const context = await (await call('context', 'GET')).json();
+  // A feature token passes only with its granted route: create is granted,
+  // close is not, and arrivalSeq extends no route.
   assert.deepEqual(context.capabilities, [
     ...tools.slice(1, -2),
-    'project.enforce'
+    'project.enforce',
+    'issues.create.gates'
   ]);
   assert.equal(
     (await (await call('issues?limit=5', 'GET')).json()).url,

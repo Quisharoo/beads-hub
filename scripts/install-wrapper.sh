@@ -80,8 +80,8 @@ if sys.argv[1]:
   core=${scopes##* core=}
   scopes=${scopes% core=*}
   read -r _ _ version _ <<< "$("$bin/bd-hub" --version)"
-  if [[ $core != 1.3.4 || $version != 1.4.0-rc.4 ]]; then
-    echo "version=mismatch core=$core client=$version expected=1.3.4/1.4.0-rc.4 Deploy the pinned hub and reinstall." >&2
+  if [[ $core != 1.4.0 || $version != 1.4.0 ]]; then
+    echo "version=mismatch core=$core client=$version expected=1.4.0/1.4.0 Deploy the pinned hub and reinstall." >&2
     exit 1
   fi
   metrics=$("$bin/bd-hub" metrics status)

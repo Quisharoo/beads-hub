@@ -14,18 +14,18 @@ pin_hub() {
   printf '%s\n' "$host" > "$pin"
 }
 version=$(cd "$client" && "$bin/bd-hub" --version 2>/dev/null) || version=
-if [[ ! $version =~ ^bd\ version\ 1\.4\.0-rc\.4([[:space:]]|$) ]]; then
-  # SHA-256 digests from the official v1.4.0-rc.4 release assets.
+if [[ ! $version =~ ^bd\ version\ 1\.4\.0([[:space:]]|$) ]]; then
+  # SHA-256 digests from the official v1.4.0 release assets.
   case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) platform=darwin_arm64; sha=1948043516832458f8cb06203acde618a7966c0f61176b2d4352e5b3dd5c3365 ;;
-    Linux-x86_64) platform=linux_amd64; sha=d4b7634583c533d88f23a56b155bda53b9fe0d975973cd278c1d7ea9863478e6 ;;
-    Darwin-x86_64) platform=darwin_amd64; sha=0334fe07603d0a0093f51b5f24e1c8d6519e4339190ea50d08e365a470b11072 ;;
-    Linux-aarch64|Linux-arm64) platform=linux_arm64; sha=78785a5b7a34f3f34631c2cd6b5b03296a0dbbe231864a51f58591ae45a5389f ;;
+    Darwin-arm64) platform=darwin_arm64; sha=2bb68c65ba44767c92c8958ad75faab36b0586da00825430c7fb0af252720039 ;;
+    Linux-x86_64) platform=linux_amd64; sha=aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d ;;
+    Darwin-x86_64) platform=darwin_amd64; sha=bbf73cc13c9c40ab5a298c47ad61166e36855b331689021ff25a10d4b22944d5 ;;
+    Linux-aarch64|Linux-arm64) platform=linux_arm64; sha=aeeb3adf3bec5d6d85a682d6e45db42f674d0f874e4dd17b8cc75047dd233ad0 ;;
     *) echo "Supported platforms are macOS and Linux on arm64 or amd64" >&2; exit 1 ;;
   esac
   if command -v sha256sum >/dev/null; then check=(sha256sum); else check=(shasum -a 256); fi
-  archive="beads_1.4.0-rc.4_${platform}.tar.gz"
-  curl -qfsSL --retry 2 --max-time 180 "https://github.com/gastownhall/beads/releases/download/v1.4.0-rc.4/$archive" -o "$stage/$archive" || { echo "Allow github.com and release-assets.githubusercontent.com on HTTPS and retry." >&2; exit 1; }
+  archive="beads_1.4.0_${platform}.tar.gz"
+  curl -qfsSL --retry 2 --max-time 180 "https://github.com/gastownhall/beads/releases/download/v1.4.0/$archive" -o "$stage/$archive" || { echo "Allow github.com and release-assets.githubusercontent.com on HTTPS and retry." >&2; exit 1; }
   (cd "$stage" && printf '%s  %s\n' "$sha" "$archive" | "${check[@]}" -c - && tar --no-same-owner -xzf "$archive" bd)
   install -m 755 "$stage/bd" "$bin/bd-hub"
 fi
