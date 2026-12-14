@@ -133,3 +133,53 @@ test('a failed deploy becomes a bead for agents with the log, once per commit', 
   assert.equal(run({ FAKE_STATUS: '1' }).status, 0);
   assert.equal(log(), '', 'a failed commit was retried');
 });
+
+test('a stale consumer hook gets one auto-merging PR per release, then the deploy retries', (t) => {
+  const { dir, sha, run, log } = fixture(t);
+  const gh = join(dir, 'gh');
+  writeFileSync(
+    gh,
+    `#!/bin/bash
+echo "gh $*" >> "$CALLS"
+case "$1 $2" in
+  "pr list") [[ -e $GH_STATE/created ]] && echo 1 || echo 0 ;;
+  "pr create") touch "$GH_STATE/created" ;;
+  "api repos/org/app/git/ref/heads/main") echo basesha ;;
+  "api repos/org/app/contents/.claude/hooks/beads-cloud.py?ref="*) echo oldsha ;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  // deploy.sh leaves these when a consumer's hook is stale.
+  writeFileSync(join(dir, 'root/stale-hooks'), 'org/app\n');
+  writeFileSync(join(dir, 'root/expected-hook'), 'new hook\n');
+  const extra = { FAKE_STATUS: '75', BEADS_HUB_GH: gh, GH_STATE: dir };
+  const first = run(extra);
+  assert.equal(first.status, 0, first.stderr);
+  const calls = log();
+  const branch = `beads-hub/cloud-hook-${sha.slice(0, 12)}`;
+  assert.match(
+    calls,
+    new RegExp(
+      `gh api -X POST repos/org/app/git/refs -f ref=refs/heads/${branch} -f sha=basesha`
+    )
+  );
+  assert.match(
+    calls,
+    /gh api -X PUT repos\/org\/app\/contents\/\.claude\/hooks\/beads-cloud\.py .*-f sha=oldsha/
+  );
+  assert.match(
+    calls,
+    new RegExp(`content=${Buffer.from('new hook\n').toString('base64')}`)
+  );
+  assert.match(
+    calls,
+    new RegExp(`gh pr merge -R org/app ${branch} --auto --squash`)
+  );
+  assert.doesNotMatch(calls, /bdh create/);
+  // The next run retries the deploy but does not open a second PR.
+  assert.equal(run(extra).status, 0);
+  const again = log();
+  assert.match(again, /deploy deploy/);
+  assert.doesNotMatch(again, /pr create/);
+});

@@ -368,6 +368,15 @@ test('rejects a stale consumer before switching a prepared release', async (t) =
   assert.equal(result.status, 75, result.stderr);
   assert.match(result.stderr, /Stale cloud hook in org\/second/);
   await assert.rejects(stat(join(root, 'current')), { code: 'ENOENT' });
+  // Auto-deploy lands the hook from these, then retries.
+  assert.equal(
+    await readFile(join(root, 'stale-hooks'), 'utf8'),
+    'org/second\n'
+  );
+  assert.equal(
+    await readFile(join(root, 'expected-hook'), 'utf8'),
+    'candidate\n'
+  );
 });
 
 test('rechecks warehouse sync before activating a prepared release', async (t) => {

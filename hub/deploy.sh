@@ -176,6 +176,9 @@ if [[ $mode == deploy && -f $config/enroll.json ]]; then
     exit 1
   }
   "$release/node" "$release/scripts/beads-agent-setup.js" print-cloud-hook > "$stage/expected-hook"
+  # Stale consumers are listed with the expected hook so auto-deploy can land it.
+  rm -f -- "$root/stale-hooks" "$root/expected-hook"
+  stale=()
   while IFS= read -r consumer || [[ -n $consumer ]]; do
     [[ $consumer =~ ^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || {
       echo 'Invalid owner/repo in cloud-hook-repos.' >&2
@@ -185,9 +188,14 @@ if [[ $mode == deploy && -f $config/enroll.json ]]; then
       "repos/$consumer/contents/.claude/hooks/beads-cloud.py?ref=main" </dev/null > "$stage/current-hook"
     cmp -s "$stage/expected-hook" "$stage/current-hook" || {
       echo "Stale cloud hook in $consumer. Land the generated .claude/hooks/beads-cloud.py before deploying." >&2
-      exit 75
+      stale+=("$consumer")
     }
   done < "$consumers"
+  if (( ${#stale[@]} )); then
+    install -m 600 "$stage/expected-hook" "$root/expected-hook"
+    printf '%s\n' "${stale[@]}" > "$root/stale-hooks"
+    exit 75
+  fi
 fi
 prior=
 if [[ -L $root/current ]]; then
