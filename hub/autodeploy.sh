@@ -9,6 +9,9 @@ repo=${BEADS_HUB_REPO:-$HOME/code/beads-hub}
 root=${BEADS_HUB_ROOT:-$HOME/services/beads-hub}
 bdh=${BEADS_HUB_BDH:-$HOME/.local/bin/bdh}
 held="$root/autodeploy.held"
+# "<sha> <first deferral epoch> [filed]": a deferral that never clears is a failure.
+deferred="$root/autodeploy.deferred"
+defer_limit=${BEADS_DEPLOY_DEFER_ALERT_SECONDS:-3600}
 # Labels route a failed deploy to whoever watches them; set in deploy.env.
 labels=${BEADS_DEPLOY_FAILURE_LABELS:-ops}
 
@@ -50,13 +53,24 @@ cat -- "$log"
 
 short=${sha:0:12}
 case $status in
-  0) rm -f -- "$held"; exit 0 ;;
+  0) rm -f -- "$held" "$deferred"; exit 0 ;;
   75)
     if [[ -s $root/stale-hooks && -s $root/expected-hook ]]; then
       while IFS= read -r consumer; do
         land_hook "$consumer" || echo "Could not open the hook PR in $consumer; the next run retries."
       done < "$root/stale-hooks"
     fi
+    read -r dsha since filed < "$deferred" 2>/dev/null || :
+    if [[ ${dsha:-} != "$sha" ]]; then since=$(date +%s) filed=; fi
+    if [[ -z ${filed:-} ]] && (( $(date +%s) - since >= defer_limit )); then
+      "$bdh" create "Hub auto-deploy of $short deferred for over $((defer_limit / 60)) minutes" -p 2 -l "$labels" \
+        --external-ref "beads-hub:deploy:$sha" --silent \
+        -d "deploy.sh keeps exiting 75 (deferred) for $sha, so merges are not reaching the hub. Last lines:
+$(tail -n 40 "$log")" \
+        --acceptance "The hub runs $sha or a later main, and the cause of the deferral is fixed or made self-clearing." >/dev/null
+      filed=filed
+    fi
+    printf '%s %s %s\n' "$sha" "$since" "${filed:-}" > "$deferred"
     echo 'Deferred; the next run retries.'
     exit 0
     ;;
