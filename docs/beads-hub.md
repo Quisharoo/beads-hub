@@ -389,6 +389,22 @@ Write the labels, priorities and areas you want agents to use in
 it with `bdh conventions`; the gateway reads the file on each request, so edits
 need no restart. Without the file, `bdh conventions` says the hub has none.
 
+## Write policy
+
+Conventions explain the rules. To enforce one, put it in
+`~/.config/beads-hub/policy.json`:
+
+```json
+{ "require_acceptance": true }
+```
+
+The gateway then refuses any new work issue without acceptance criteria, from
+`bdh`, MCP, HTTP tools and batch creates alike, before it reaches core. The
+refusal tells the caller to add `--acceptance`. The file is read on each write,
+so edits need no restart. Without it, nothing is enforced. An invalid file
+refuses writes with 503 until the owner fixes it. Household and custom spaces
+are not affected.
+
 ## Optional household board
 
 The tailnet gateway serves a second Beads database on a separate authenticated

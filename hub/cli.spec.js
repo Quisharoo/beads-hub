@@ -252,6 +252,42 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
       .actor,
     'desk/shell/previous'
   );
+  await writeFile(
+    join(directory, 'policy.json'),
+    '{"require_acceptance":true}'
+  );
+  const before = hits;
+  for (const [path, body] of /** @type {[string, object][]} */ ([
+    ['issues', { title: 'x' }],
+    ['issues:batchCreate', { items: [{ title: 'x' }] }],
+    ['issues:batchApply', { items: [{ create: { title: 'x' } }] }]
+  ])) {
+    const refused = await call(
+      path,
+      'POST',
+      token,
+      'workspace',
+      JSON.stringify(body)
+    );
+    assert.equal(refused.status, 400);
+    assert.match((await refused.json()).error, /--acceptance/);
+  }
+  assert.equal(hits, before);
+  assert.equal(
+    (
+      await call(
+        'issues',
+        'POST',
+        token,
+        'workspace',
+        '{"title":"x","acceptance_criteria":"done when"}'
+      )
+    ).status,
+    200
+  );
+  await writeFile(join(directory, 'policy.json'), 'not json');
+  assert.equal((await call('issues', 'POST', token)).status, 503);
+  await rm(join(directory, 'policy.json'));
   await writeFile(file, '{}');
   assert.equal((await call('issues', 'POST', lease)).status, 401);
 });

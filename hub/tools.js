@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
+import { loadPolicy, refusal } from './policy.js';
 
 /** @import { CallToolResult } from '@modelcontextprotocol/sdk/types.js' */
 /** @import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js' */
@@ -31,14 +32,25 @@ export class ToolError extends Error {
  * @param {string} tokenFile
  * @param {string} project_id
  * @param {number} port
+ * @param {string} [policyFile] - Operator write policy; omit for a space without one.
  * @returns {Gateway}
  */
-export function createGateway(tokenFile, project_id, port) {
+export function createGateway(tokenFile, project_id, port, policyFile) {
   const base = 'http://127.0.0.1:' + port;
   if (!project_id) {
     throw new Error('Beads project ID is required');
   }
   return async (name, actor, { method, path, params, body }) => {
+    if (policyFile && method === 'POST' && path === '/issues') {
+      const policy = await loadPolicy(policyFile).catch(() => {
+        throw new ToolError(
+          'The hub write policy is invalid. The hub owner must fix policy.json.',
+          503
+        );
+      });
+      const reason = refusal(policy, 'issues.create', body);
+      if (reason) throw new ToolError(reason, 400);
+    }
     const url = new URL(base + '/v0/beads' + path);
     for (const [key, value] of Object.entries(params ?? {})) {
       if (value !== undefined) {
@@ -144,6 +156,7 @@ const TOOLS = Object.freeze({
     {
       title: TITLE,
       description: DESCRIPTION.default(''),
+      acceptance_criteria: DESCRIPTION.optional(),
       issue_type: ISSUE_TYPE.default('task'),
       priority: PRIORITY.default(2)
     },

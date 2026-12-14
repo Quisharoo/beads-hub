@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import { authenticate } from './automation.js';
 import { bearerToken } from './http.js';
+import { loadPolicy, refusal } from './policy.js';
 
 /** @import { Express } from 'express' */
 
@@ -144,6 +145,15 @@ export function mountCli(app, directory, project, send = fetch) {
       return res.status(400).json({ error: 'project mismatch' });
     let body;
     if (req.method !== 'GET') {
+      let policy;
+      try {
+        policy = await loadPolicy(join(directory, 'policy.json'));
+      } catch {
+        return res.status(503).json({
+          error:
+            'The hub write policy is invalid. The hub owner must fix policy.json.'
+        });
+      }
       try {
         const input = payload.parse(
           JSON.parse(res.locals.raw_body.toString('utf8'))
@@ -187,6 +197,8 @@ export function mountCli(app, directory, project, send = fetch) {
           operation,
           operation === 'issues.release' ? holder : undefined
         );
+        const reason = refusal(policy, operation, input);
+        if (reason) return res.status(400).json({ error: reason });
         if (operation === 'issues.addComment') input.author = actor;
         else if (operation !== 'memories.remember') input.actor = holder;
         body = JSON.stringify(input);
