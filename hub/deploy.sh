@@ -151,7 +151,7 @@ if [[ $mode == deploy ]]; then
     node_path=$(realpath "$(command -v node)")
     "$node_path" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 16)) process.exit(1)'
     mkdir "$stage/release"
-    git -C "$repo" archive "$sha" hub scripts docs/client.md | tar -xf - -C "$stage/release"
+    git -C "$repo" archive "$sha" hub ops scripts docs/client.md | tar -xf - -C "$stage/release"
     (
       cd "$stage/release"
       npm ci --prefix hub --omit=dev --ignore-scripts --no-audit --no-fund
@@ -262,7 +262,7 @@ backup_unit=beads-hub-backup.service
 timer=beads-hub-backup.timer
 all_units=(beads-hub.slice "${services[@]}" "$public_unit" "$backup_unit" "$timer")
 # Each is a .timer and the .service it starts. Older releases may lack some.
-jobs=(beads-hub-reclaim beads-hub-gate-alerts)
+jobs=(beads-hub-reclaim beads-hub-gate-alerts beads-hub-ops-sync)
 # Auto-deploy runs this script, so a deploy never stops it, only (re)enables it.
 autodeploy=beads-hub-autodeploy
 release_units=("${jobs[@]/%/.timer}" "${jobs[@]/%/.service}" beads-hub-household.service beads-hub-space@.service

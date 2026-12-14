@@ -1,0 +1,12 @@
+[Unit]
+Description=Reconcile operational evidence into Beads and arm auto-merge (ops/sync.py)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+# Shared with the unit this replaces, so the two never run at once during a cutover.
+Environment=OPS_SYNC_LOCK=%h/.local/state/onemore-beads-sync.lock
+ExecStart=/usr/bin/python3 %h/services/beads-hub/current/ops/sync.py --apply
+TimeoutStartSec=240
+Slice=beads-hub.slice
+UMask=0077
