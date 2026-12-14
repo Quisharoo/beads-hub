@@ -43,9 +43,16 @@ hub's owner expects. Use `bdh create --silent` to print only the new ID.
 `bdh health` reads one ready item and reports access, versions and metrics. It
 prints how long each step took, and `wrapper=stale` with the update command when
 this `bdh` is older than the hub. Use `bdh self-check --verbose` for all scopes.
-Write means issue updates. Plain `bdh ready` and `bdh ready --limit 1` show a
-compact list. Use `--json` for scripts. Filters, claims and JSON output use the
-native CLI.
+
+Clients update themselves. At each Claude Code or Codex session start,
+`bdh self-update --if-due` runs in the background, at most hourly. It reinstalls
+from the hub whenever the hub's client differs, newer or older, so a hub
+rollback rolls clients back. A failed update keeps the installed client and logs
+to `~/.local/share/beads-hub/client/self-update.log`. Set
+`BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates report
+the client to the hub, whose `/admin` page lists machines behind. Write means
+issue updates. Plain `bdh ready` and `bdh ready --limit 1` show a compact list.
+Use `--json` for scripts. Filters, claims and JSON output use the native CLI.
 
 Your hub may refuse a new issue without a done-when. Pass
 `--acceptance "<done when>"` on every `bdh create`; the refusal names the fix.
@@ -114,7 +121,7 @@ export BEADS_HUB_HOST=hub.example.test
     curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' 118099ba281f5b2012c3c96d1fbf5cd454a28be8db960f8428b622cbfb9aa091 "$file" | "$@" -c -
+  printf '%s  %s\n' 83e29d5fbddd1b157a13c1a29958755718f12bd2dedcde8ceda61306526f930d "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```

@@ -120,6 +120,7 @@ const registry = z.record(
  * @param {()=>{id:string,actor:string,kind:string,code:string}[]} pending
  * @param {(id:string)=>boolean} deny
  * @param {()=>Promise<{id:string,description?:string}[]>} gates - Open human gates.
+ * @param {()=>Promise<{actor:string,seen?:string}[]>} [behind] - Machines on another client.
  */
 export function administration(
   directory,
@@ -127,7 +128,8 @@ export function administration(
   alerts,
   pending,
   deny,
-  gates
+  gates,
+  behind = async () => []
 ) {
   /** @type {OAuthAdmin|undefined} */
   let oauth;
@@ -205,6 +207,16 @@ export function administration(
           .join('') || '<li>Nothing waiting</li>',
       () => '<li>Could not read gates. Run <code>bdh gate list</code>.</li>'
     );
+    const lagging = await behind().then(
+      (list) =>
+        list
+          .map(
+            (m) =>
+              `<li><b>${html(m.actor)}</b> · ${m.seen ? 'last reported ' + html(m.seen) : 'not reported yet'}</li>`
+          )
+          .join('') || '<li>All machines current</li>',
+      () => '<li>Could not read client versions.</li>'
+    );
     const requests = pending()
       .map(
         (e) =>
@@ -229,7 +241,7 @@ export function administration(
     return res
       .type('html')
       .send(
-        `${ownerHead}<h1>Beads Hub</h1><h2>Waiting on you</h2><ul>${waiting}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}<h2>Phone alerts</h2>${await alerts.panel()}`
+        `${ownerHead}<h1>Beads Hub</h1><h2>Waiting on you</h2><ul>${waiting}</ul><h2>Machines behind</h2><p>Each updates itself at its next agent session.</p><ul>${lagging}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}<h2>Phone alerts</h2>${await alerts.panel()}`
       );
   }
   return {

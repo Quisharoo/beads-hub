@@ -131,6 +131,11 @@ if [[ $* == *"https://hub.example.test/install/v2" ]]; then
   cat "$HOME/portable"
   exit
 fi
+if [[ \${@: -1} == "https://hub.example.test/install" ]]; then
+  [[ -z \${FAIL_INSTALL:-} ]] || exit 22
+  echo 'echo "reinstall $*" >> "$HOME/reinstalls"'
+  exit
+fi
 if [[ $* == *"https://hub.example.test/enroll"* ]]; then
   touch "$HOME/requested"
   [[ ! -e $HOME/approved ]]
@@ -145,6 +150,7 @@ read -r header
 if [[ -n \${EXPECTED_KEY:-} ]]; then
   [[ $header == "Authorization: Bearer $EXPECTED_KEY" && ! \${BEADS_CLOUD_TOKEN+x} ]]
 fi
+if [[ $* == *"/identity?"* ]]; then echo "\${@: -1}" >> "$HOME/probes"; fi
 if [[ $* == *"/conventions"* ]]; then
   printf 'This hub publishes no conventions.\\n404'
   exit
@@ -388,6 +394,61 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   assert.match(
     stale.stderr,
     /wrapper=stale .*curl -qfsS https:\/\/hub\.example\.test\/install\)/
+  );
+  // Health reports this machine's client so the hub can list machines behind.
+  const release = await clientRelease();
+  assert.match(
+    await readFile(join(directory, 'probes'), 'utf8'),
+    new RegExp(`identity\\?versions=2&client=${release}$`, 'm')
+  );
+  // Session-start self-update (hub-jsx3.15): match the hub in either direction.
+  const reinstalls = join(directory, 'reinstalls');
+  const stamp = join(
+    directory,
+    '.local/share/beads-hub/client/self-update.stamp'
+  );
+  const update = (/** @type {Record<string,string>} */ extra, due = true) =>
+    spawnSync(join(bin, 'bdh'), ['self-update', ...(due ? ['--if-due'] : [])], {
+      env: { ...env, ...extra },
+      encoding: 'utf8'
+    });
+  const reinstalled = async () =>
+    (await readFile(reinstalls, 'utf8').catch(() => ''))
+      .trim()
+      .split('\n')
+      .filter(Boolean).length;
+  assert.equal(update({}).status, 0);
+  assert.equal(await reinstalled(), 0, 'a current client reinstalled');
+  assert.equal(update({ TEST_RELEASE: 'newer' }).status, 0);
+  assert.equal(await reinstalled(), 0, 'a check within the hour was repeated');
+  for (const [hub, expected] of [
+    ['newer', 1],
+    ['older', 2]
+  ]) {
+    await rm(stamp);
+    const run = update({ TEST_RELEASE: String(hub) });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(
+      run.stdout,
+      new RegExp(`updating client ${release} -> ${hub}`)
+    );
+    assert.equal(await reinstalled(), expected, `hub release ${hub}`);
+  }
+  assert.equal(
+    (await readFile(reinstalls, 'utf8')).split('\n')[0],
+    'reinstall --no-wait'
+  );
+  await rm(stamp);
+  assert.equal(update({ TEST_RELEASE: 'newer', FAIL_INSTALL: '1' }).status, 0);
+  assert.equal(
+    update({ TEST_RELEASE: 'newer', BEADS_HUB_NO_AUTO_UPDATE: '1' }, false)
+      .status,
+    0
+  );
+  assert.equal(
+    await reinstalled(),
+    2,
+    'a failed or opted-out update reinstalled'
   );
   const token = randomBytes(32).toString('hex');
   const digest = createHash('sha256').update(token).digest('hex');

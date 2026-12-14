@@ -17,7 +17,7 @@ if [[ ${1:-} == ready ]]; then
   elif (( $# == 3 )) && [[ $2 == --limit || $2 == -n ]] && [[ $3 =~ ^[1-9][0-9]?$ ]]; then limit=$3
   fi
 fi
-if [[ -n $limit || ${1:-} == self-check || ${1:-} == health || ${1:-} == conventions ]]; then
+if [[ -n $limit || ${1:-} == self-check || ${1:-} == health || ${1:-} == conventions || ${1:-} == self-update ]]; then
   set -euo pipefail
   cd -- "$BEADS_DIR/.."
   probe() {
@@ -45,6 +45,21 @@ if sys.argv[1]:
     ready_read
     exit
   fi
+  if [[ $1 == self-update ]]; then
+    # Match the hub's client in either direction, so a hub rollback rolls
+    # clients back too. Agent hooks run this at session start; a failure
+    # keeps the installed client and retries at a later session.
+    [[ -z ${BEADS_HUB_NO_AUTO_UPDATE:-} ]] || exit 0
+    stamp="$BEADS_DIR/../self-update.stamp"
+    if [[ ${2:-} == --if-due && -n $(find "$stamp" -mmin -60 2>/dev/null) ]]; then exit 0; fi
+    touch "$stamp"
+    info=$(probe "identity?versions=2&client=$client_release") || exit 0
+    [[ ${info##* client=} != "$client_release" ]] || exit 0
+    echo "$(date -u +%FT%TZ) updating client $client_release -> ${info##* client=}"
+    installer=$(curl -qfsS --connect-timeout 2 --max-time 20 "https://${endpoint%%:*}/install") || exit 0
+    # Exec, so replacing this wrapper cannot disturb the running script.
+    exec bash -c "$installer" install --no-wait
+  fi
   if [[ $1 == conventions ]]; then
     # Read the status code: curl's exit code for HTTP errors varies by transport.
     reply=$(printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
@@ -69,7 +84,7 @@ if sys.argv[1]:
   }
   trap '[[ -z $timings ]] || echo "timing$timings" >&2' EXIT
   echo "Checking hub identity and versions..." >&2
-  info=$(probe 'identity?versions=2') || {
+  info=$(probe "identity?versions=2&client=$client_release") || {
     echo "connected=false Check HTTPS to $endpoint and ask the owner to verify the machine credential." >&2
     exit 1
   }

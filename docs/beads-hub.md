@@ -117,6 +117,11 @@ dependencies from `hub/package-lock.json`.
    jq -r .project_id ~/.local/state/beads-hub/workspace/.beads/metadata.json
    ```
 
+   A deploy also ships the client: each connected machine updates itself at its
+   next agent session, and `/admin` lists machines still behind. Approving a
+   deploy approves that. Revisit if a bad release reaches machines before anyone
+   notices: add a soak period before clients follow.
+
    When the pinned Beads version brings schema migrations, the deploy stops
    before switching and says so. Migrating is one-way: the previous release
    cannot serve a migrated database, so rollback after that point is a fix

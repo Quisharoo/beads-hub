@@ -12,6 +12,7 @@ import {
 } from './admin.js';
 import { authenticate } from './automation.js';
 import { cliTools, mountCli } from './cli.js';
+import { clientsBehind, recordClient } from './clients.js';
 import { openHumanGates } from './gates.js';
 import {
   bearerToken,
@@ -119,6 +120,10 @@ export function identityRoute(app, directory, project) {
         .send(
           'Invalid CLI credential. Rerun the installer or ask the owner to restore access.'
         );
+    // Machines report their client so the admin page can list those behind.
+    await recordClient(directory, client.actor, req.query.client).catch(
+      () => {}
+    );
     return res.type('text').send(
       [
         client.actor,
@@ -246,7 +251,8 @@ export function enrollment(
           code: e.digest.slice(0, 12)
         })),
     (id) => !pending.get(id)?.busy && pending.delete(id),
-    () => openHumanGates(directory)
+    () => openHumanGates(directory),
+    async () => clientsBehind(directory, await clientRelease())
   );
   /** @param {Omit<Entry,'created'|'expires'>} request */
   function enqueue(request) {
