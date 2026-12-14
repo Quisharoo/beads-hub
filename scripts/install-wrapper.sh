@@ -30,7 +30,8 @@ if [[ -n $limit || ${1:-} == self-check || ${1:-} == health || ${1:-} == convent
   cd -- "$BEADS_DIR/.."
   probe() {
     printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
-      curl -qfsS --connect-timeout 2 --max-time 3 -H @- -H "BD-Project-ID: $expected_project" "https://$endpoint/$1"
+      # Retry briefly so a hub restart (every deploy) reads as slow, not down.
+      curl -qfsS --connect-timeout 2 --max-time 3 --retry 3 --retry-delay 1 --retry-connrefused -H @- -H "BD-Project-ID: $expected_project" "https://$endpoint/$1"
   }
   ready_read() {
     probe "v0/beads/ready?limit=${limit:-1}&sort=priority&exclude_type=epic&brief=true" |
@@ -64,7 +65,7 @@ if sys.argv[1]:
     info=$(probe "identity?versions=2&client=$client_release") || exit 0
     [[ ${info##* client=} != "$client_release" ]] || exit 0
     echo "$(date -u +%FT%TZ) updating client $client_release -> ${info##* client=}"
-    installer=$(curl -qfsS --connect-timeout 2 --max-time 20 "https://${endpoint%%:*}/install") || exit 0
+    installer=$(curl -qfsS --connect-timeout 2 --max-time 20 --retry 5 --retry-delay 2 --retry-connrefused "https://${endpoint%%:*}/install") || exit 0
     # Exec, so replacing this wrapper cannot disturb the running script.
     exec bash -c "$installer" install --no-wait
   fi
@@ -127,7 +128,7 @@ if sys.argv[1]:
   if [[ $release != "$client_release" ]]; then
     wrapper=stale
     # shellcheck disable=SC2016
-    printf 'wrapper=stale This bdh is older than the hub. Update it: installer=$(curl -qfsS https://%s/install) && bash -c "$installer" install --no-wait\n' "${endpoint%%:*}" >&2
+    printf 'wrapper=stale This bdh is older than the hub. Update it: installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused https://%s/install) && bash -c "$installer" install --no-wait\n' "${endpoint%%:*}" >&2
   fi
   echo "connected=true identity=$actor project=$project read=ok write=$write delete=no sweep=no metrics=off core=$core client=$version wrapper=$wrapper"
   if [[ ${2:-} == --verbose ]]; then echo "scope=$scopes"; fi

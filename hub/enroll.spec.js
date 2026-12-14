@@ -395,7 +395,12 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   assert.match(stale.stdout, / wrapper=stale$/m);
   assert.match(
     stale.stderr,
-    /wrapper=stale .*curl -qfsS https:\/\/hub\.example\.test\/install\)/
+    /wrapper=stale .*curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused https:\/\/hub\.example\.test\/install\)/
+  );
+  // A hub restart (every deploy) must read as slow, not down (hub-segw.9).
+  assert.match(
+    await readFile(join(bin, 'bdh'), 'utf8'),
+    /curl -qfsS --connect-timeout 2 --max-time 3 --retry 3 --retry-delay 1 --retry-connrefused -H @-/
   );
   // Health reports this machine's client so the hub can list machines behind.
   const release = await clientRelease();

@@ -12,7 +12,7 @@ If it does, stop and ask the owner.
 
 ```sh
 export BEADS_HUB_HOST=hub.example.test
-installer=$(curl -qfsS "https://$BEADS_HUB_HOST/install") &&
+installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused "https://$BEADS_HUB_HOST/install") &&
   bash -c "$installer" install --no-wait &&
   export PATH="$HOME/.local/bin:$PATH"
 ```
@@ -21,8 +21,6 @@ Exit 75 means approval is pending. Show the owner the printed line, which holds
 the approval link and match code. Once they approve, run the same block again.
 Then check access with `bdh health`. Pick work with `bdh ready`, claim it with
 `bdh update <id> --claim` and finish with `bdh close <id> --reason "<outcome>"`.
-To hand off unfinished work, run `bdh unclaim <id>` in the claiming session.
-This stops its heartbeat and returns the task to open and unassigned.
 
 The installer requires curl, Python 3, Node.js, tar and sha256sum or shasum, on
 arm64 or x86-64 macOS or glibc Linux. Use a Debian-based container for the
@@ -120,10 +118,10 @@ export BEADS_HUB_HOST=hub.example.test
       export https_proxy="$BEADS_HUB_PROXY" HTTPS_PROXY="$BEADS_HUB_PROXY"
       unset NO_PROXY no_proxy
     fi
-    curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
+    curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' 1d81f0eaa5977b8d34724b6514a7afda98720fef351bdd7d5a6934990571b453 "$file" | "$@" -c -
+  printf '%s  %s\n' c169b685460220d6fed8eaf30dbfac58352eb6623f9094a28aad27289ea44483 "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```
@@ -132,10 +130,9 @@ Replace `--dry-run` with `--no-wait` for unattended installs. Exit 75 prints
 `status=pending machine=... approval_url=... match_code=...` on stdout. Give the
 line to the owner. Only the owner opens the link on Tailscale port 10000. Rerun
 the same command after approval. Repeated requests keep the original deadline.
-Changing the proposed name replaces the previous link. The hub does not say
-whether a name is taken until the owner approves; then the installer reports it.
-Choose a unique `BEADS_CLIENT_NAME` and rerun. An expired link or gateway
-restart requires a new link. Keep the pending key private.
+Changing the proposed name replaces the previous link. If the name is taken,
+choose a unique `BEADS_CLIENT_NAME`. An expired link or gateway restart requires
+a new link. Keep the pending key private.
 
 Allow outbound HTTPS on port 443 to the hub and, for binary downloads,
 `github.com` and `release-assets.githubusercontent.com`. A proxy 403 can mean a

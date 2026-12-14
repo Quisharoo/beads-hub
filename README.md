@@ -13,7 +13,7 @@ Set up the hub on a machine you own with the [runbook](docs/beads-hub.md), then
 connect each machine with one command:
 
 ```sh
-installer=$(curl -qfsS https://<your-hub>/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"
+installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused https://<your-hub>/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Point your agents at `https://<your-hub>/join`, which gives them everything they
