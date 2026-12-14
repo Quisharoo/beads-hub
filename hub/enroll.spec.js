@@ -16,16 +16,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import {
-  NO_CONVENTIONS,
-  clientRelease,
-  enrollment,
-  listenPrivate
-} from './enroll.js';
+import { NO_CONVENTIONS, clientRelease, enrollment } from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
+import { stampRelease } from './installer-fixture.js';
 
 test('one-time enrollment separates public requests from owner consent', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'enroll-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { assets, setupSource, hub, checksum } = await stampRelease(directory);
+  /** @type {typeof import('./enroll.js')} */
+  const candidate = await import(join(hub, 'enroll.js'));
   const file = join(directory, 'cli.json');
   await writeFile(file, '{}');
   const privateApp = createGatewayApp();
@@ -34,7 +34,7 @@ test('one-time enrollment separates public requests from owner consent', async (
   const host = 'hub.example.test';
   const owner = 'operator@example.test';
   const origin = 'https://' + host + ':10000';
-  const app = enrollment(
+  const app = candidate.enrollment(
     privateApp,
     directory,
     'workspace',
@@ -53,12 +53,11 @@ test('one-time enrollment separates public requests from owner consent', async (
     assert(addr && typeof addr === 'object');
     return 'http://' + LOOPBACK + ':' + addr.port;
   }
-  t.after(() => rm(directory, { recursive: true, force: true }));
   const gateway = await start(app);
   const tcp = await start(privateApp);
   const admin = 'http://localhost';
   const socketPath = join(directory, 'serve.sock');
-  const unix = await listenPrivate(privateApp, directory);
+  const unix = await candidate.listenPrivate(privateApp, directory);
   await once(unix, 'listening');
   t.after(() => {
     unix.close();
@@ -70,15 +69,21 @@ test('one-time enrollment separates public requests from owner consent', async (
   assert.equal(spawnSync('bash', ['-n'], { input: script }).status, 0);
   const portable = await (await fetch(gateway + '/install/v2')).text();
   assert.ok(!portable.includes(host));
-  const checksum = createHash('sha256').update(portable).digest('hex');
-  const guide = await readFile(
-    new URL('../docs/client.md', import.meta.url),
-    'utf8'
-  );
-  assert.deepEqual(
-    guide.match(/\b[a-f0-9]{64}\b/g),
-    [checksum],
-    'Installer or helper changed: run node scripts/refresh-installer.js'
+  assert.equal(createHash('sha256').update(portable).digest('hex'), checksum);
+  const hook = spawnSync(process.execPath, [setupSource, 'print-cloud-hook'], {
+    encoding: 'utf8'
+  });
+  assert.equal(hook.status, 0, hook.stderr);
+  const setupHash = createHash('sha256')
+    .update(await readFile(setupSource))
+    .digest('hex');
+  const manifest = setupHash + '  beads-agent-setup.js';
+  assert.ok(portable.includes(manifest) && hook.stdout.includes(manifest));
+  const canonical = portable.replace(setupHash, '0'.repeat(64));
+  assert.ok(
+    hook.stdout.includes(
+      `digest = "${createHash('sha256').update(canonical).digest('hex')}"`
+    )
   );
   assert.match(portable, /tar --no-same-owner -xzf/);
   const missing = spawnSync(
@@ -182,7 +187,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     mode: 0o700
   });
   const env = {
-    ASSETS: new URL('../scripts', import.meta.url).pathname,
+    ASSETS: assets,
     HOME: directory,
     PATH: bin + ':' + process.env.PATH,
     BEADS_HUB_PROXY: 'http://hub-proxy.test:8080',
@@ -229,10 +234,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     0
   );
   const setup = join(bin, 'beads-agent-setup.mjs');
-  await copyFile(
-    new URL('../scripts/beads-agent-setup.js', import.meta.url),
-    setup
-  );
+  await copyFile(setupSource, setup);
   const generated = spawnSync(process.execPath, [setup, 'setup'], {
     cwd: checkout,
     env,

@@ -30,9 +30,5 @@ test('every Beads version pin matches hub/prepare-core.sh', () => {
   const stale = Object.entries(pins)
     .filter(([, ok]) => !ok)
     .map(([where]) => where);
-  assert.deepEqual(
-    stale,
-    [],
-    `Set Beads ${owner} in: ${stale.join(', ')}, then run node scripts/refresh-installer.js`
-  );
+  assert.deepEqual(stale, [], `Set Beads ${owner} in: ${stale.join(', ')}`);
 });

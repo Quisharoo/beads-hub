@@ -99,13 +99,16 @@ dependencies from `hub/package-lock.json`.
 
 3. For enrollment deployments create `~/.config/beads-hub/cloud-hook-repos` on
    the hub host. List each GitHub project using cloud bootstrap, one
-   `owner/repo` per line. Use an empty file if there are no consumers. For
-   installer or helper changes run `node scripts/refresh-installer.js`.
+   `owner/repo` per line. Use an empty file if there are no consumers. Include
+   the hub repository itself when it consumes the hook. Keep the 64 zeros in the
+   setup template. Release preparation runs `scripts/refresh-installer.js` on
+   the archived commit and records the final SHA-256 in `installer.sha256`.
    Auto-deploy then opens an auto-merging PR with the generated
-   `.claude/hooks/beads-cloud.py` in each stale consumer and deploys once they
-   match. Before stopping services the deploy uses authenticated `gh api` to
-   compare each consumer's main branch with the candidate. A stale hook or
-   failed lookup stops the release. Rollbacks stay available.
+   `.claude/hooks/beads-cloud.py` in each stale consumer, closes older generated
+   PRs there and deploys once the hooks match. Before stopping services the
+   deploy uses authenticated `gh api` to compare each consumer's main branch
+   with the candidate. A stale hook or failed lookup stops the release.
+   Rollbacks stay available.
 
    SSH to the hub host, then deploy manually from the beads-hub checkout on
    `main` with the canonical GitHub remote. The host keeps that checkout at its

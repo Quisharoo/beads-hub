@@ -46,7 +46,7 @@ hook_path=.claude/hooks/beads-cloud.py
 # Open one PR per release that brings a consumer's cloud hook up to date, with
 # auto-merge, so a client change never waits on a hand-made companion PR.
 land_hook() {
-  local consumer=$1 branch="beads-hub/cloud-hook-${sha:0:12}" base old
+  local consumer=$1 branch="beads-hub/cloud-hook-${sha:0:12}" base old url older number
   [[ $("$gh" pr list -R "$consumer" --head "$branch" --state all --json number -q length) == 0 ]] || return 0
   base=$("$gh" api "repos/$consumer/git/ref/heads/main" -q .object.sha)
   "$gh" api -X POST "repos/$consumer/git/refs" -f "ref=refs/heads/$branch" -f "sha=$base" >/dev/null
@@ -54,9 +54,24 @@ land_hook() {
   "$gh" api -X PUT "repos/$consumer/contents/$hook_path" -f "branch=$branch" ${old:+-f "sha=$old"} \
     -f "message=chore(beads): refresh cloud hook for beads-hub ${sha:0:12}" \
     -f "content=$(base64 < "$root/expected-hook" | tr -d '\n')" >/dev/null
-  "$gh" pr create -R "$consumer" --head "$branch" --base main \
+  url=$("$gh" pr create -R "$consumer" --head "$branch" --base main \
     --title "chore(beads): refresh cloud hook for beads-hub ${sha:0:12}" \
-    --body "Opened by beads-hub auto-deploy: release $sha changes the cloud hook, and the hub deploys once this matches."
+    --body "Opened by beads-hub auto-deploy: release $sha changes the cloud hook, and the hub deploys once this matches.") || return 1
+  echo "$url"
+  number=${url##*/}
+  [[ $number =~ ^[0-9]+$ ]] || return 1
+  # Only supersede our own generated PRs in this repo, never forks or newer work.
+  older=$("$gh" pr list -R "$consumer" --base main --state open --author @me \
+    --limit 1000 \
+    --json number,headRefName,isCrossRepository,title,body | jq -r --argjson current "$number" '
+      .[] | select(.number < $current and .isCrossRepository == false)
+      | (.headRefName | capture("^beads-hub/cloud-hook-(?<sha>[a-f0-9]{12})$").sha) as $sha
+      | select(.title == ("chore(beads): refresh cloud hook for beads-hub " + $sha)
+          and (.body | startswith("Opened by beads-hub auto-deploy: release " + $sha)))
+      | .number') || echo "Could not list older hook PRs for $consumer." >&2
+  for old in $older; do
+    "$gh" pr close -R "$consumer" "$old" || echo "Could not close $consumer#$old." >&2
+  done
   "$gh" pr merge -R "$consumer" "$branch" --auto --squash
 }
 

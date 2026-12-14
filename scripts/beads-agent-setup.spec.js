@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { stampRelease } from '../hub/installer-fixture.js';
 
 const SCRIPT = fileURLToPath(new URL('beads-agent-setup.js', import.meta.url));
 
@@ -29,8 +30,8 @@ function fixture(t) {
 }
 
 /** @param {string} root */
-function setup(root) {
-  return spawnSync(process.execPath, [SCRIPT, 'setup'], {
+function setup(root, script = SCRIPT) {
+  return spawnSync(process.execPath, [script, 'setup'], {
     cwd: root,
     encoding: 'utf8'
   });
@@ -114,9 +115,10 @@ test('replaces upstream project hooks and preserves unrelated settings', (t) => 
   assert.doesNotMatch(instructions, /Legacy local guidance/);
 });
 
-test('leaves generated files byte-identical on a second setup', (t) => {
+test('leaves generated files byte-identical on a second setup', async (t) => {
   const root = fixture(t);
-  assert.equal(setup(root).status, 0);
+  const { setupSource } = await stampRelease(join(root, 'release'));
+  assert.equal(setup(root, setupSource).status, 0);
   const files = [
     '.claude/hooks/beads-cloud.py',
     'AGENTS.md',
@@ -130,11 +132,13 @@ test('leaves generated files byte-identical on a second setup', (t) => {
   }
   assert.equal(
     readFileSync(join(root, files[0]), 'utf8'),
-    readFileSync(files[0], 'utf8')
+    spawnSync(process.execPath, [setupSource, 'print-cloud-hook'], {
+      encoding: 'utf8'
+    }).stdout
   );
   const original = files.map((file) => readFileSync(join(root, file), 'utf8'));
 
-  const result = setup(root);
+  const result = setup(root, setupSource);
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(
