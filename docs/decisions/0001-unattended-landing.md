@@ -4,28 +4,44 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 
 ## Decision
 
-- A ready PR authored by the owner's account merges itself once its repo's required checks pass: ops-sync on hel arms squash auto-merge. Nobody reviews or presses merge.
-- Only repos with at least one required check are armed. A repo without one fails the org standard check instead (hub-segw.23).
-- beads-hub deploys itself from `main` every 5 minutes. A failed deploy files a bead with the log; a deploy deferred over an hour files one too.
-- Unattended work runs headless through ops-dispatch (labels `dispatch`, `ci-review`, `github-actions`), highest priority first, two tries per bead, in the bead's `repo:` checkout.
-- Sensitive changes keep any review the repo's own rules require (onemore: one Codex review for auth, sync formats, schema, credentials).
+- A ready PR authored by the owner's account merges itself once its repo's
+  required checks pass: ops-sync on hel arms squash auto-merge. Nobody reviews
+  or presses merge.
+- Only repos with at least one required check are armed. A repo without one
+  fails the org standard check instead (hub-segw.23).
+- beads-hub deploys itself from `main` every 5 minutes. A failed deploy files a
+  bead with the log; a deploy deferred over an hour files one too.
+- Unattended work runs headless through ops-dispatch (labels `dispatch`,
+  `ci-review`, `github-actions`), highest priority first, two tries per bead, in
+  the bead's `repo:` checkout.
+- Sensitive changes keep any review the repo's own rules require (onemore: one
+  Codex review for auth, sync formats, schema, credentials).
 
 ## Why
 
-- Asking a person to merge or deploy turned every finished change into an interruption, and the merges were never judgement calls: the required checks decided.
-- Evidence it works: hub-4wpm, hub-1pw2 and hub-segw.10 were dispatched and merged with nobody watching (onemore#3218, #3221, #3224); six more beads followed the same evening.
+- Asking a person to merge or deploy turned every finished change into an
+  interruption, and the merges were never judgement calls: the required checks
+  decided.
+- Evidence it works: hub-4wpm, hub-1pw2 and hub-segw.10 were dispatched and
+  merged with nobody watching (onemore#3218, #3221, #3224); six more beads
+  followed the same evening.
 
 ## Consequences
 
-- The required checks are the only gate, so their strength is the system's quality. Weakening one is never a way to land something.
-- A push to an armed PR after it merges is orphaned. Push the whole change before marking ready, or reopen as a new PR.
-- Stacked PRs conflict after a squash merge; CI fails a stacked PR (hub-segw.12).
+- The required checks are the only gate, so their strength is the system's
+  quality. Weakening one is never a way to land something.
+- A push to an armed PR after it merges is orphaned. Push the whole change
+  before marking ready, or reopen as a new PR.
+- Stacked PRs conflict after a squash merge; CI fails a stacked PR
+  (hub-segw.12).
 
 ## Revisit if
 
-- A merged change is reverted, or causes a bug bead within 7 days, more than once a week (measured weekly by hub-segw.22).
+- A merged change is reverted, or causes a bug bead within 7 days, more than
+  once a week (measured weekly by hub-segw.22).
 - A person had to step in on landing more than once a week.
 
 ## History
 
-- 2026-12-14: replaced "agents review and land PRs" in the owner's agent instructions.
+- 2026-12-14: replaced "agents review and land PRs" in the owner's agent
+  instructions.

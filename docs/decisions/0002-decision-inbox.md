@@ -4,25 +4,37 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
 
 ## Decision
 
-- Anything only the owner can decide or do is a human gate on its bead. `hub/inbox.js` opens one issue per open gate in the private `Quisharoo/inbox` repo, assigned to the owner, as the Quisharoo Agents app, so GitHub mobile pushes it.
-- Closing the issue without a comment accepts the recommendation. A comment is the answer. Either resolves the gate, appends the decision to the blocked beads and labels them `dispatch`, so work resumes with no further message.
-- Agents never ask the owner in chat about work that outlives the session. ntfy is only the fallback when the inbox isn't configured.
+- Anything only the owner can decide or do is a human gate on its bead.
+  `hub/inbox.js` opens one issue per open gate in the private `Quisharoo/inbox`
+  repo, assigned to the owner, as the Quisharoo Agents app, so GitHub mobile
+  pushes it.
+- Closing the issue without a comment accepts the recommendation. A comment is
+  the answer. Either resolves the gate, appends the decision to the blocked
+  beads and labels them `dispatch`, so work resumes with no further message.
+- Agents never ask the owner in chat about work that outlives the session. ntfy
+  is only the fallback when the inbox isn't configured.
 
 ## Why
 
-- Questions in chat die with the session, and one per agent means the owner watches every pane. One queue, pushed to the phone, with a default answer, costs one tap.
-- Closing with no comment matched what the owner did naturally on the first test issue.
+- Questions in chat die with the session, and one per agent means the owner
+  watches every pane. One queue, pushed to the phone, with a default answer,
+  costs one tap.
+- Closing with no comment matched what the owner did naturally on the first test
+  issue.
 
 ## Consequences
 
 - Each ask must carry a recommendation, since silence accepts it.
-- The app's private key lives only on hel (`~/.config/beads-hub/inbox-app.pem`, mode 600).
+- The app's private key lives only on hel (`~/.config/beads-hub/inbox-app.pem`,
+  mode 600).
 
 ## Rejected
 
 - A morning summary (inbox#5, closed: not until a decision is missed).
-- Bridging Rex "waiting for you" sessions into the inbox (hub-segw.18): those were the owner's own conversations, and unattended work never runs in a pane.
+- Bridging Rex "waiting for you" sessions into the inbox (hub-segw.18): those
+  were the owner's own conversations, and unattended work never runs in a pane.
 
 ## Revisit if
 
-- A decision sat unseen for over a day, or the owner asks an agent "how's it going?" to learn something the inbox should have said.
+- A decision sat unseen for over a day, or the owner asks an agent "how's it
+  going?" to learn something the inbox should have said.
