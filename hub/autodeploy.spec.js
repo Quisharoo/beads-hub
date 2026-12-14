@@ -128,7 +128,7 @@ function fixture(t, by = owner) {
   mkdirSync(join(dir, 'root'));
   writeFileSync(
     join(dir, 'bdh'),
-    '#!/bin/sh\necho "bdh $*" >> "$CALLS"\n[ "$1" = create ] && echo hub-new\nexit 0\n',
+    '#!/bin/sh\necho "bdh $*" >> "$CALLS"\n[ "$1" = create ] && echo hub-new\n[ "$1" = show ] && echo \'[{"status":"open","revision":"123"}]\' \nexit 0\n',
     { mode: 0o755 }
   );
   const calls = join(dir, 'calls');
@@ -151,7 +151,7 @@ function fixture(t, by = owner) {
     rmSync(calls, { force: true });
     return text;
   };
-  return { dir, sha, run, log };
+  return { dir, sha, run, log, git };
 }
 
 test(
@@ -372,5 +372,40 @@ esac
     const again = log();
     assert.match(again, /deploy deploy/);
     assert.doesNotMatch(again, /pr create/);
+  }
+);
+
+test(
+  'one owner per condition: reuse the incident until verified recovery',
+  { skip: !GPG && 'needs gpg' },
+  (t) => {
+    const { dir, run, log, git } = fixture(t);
+    const missing = { BEADS_DEPLOY_GNUPGHOME: '' };
+    assert.equal(run(missing).status, 1);
+    assert.match(log(), /bdh create/);
+    git(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.test',
+      '-c',
+      'user.signingkey=' + owner?.fpr,
+      'commit',
+      '-S',
+      '--allow-empty',
+      '-qm',
+      'next'
+    );
+    git('push', '-q', 'origin', 'HEAD:main');
+    assert.equal(run(missing).status, 1);
+    const second = log();
+    assert.match(second, /bdh update hub-new/);
+    assert.doesNotMatch(second, /bdh create/);
+    rmSync(join(dir, 'root/autodeploy.held'));
+    assert.equal(run().status, 0);
+    assert.match(
+      log(),
+      /bdh close hub-new --if-revision 123 --reason Verified hub deployment/
+    );
   }
 );

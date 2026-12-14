@@ -18,8 +18,26 @@ labels=${BEADS_DEPLOY_FAILURE_LABELS:-ops}
 cd "$repo"
 git fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main
 sha=$(git rev-parse refs/remotes/origin/main)
-# Nothing new, or this commit already needs someone: wait for the next merge.
-[[ $sha != "$(cat "$root/deployed" 2>/dev/null)" ]] || exit 0
+# One receipt per active condition. Retry reconciliation on the next timer
+# tick if the gateway was still restarting when deploy.sh returned.
+recover() {
+  local file id record revision reason="Verified hub deployment $sha"
+  for file in "$root"/autodeploy.incident.*; do
+    [[ -f $file ]] || continue
+    read -r id < "$file"
+    record=$("$bdh" show "$id" --json)
+    revision=$(jq -er '.[0].revision' <<<"$record")
+    if ! jq -e '.[0].status == "closed"' <<<"$record" >/dev/null; then
+      if jq -e '.[0].assignee | length > 0' <<<"$record" >/dev/null; then
+        "$bdh" update "$id" --if-revision "$revision" --append-notes "$reason"
+      else
+        "$bdh" close "$id" --if-revision "$revision" --reason "$reason"
+      fi
+    fi
+    rm -f -- "$file"
+  done
+}
+if [[ $sha == "$(cat "$root/deployed" 2>/dev/null)" ]]; then recover; exit 0; fi
 [[ $sha != "$(cat "$held" 2>/dev/null)" ]] || exit 0
 
 gh=${BEADS_HUB_GH:-gh}
@@ -42,11 +60,25 @@ land_hook() {
   "$gh" pr merge -R "$consumer" "$branch" --auto --squash
 }
 
-# Files a bead for whoever watches the failure labels, once per commit.
+incident() {
+  local file="$root/autodeploy.incident.$1" id record
+  if [[ -s $file ]]; then
+    read -r id < "$file"
+    record=$("$bdh" show "$id" --json)
+    if [[ $(jq -er '.[0].status' <<<"$record") != closed ]]; then
+      "$bdh" update "$id" --append-notes "Still blocked on $sha. $3"
+      return
+    fi
+  fi
+  id=$("$bdh" create "$2" -p 2 -l "$labels" --external-ref "beads-hub:deploy:$sha:$1" --silent -d "$3" \
+    --acceptance "$4")
+  [[ -n $id ]] || return 1
+  printf '%s\n' "$id" > "$file"
+}
+
 hold() {
+  incident "$@"
   printf '%s\n' "$sha" > "$held"
-  "$bdh" create "$1" -p 2 -l "$labels" --external-ref "beads-hub:deploy:$sha" --silent -d "$2" \
-    --acceptance "$3"
 }
 
 # Only a commit signed by a key the operator trusts runs unattended. The
@@ -64,14 +96,14 @@ trusted() {
 }
 if [[ -z $gnupg && -z $signers ]]; then
   echo "Auto-deploy refused $sha: no commit signers are configured. $fix" >&2
-  hold "Hub auto-deploy is off: no commit signers configured" \
+  hold signers "Hub auto-deploy is off: no commit signers configured" \
     "autodeploy.sh deploys only signed commits and found no trusted signers. $fix" \
     "The hub runs a release of main deployed from a verified commit."
   exit 1
 fi
 if { [[ -n $gnupg ]] && ! trusted "$gnupg" dir; } || { [[ -n $signers ]] && ! trusted "$signers" file; }; then
   echo "Auto-deploy refused $sha: a configured signer path is missing, a link, someone else's or writable by others. $fix" >&2
-  hold "Hub auto-deploy is off: commit signers are not trustworthy" \
+  hold signers "Hub auto-deploy is off: commit signers are not trustworthy" \
     "A signer path in deploy.env is missing, a link, someone else's or writable by others, so it cannot vouch for main. $fix" \
     "The hub runs a release of main deployed from a verified commit."
   exit 1
@@ -83,7 +115,7 @@ if ! GNUPGHOME=${gnupg:-$verify} git -c gpg.ssh.allowedSignersFile="${signers:-/
      verify-commit "$sha" >"$verify/log" 2>&1; then
   cat -- "$verify/log" >&2
   echo "Auto-deploy refused $sha: its signature is missing or not from a trusted key." >&2
-  hold "Hub auto-deploy refused unverified commit ${sha:0:12}" \
+  hold signature "Hub auto-deploy refused unverified commit ${sha:0:12}" \
     "origin/main is at $sha, which is not signed by a key in the configured signers. Nothing was deployed. Check who pushed it; if it is trusted, deploy it by hand (docs/beads-hub.md). $(tail -n 5 "$verify/log")" \
     "main is at a verified commit and the hub runs it."
   exit 1
@@ -99,7 +131,7 @@ cat -- "$log"
 
 short=${sha:0:12}
 case $status in
-  0) rm -f -- "$held" "$deferred"; exit 0 ;;
+  0) rm -f -- "$held" "$deferred"; recover; exit 0 ;;
   75)
     if [[ -s $root/stale-hooks && -s $root/expected-hook ]]; then
       while IFS= read -r consumer; do
@@ -109,11 +141,10 @@ case $status in
     read -r dsha since filed < "$deferred" 2>/dev/null || :
     if [[ ${dsha:-} != "$sha" ]]; then since=$(date +%s) filed=; fi
     if [[ -z ${filed:-} ]] && (( $(date +%s) - since >= defer_limit )); then
-      "$bdh" create "Hub auto-deploy of $short deferred for over $((defer_limit / 60)) minutes" -p 2 -l "$labels" \
-        --external-ref "beads-hub:deploy:$sha" --silent \
-        -d "deploy.sh keeps exiting 75 (deferred) for $sha, so merges are not reaching the hub. Last lines:
+      incident deferred "Hub auto-deploy of $short deferred for over $((defer_limit / 60)) minutes" \
+        "deploy.sh keeps exiting 75 (deferred) for $sha, so merges are not reaching the hub. Last lines:
 $(tail -n 40 "$log")" \
-        --acceptance "The hub runs $sha or a later main, and the cause of the deferral is fixed or made self-clearing." >/dev/null
+        "The hub runs $sha or a later main, and the cause of the deferral is fixed or made self-clearing."
       filed=filed
     fi
     printf '%s %s %s\n' "$sha" "$since" "${filed:-}" > "$deferred"
@@ -131,7 +162,7 @@ $(tail -n 40 "$log")" \
     exit 0
     ;;
   *)
-    hold "Hub auto-deploy of $short failed; previous release kept" \
+    hold failure "Hub auto-deploy of $short failed; previous release kept" \
       "deploy.sh exited $status for $sha and restored the previous release if it had switched. Last lines:
 $(tail -n 40 "$log")" \
       "The cause is fixed on main and the hub runs a release containing the fix."
