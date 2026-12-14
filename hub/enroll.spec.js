@@ -190,6 +190,8 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     no_proxy: '*',
     NO_PROXY: '*',
     BEADS_CLIENT_NAME: 'workstation',
+    // Background update checks are exercised explicitly below.
+    BEADS_HUB_NO_AUTO_UPDATE: '1',
     TEST_RELEASE: await clientRelease()
   };
   const key = randomBytes(32).toString('hex');
@@ -409,7 +411,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   );
   const update = (/** @type {Record<string,string>} */ extra, due = true) =>
     spawnSync(join(bin, 'bdh'), ['self-update', ...(due ? ['--if-due'] : [])], {
-      env: { ...env, ...extra },
+      env: { ...env, BEADS_HUB_NO_AUTO_UPDATE: '', ...extra },
       encoding: 'utf8'
     });
   const reinstalled = async () =>
@@ -450,6 +452,15 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     2,
     'a failed or opted-out update reinstalled'
   );
+  // Any ordinary command starts the check, for agents without session hooks.
+  await rm(stamp);
+  const ordinary = spawnSync(join(bin, 'bdh'), ['conventions'], {
+    env: { ...env, BEADS_HUB_NO_AUTO_UPDATE: '', TEST_RELEASE: 'newer' },
+    encoding: 'utf8'
+  });
+  assert.equal(ordinary.stderr, 'This hub publishes no conventions.\n');
+  for (let i = 0; i < 100 && (await reinstalled()) < 3; i++) await delay(50);
+  assert.equal(await reinstalled(), 3, 'an ordinary command did not update');
   const token = randomBytes(32).toString('hex');
   const digest = createHash('sha256').update(token).digest('hex');
   const headers = { Authorization: 'Bearer ' + token };

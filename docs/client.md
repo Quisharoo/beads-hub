@@ -44,8 +44,8 @@ hub's owner expects. Use `bdh create --silent` to print only the new ID.
 prints how long each step took, and `wrapper=stale` with the update command when
 this `bdh` is older than the hub. Use `bdh self-check --verbose` for all scopes.
 
-Clients update themselves. At each Claude Code or Codex session start,
-`bdh self-update --if-due` runs in the background, at most hourly. It reinstalls
+Clients update themselves. Every `bdh` command starts `bdh self-update --if-due`
+in the background, at most hourly, so any agent stays current. It reinstalls
 from the hub whenever the hub's client differs, newer or older, so a hub
 rollback rolls clients back. A failed update keeps the installed client and logs
 to `~/.local/share/beads-hub/client/self-update.log`. Set
@@ -121,7 +121,7 @@ export BEADS_HUB_HOST=hub.example.test
     curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' 83e29d5fbddd1b157a13c1a29958755718f12bd2dedcde8ceda61306526f930d "$file" | "$@" -c -
+  printf '%s  %s\n' 79ccbc46ee15da0b80ca9fcdc033c0af0c9d1a4dca7e75623ff19d8ba77bf3b5 "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```
