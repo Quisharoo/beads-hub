@@ -4,3 +4,11 @@
 - Labels: one area (for example `app`, `ci`, `ops`) plus a source when known.
 - Type: start incidents as `task`; switch to `bug` once triage finds a defect.
 - Every create needs `--acceptance "<done when>"`.
+
+## Needing the owner
+
+- When only the owner can unblock work, open a human gate. It alerts their phone:
+  `bdh gate create --type=human --blocks <id> --reason "<kind>: <question>. Recommend: <one option>"`.
+- Kind is `decision`, `approval`, `money` or `physical`. Other options and a
+  deadline are optional.
+- `bdh gate list` shows everything waiting on the owner.

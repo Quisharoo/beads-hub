@@ -111,7 +111,20 @@ check 'update claimed work' bd update "$id" --notes 'contract notes'
 gate=$(bd gate create --type=human --blocks "$id" --reason 'contract test' --json 2>/dev/null | jq -r '.id // .gate.id // empty' || true)
 check 'human gate create' test -n "$gate"
 check 'human gate listed' grep -q -- "${gate:-no gate id}" <<< "$(bd gate list 2>&1)"
+printf '%048d' 0 > "$work/config/ntfy-topic"
+alerts() {
+  node --input-type=module -e "
+    import { gateAlerts } from '$here/../../hub/gate-alerts.js';
+    process.stdout.write(String(await gateAlerts({
+      directory: '$work/config', seenFile: '$work/seen.json',
+      adminUrl: 'https://hub.example.test/admin', core: 'http://127.0.0.1:$core_port',
+      send: (url, options) => String(url).startsWith('https://ntfy.sh/')
+        ? Promise.resolve(new Response('ok')) : fetch(url, options)
+    })));"
+}
+check 'open human gate alerts once' test "$(alerts)$(alerts)" = 10
 check 'human gate resolve' bd gate resolve "$gate" --reason 'contract test'
+check 'resolved gate does not alert' test "$(alerts)" = 0
 check 'close own claimed work' bd close "$id" --reason 'contract test'
 
 if ((failures)); then
