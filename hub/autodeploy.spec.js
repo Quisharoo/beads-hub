@@ -327,13 +327,30 @@ test(
   (t) => {
     const { dir, sha, run, log } = fixture(t);
     const gh = join(dir, 'gh');
+    const generated = {
+      number: 12,
+      isCrossRepository: false,
+      headRefName: 'beads-hub/cloud-hook-0123456789ab',
+      title: 'chore(beads): refresh cloud hook for beads-hub 0123456789ab',
+      body: 'Opened by beads-hub auto-deploy: release 0123456789ab'
+    };
+    const open = [
+      generated,
+      { ...generated, number: 13, isCrossRepository: true },
+      { ...generated, number: 14, body: 'manual' },
+      { ...generated, number: 15, headRefName: 'feature' },
+      { ...generated, number: 20 },
+      { ...generated, number: 21 }
+    ];
     writeFileSync(
       gh,
       `#!/bin/bash
 echo "gh $*" >> "$CALLS"
 case "$1 $2" in
-  "pr list") [[ -e $GH_STATE/created ]] && echo 1 || echo 0 ;;
-  "pr create") touch "$GH_STATE/created" ;;
+  "pr list")
+    if [[ $* == *"--base main --state open --author @me"* ]]; then echo '${JSON.stringify(open)}'
+    elif [[ -e $GH_STATE/created ]]; then echo 1; else echo 0; fi ;;
+  "pr create") touch "$GH_STATE/created"; echo https://github.com/org/app/pull/20 ;;
   "api repos/org/app/git/ref/heads/main") echo basesha ;;
   "api repos/org/app/contents/.claude/hooks/beads-cloud.py?ref="*) echo oldsha ;;
 esac
@@ -347,6 +364,9 @@ esac
     const first = run(extra);
     assert.equal(first.status, 0, first.stderr);
     const calls = log();
+    assert.deepEqual(calls.match(/gh pr close .*/g), [
+      'gh pr close -R org/app 12'
+    ]);
     const branch = `beads-hub/cloud-hook-${sha.slice(0, 12)}`;
     assert.match(
       calls,

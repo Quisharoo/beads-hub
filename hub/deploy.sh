@@ -151,11 +151,12 @@ if [[ $mode == deploy ]]; then
     node_path=$(realpath "$(command -v node)")
     "$node_path" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 16)) process.exit(1)'
     mkdir "$stage/release"
-    git -C "$repo" archive "$sha" hub scripts docs/client.md | tar -xf - -C "$stage/release"
+    git -C "$repo" archive "$sha" hub scripts | tar -xf - -C "$stage/release"
     (
       cd "$stage/release"
       npm ci --prefix hub --omit=dev --ignore-scripts --no-audit --no-fund
       "$node_path" --test hub/*.spec.js
+      "$node_path" scripts/refresh-installer.js > installer.sha256
       bash hub/prepare-core.sh "$stage/release" "$stage"
       ln -s "$node_path" node
       touch .prepared
@@ -170,7 +171,7 @@ if [[ $mode == deploy ]]; then
 fi
 [[ -f $release/.prepared ]]
 if [[ $mode == deploy && -f $config/enroll.json ]]; then
-  installer_sha=$(sed -nE 's/^  printf .* ([a-f0-9]{64}) .*/\1/p' "$release/docs/client.md")
+  installer_sha=$(< "$release/installer.sha256")
   [[ $installer_sha =~ ^[a-f0-9]{64}$ ]]
   consumers="$config/cloud-hook-repos"
   [[ -f $consumers ]] || {

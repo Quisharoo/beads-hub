@@ -376,11 +376,7 @@ esac
 
 test('rejects a stale consumer before switching a prepared release', async (t) => {
   const { config, root, release, stub, prepared } = await preparedRelease(t);
-  await mkdir(join(prepared, 'docs'));
-  await writeFile(
-    join(prepared, 'docs/client.md'),
-    await readFile(new URL('../docs/client.md', import.meta.url))
-  );
+  await writeFile(join(prepared, 'installer.sha256'), 'a'.repeat(64));
   await writeFile(join(prepared, 'node'), '#!/bin/bash\necho candidate\n', {
     mode: 0o700
   });

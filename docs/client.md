@@ -97,9 +97,12 @@ shell.
 
 ## Verify the installer
 
-Use the owner’s DNS name and the SHA-256 below. This checks the host-independent
-installer before running it. The installer checks the upstream archive
-separately. The installer pins each helper by SHA-256.
+Ask the owner for the DNS name and the SHA-256 from the verified release
+(`cat ~/services/beads-hub/current/installer.sha256` on the hub host). Set
+`BEADS_INSTALLER_SHA256` to that value through a trusted channel independent of
+the download. This checks the host-independent installer before running it. The
+installer checks the upstream archive separately. The installer pins each helper
+by SHA-256.
 
 For a split proxy, keep your normal HTTPS proxy for GitHub and set
 `export BEADS_HUB_PROXY=http://127.0.0.1:1055` to your Tailscale HTTP proxy.
@@ -121,7 +124,7 @@ export BEADS_HUB_HOST=hub.example.test
     curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' c169b685460220d6fed8eaf30dbfac58352eb6623f9094a28aad27289ea44483 "$file" | "$@" -c -
+  printf '%s  %s\n' "${BEADS_INSTALLER_SHA256:?set the verified release checksum}" "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```
@@ -164,9 +167,9 @@ without delete or sweep. Keep the secret away from untrusted jobs.
    agents. SessionStart launches a detached installer. The first prompt may
    appear before installation finishes. Missing tokens and existing
    installations skip bootstrap. Failed downloads retry on the next session
-   start. When the portable installer changes, run
-   `node scripts/refresh-installer.js` in beads-hub and regenerate the project
-   hooks with the candidate setup script.
+   start. Auto-deploy updates the hook in registered consumer repositories when
+   a release changes the installer. Use the installed setup command for other
+   repositories.
 3. Check `bdh health` in a fresh container. A rejected secret stops installation
    without asking for approval. On the hub run
    `./scripts/disconnect-machine.sh <assigned-name>` to revoke all copies, then
