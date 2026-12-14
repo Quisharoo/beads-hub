@@ -138,13 +138,13 @@ dependencies from `hub/package-lock.json`.
 
    Auto-deploy runs only a main commit whose signature `git verify-commit`
    accepts against keys the operator names in deploy.env. With none named it
-   refuses and files one bead per commit, so a push to main alone never runs
-   code on the hub. The running release is untouched either way: the merge that
-   introduced this check still deploys under the previous release's auto-deploy,
-   and later merges wait until signers are configured. GitHub signs the merges
-   it makes with its web-flow GPG key, so trusting that key accepts anything
-   merged through GitHub by an account with merge rights; for the owner's own
-   key only, merge locally with a signed commit and push.
+   refuses and tracks one open bead per failure condition, so a push to main
+   alone never runs code on the hub. The running release is untouched either
+   way: the merge that introduced this check still deploys under the previous
+   release's auto-deploy, and later merges wait until signers are configured.
+   GitHub signs the merges it makes with its web-flow GPG key, so trusting that
+   key accepts anything merged through GitHub by an account with merge rights;
+   for the owner's own key only, merge locally with a signed commit and push.
 
    ```bash
    umask 077
