@@ -50,6 +50,50 @@ test('other commands are unchanged', () => {
   ]);
 });
 
+test('shortcuts the hub cannot serve run as their supported equivalents (hub-98ax)', () => {
+  const created = run('q', 'Fix login', '-l', 'ops', '--acceptance', 'done');
+  assert.deepEqual(created.slice(0, 7), [
+    'create',
+    'Fix login',
+    '-l',
+    'ops',
+    '--acceptance',
+    'done',
+    '--silent'
+  ]);
+  assert.deepEqual(run('priority', 'hub-1', '3'), [
+    'update',
+    'hub-1',
+    '--priority',
+    '3'
+  ]);
+  assert.deepEqual(run('tag', 'hub-1', 'ops'), [
+    'label',
+    'add',
+    'hub-1',
+    'ops'
+  ]);
+  assert.deepEqual(run('note', 'hub-1', 'ran', 'the', 'check'), [
+    'update',
+    'hub-1',
+    '--append-notes',
+    'ran the check'
+  ]);
+  const dir = mkdtempSync(join(tmpdir(), 'bdh-note-'));
+  try {
+    writeFileSync(join(dir, 'n.txt'), 'from a file\n');
+    assert.deepEqual(run('note', 'hub-1', '--file', join(dir, 'n.txt')), [
+      'update',
+      'hub-1',
+      '--append-notes',
+      'from a file'
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.deepEqual(run('note', '--help'), ['note', '--help']);
+});
+
 test('every command passes the native error exit code through (hub-8yz.4)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bdh-'));
   const fake = join(dir, 'bd');
