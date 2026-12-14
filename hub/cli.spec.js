@@ -91,7 +91,7 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     });
   assert.equal((await call('issues', 'POST', 'bad')).status, 401);
   assert.match(
-    (await (await call('issues/job-1:close')).json()).error,
+    (await (await call('issues/job-1:close')).json()).detail,
     /owner.*issues.close/
   );
   for (const path of [
@@ -270,7 +270,14 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
       JSON.stringify(body)
     );
     assert.equal(refused.status, 400);
-    assert.match((await refused.json()).error, /--acceptance/);
+    // The native client prints a problem's code and detail, and nothing else.
+    assert.equal(
+      refused.headers.get('content-type'),
+      'application/problem+json; charset=utf-8'
+    );
+    const problem = await refused.json();
+    assert.equal(problem.code, 'invalid_argument');
+    assert.match(problem.detail, /--acceptance/);
   }
   assert.equal(hits, before);
   assert.equal(
