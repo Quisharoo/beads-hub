@@ -118,3 +118,88 @@ test('the tools gateway refuses a create without acceptance before core', async 
     (error) => error instanceof ToolError && error.status === 503
   );
 });
+
+test('only dispatch_actors may add the labels an agent runner picks up', () => {
+  // Delegation manifesto, principle 3: authority comes from the credential, not
+  // the text. A leaked cloud or bot token must not hand work to an agent that
+  // holds the operator's keys. Fix: list trusted machines in dispatch_actors.
+  const policy = {
+    require_acceptance: false,
+    dispatch_labels: ['dispatch', 'ci-review', 'github-actions'],
+    dispatch_actors: ['pro']
+  };
+  const refused = /may not add dispatch, ci-review, github-actions/;
+  /** @type {[string, unknown][]} */
+  const cases = [
+    ['issues.create', { title: 't', labels: ['ops', 'dispatch'] }],
+    ['issues.create', { title: 't', labels: ['ci-review'] }],
+    ['issues.update', { patch: { add_labels: ['dispatch'] } }],
+    ['issues.update', { patch: { labels: ['dispatch'] } }],
+    [
+      'issues.batchCreate',
+      { items: [{ title: 'a' }, { title: 'b', labels: ['dispatch'] }] }
+    ],
+    [
+      'issues.batchApply',
+      {
+        items: [{ update: { patch: { labels: { add: ['github-actions'] } } } }]
+      }
+    ],
+    [
+      'issues.batchApply',
+      { items: [{ create: { title: 'c', labels: ['dispatch'] } }] }
+    ]
+  ];
+  for (const [operation, body] of cases) {
+    assert.match(
+      refusal(policy, operation, body, 'cloud-default') ?? '',
+      refused,
+      operation
+    );
+    assert.equal(refusal(policy, operation, body, 'pro'), undefined, operation);
+  }
+  // Taking labels away and mentioning them in text stay open to every machine.
+  for (const body of [
+    { patch: { remove_labels: ['dispatch'] } },
+    { patch: { labels: { remove: ['dispatch'], remove_prefixes: ['repo:'] } } },
+    { patch: { description: 'add the dispatch label when ready' } },
+    { title: 't', labels: ['dispatcher-ops'] },
+    // repo: only picks the checkout; it starts nothing on its own.
+    { patch: { add_labels: ['repo:beads-hub'] } }
+  ])
+    assert.equal(
+      refusal(policy, 'issues.update', body, 'cloud-default'),
+      undefined
+    );
+  // No list means no rule, so a generic hub is unchanged.
+  assert.equal(
+    refusal(
+      off,
+      'issues.create',
+      { title: 't', labels: ['dispatch'] },
+      'anyone'
+    ),
+    undefined
+  );
+});
+
+test('only memory_actors may write memories', () => {
+  const policy = { require_acceptance: false, memory_actors: ['pro', 'air'] };
+  assert.match(
+    refusal(
+      policy,
+      'memories.remember',
+      { key: 'k', value: 'v' },
+      'grokbot-box-chief-of-staff'
+    ) ?? '',
+    /may not write memories.*memory_actors/
+  );
+  assert.equal(
+    refusal(policy, 'memories.remember', { key: 'k', value: 'v' }, 'air'),
+    undefined
+  );
+  assert.equal(
+    refusal(off, 'memories.remember', { key: 'k', value: 'v' }, 'anyone'),
+    undefined
+  );
+});

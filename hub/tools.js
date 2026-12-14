@@ -48,7 +48,7 @@ export function createGateway(tokenFile, project_id, port, policyFile) {
           503
         );
       });
-      const reason = refusal(policy, 'issues.create', body);
+      const reason = refusal(policy, 'issues.create', body, actor);
       if (reason) throw new ToolError(reason, 400);
     }
     const url = new URL(base + '/v0/beads' + path);
