@@ -122,6 +122,9 @@ dependencies from `hub/package-lock.json`.
    cannot serve a migrated database, so rollback after that point is a fix
    forward or a restore. Rerun with `--migrate` to consent; the deploy stops
    core, takes a backup, migrates every hub database, then starts the release.
+   Revisit if: deploys are rerun with `--migrate` by reflex, without anyone
+   reading why they stopped. Then the stop is ceremony: migrate after the backup
+   automatically and keep only the no-rollback warning.
 
 4. After loopback checks pass, compare `tailscale serve status` with the port
    table and add the private routes. On the hub host, the route changes required
@@ -419,6 +422,10 @@ refusal tells the caller to add `--acceptance`. The file is read on each write,
 so edits need no restart. Without it, nothing is enforced. An invalid file
 refuses writes with 503 until the owner fixes it. Household and custom spaces
 are not affected.
+
+Revisit if: acceptance criteria turn into filler ("done when done"), or refusals
+in the gateway log mostly hit quick notes rather than real work. Then narrow the
+rule (for example to bugs and P1/P2) instead of adding exceptions.
 
 ## Optional household board
 
