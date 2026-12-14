@@ -14,4 +14,4 @@ for database in ../beads_space_*; do
   (cd "$database" && "$HOME/services/beads-hub/bin/dolt" backup sync-url "file://$stage/${database##*/}")
 done
 mv -T "$stage" "$base/$(date -u +%Y%m%dT%H%M%SZ)"
-find "$base" -mindepth 1 -maxdepth 1 -type d -name '????????T??????Z' -mtime +30 -exec rm -rf -- {} +
+bash "$(dirname -- "${BASH_SOURCE[0]}")/prune-backups.sh" "$base"
