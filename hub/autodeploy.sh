@@ -9,6 +9,8 @@ repo=${BEADS_HUB_REPO:-$HOME/code/beads-hub}
 root=${BEADS_HUB_ROOT:-$HOME/services/beads-hub}
 bdh=${BEADS_HUB_BDH:-$HOME/.local/bin/bdh}
 held="$root/autodeploy.held"
+# Labels route a failed deploy to whoever watches them; set in deploy.env.
+labels=${BEADS_DEPLOY_FAILURE_LABELS:-ops}
 
 cd "$repo"
 git fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main
@@ -42,7 +44,7 @@ case $status in
     ;;
   *)
     printf '%s\n' "$sha" > "$held"
-    "$bdh" create "Hub auto-deploy of $short failed; previous release kept" -p 2 -l ops,ci-review \
+    "$bdh" create "Hub auto-deploy of $short failed; previous release kept" -p 2 -l "$labels" \
       --external-ref "beads-hub:deploy:$sha" --silent \
       -d "deploy.sh exited $status for $sha and restored the previous release if it had switched. Last lines:
 $(tail -n 40 "$log")" \

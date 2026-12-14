@@ -123,10 +123,11 @@ dependencies from `hub/package-lock.json`.
    release and restores the previous one if a check fails. Exit codes tell the
    timer what to do: 75 (sync window, conflicting deploy, stale consumer hook)
    retries on the next run; 3 (schema migrations pending) opens a human gate;
-   any other failure files an `ops,ci-review` bead with the log for agents.
-   Either way that commit is held until main moves. Logs:
-   `journalctl --user -u beads-hub-autodeploy.service`. Revisit if a merge needs
-   a staged rollout: hold that commit with
+   any other failure files a bead with the log, labelled by
+   `BEADS_DEPLOY_FAILURE_LABELS` in deploy.env (default `ops`), so whatever
+   dispatches those labels to agents picks it up. Either way that commit is held
+   until main moves. Logs: `journalctl --user -u beads-hub-autodeploy.service`.
+   Revisit if a merge needs a staged rollout: hold that commit with
    `echo <sha> > ~/services/beads-hub/autodeploy.held`.
 
    A deploy also ships the client: each connected machine updates itself at its
