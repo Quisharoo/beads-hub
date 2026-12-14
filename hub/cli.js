@@ -101,13 +101,51 @@ function checkIdentity(
     ) {
       throw new Error('invalid identity');
     }
-    if (name === 'ITEMS' && Array.isArray(field)) {
-      for (const item of field)
+    if (['ITEMS', 'CREATE', 'UPDATE', 'CLOSE', 'PATCH'].includes(name)) {
+      // An envelope is an object or a list of them; check every element.
+      for (const item of Array.isArray(field) ? field : [field])
         checkIdentity(item, actor, operation, undefined, machine);
-    } else if (['CREATE', 'UPDATE', 'CLOSE', 'PATCH'].includes(name)) {
-      checkIdentity(field, actor, operation, undefined, machine);
     }
   }
+}
+
+// The one write that reads its query: issues:claimNext takes the ready
+// listing's filters (core's readyFilters, plus sort). Core refuses any query
+// on the other writes, so the gateway forwards none.
+const claimNextQuery = new Set([
+  'assignee',
+  'exclude_label',
+  'exclude_type',
+  'has_metadata_key',
+  'include_deferred',
+  'include_ephemeral',
+  'label',
+  'label_any',
+  'label_pattern',
+  'label_regex',
+  'metadata_field',
+  'parent',
+  'priority',
+  'sort',
+  'type',
+  'unassigned'
+]);
+
+/**
+ * The core target for a write: the matched path, plus only the query
+ * parameters that write reads, re-encoded from what was checked.
+ *
+ * @param {string} path
+ * @param {string} target - The raw request target.
+ * @param {string} operation
+ * @returns {{target: string} | {refused: string}}
+ */
+function writeTarget(path, target, operation) {
+  const query = new URLSearchParams(target.slice(path.length + 1));
+  const allowed = operation === 'issues.claimNext' ? claimNextQuery : new Set();
+  for (const name of query.keys())
+    if (!allowed.has(name)) return { refused: name };
+  return { target: path + (query.size ? '?' + query : '') };
 }
 
 /**
@@ -161,7 +199,7 @@ export function mountCli(
         'Missing or invalid CLI bearer. Ask the hub owner for a registered credential.'
       );
     const { actor, tools } = identity;
-    const target = req.originalUrl;
+    let target = req.originalUrl;
     const path = target.split('?')[0];
     const operation =
       path.startsWith(prefix) &&
@@ -188,6 +226,19 @@ export function mountCli(
       );
     let body;
     if (req.method !== 'GET') {
+      const write = writeTarget(path, target, operation);
+      if ('refused' in write)
+        return refuse(
+          res,
+          400,
+          'invalid_argument',
+          'Unsupported query parameter ' +
+            JSON.stringify(write.refused) +
+            ' for ' +
+            operation +
+            '. Send write arguments in the body.'
+        );
+      target = write.target;
       let policy;
       try {
         policy = await loadPolicy(join(directory, 'policy.json'));

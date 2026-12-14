@@ -5,7 +5,7 @@ checkout.
 
 | Loopback listener | Service            | Ingress                |
 | ----------------- | ------------------ | ---------------------- |
-| 18130             | Dolt SQL           | Tailnet TCP on 13306   |
+| 18130             | Dolt SQL           | None; SSH forward      |
 | 18131             | Beads v1.4.0 HTTP  | None                   |
 | 18132             | MCP and OAuth      | Funnel HTTPS on 443    |
 | 18133             | CLI and automation | Tailnet HTTPS on 10443 |
@@ -14,8 +14,13 @@ checkout.
 
 Keep core credentials on the hub. Only the gateway and an optional local
 break-glass operator need one. Both HTTPS ports terminate at the gateway. The
-CLI and automation APIs have separate token registries and scopes. The Dolt
-route is for the read-only `beads_ro` user; root stays loopback-only.
+CLI and automation APIs have separate token registries and scopes. Dolt has no
+tailnet route. Anything that reaches the listener, an SSH forward included,
+arrives from loopback and matches `root@localhost`, so root has a password:
+deploy generates it once into `~/.config/beads-hub/dolt-credentials` (mode 0600)
+and sets it on root with `hub/dolt-root.sh ensure`. That file is its only copy.
+Beads reads it through `~/.config/beads/credentials`, a link the helper creates,
+and `hub/dolt-root.sh sql` runs SQL from stdin as root with it.
 
 ## Release constraints
 
@@ -130,6 +135,28 @@ dependencies from `hub/package-lock.json`.
    until main moves. Logs: `journalctl --user -u beads-hub-autodeploy.service`.
    Revisit if a merge needs a staged rollout: hold that commit with
    `echo <sha> > ~/services/beads-hub/autodeploy.held`.
+
+   Auto-deploy runs only a main commit whose signature `git verify-commit`
+   accepts against keys the operator names in deploy.env. With none named it
+   refuses and files one bead per commit, so a push to main alone never runs
+   code on the hub. The running release is untouched either way: the merge that
+   introduced this check still deploys under the previous release's auto-deploy,
+   and later merges wait until signers are configured. GitHub signs the merges
+   it makes with its web-flow GPG key, so trusting that key accepts anything
+   merged through GitHub by an account with merge rights; for the owner's own
+   key only, merge locally with a signed commit and push.
+
+   ```bash
+   umask 077
+   export GNUPGHOME="$HOME/.config/beads-hub/deploy-gnupg"
+   mkdir -p "$GNUPGHOME"
+   curl -fsSL https://github.com/web-flow.gpg | gpg --import
+   echo "BEADS_DEPLOY_GNUPGHOME=$GNUPGHOME" >> ~/.config/beads-hub/deploy.env
+   rm -f ~/services/beads-hub/autodeploy.held
+   ```
+
+   For SSH-signed commits set `BEADS_DEPLOY_ALLOWED_SIGNERS` to an
+   allowed-signers file (`ssh-keygen -Y verify` format) instead or as well.
 
    A deploy also ships the client: each connected machine updates itself at its
    next `bdh` command, and `/admin` lists machines still behind. Approving a
@@ -282,26 +309,29 @@ On the hub host, once:
 ```bash
 umask 077
 openssl rand -hex 24 > ~/.config/beads-hub/dolt-readonly-password
-export DOLT_ROOT_PATH="$HOME/.local/state/beads-hub/dolt-config"
-pw=$(cat ~/.config/beads-hub/dolt-readonly-password)
-~/services/beads-hub/bin/dolt --host 127.0.0.1 --port 18130 --no-tls -u root -p "" sql -q \
-  "CREATE USER IF NOT EXISTS 'beads_ro'@'%' IDENTIFIED BY '$pw'; GRANT SELECT ON beads_hub.* TO 'beads_ro'@'%';"
-sudo tailscale serve --bg --tcp=13306 tcp://127.0.0.1:18130
+printf "CREATE USER IF NOT EXISTS 'beads_ro'@'%%' IDENTIFIED BY '%s'; GRANT SELECT ON beads_hub.* TO 'beads_ro'@'%%';\n" \
+  "$(cat ~/.config/beads-hub/dolt-readonly-password)" | ~/services/beads-hub/current/hub/dolt-root.sh sql
 ```
 
-The grant lives in the Dolt privileges file, so releases keep it. Tailscale
-forwards from loopback, which is why the user's host is `%`. Revoke with
-`DROP USER 'beads_ro'@'%'` and `sudo tailscale serve --tcp=13306 off`.
+The grant lives in the Dolt privileges file, so releases keep it. Forwards
+arrive from loopback, which is why the user's host is `%`. Revoke with
+`printf "DROP USER 'beads_ro'@'%%';\n" | ~/services/beads-hub/current/hub/dolt-root.sh sql`.
+
+Viewers reach Dolt through an SSH forward from their own machine, so the SQL
+port is never offered to the whole tailnet:
+`ssh -N -L 13306:127.0.0.1:18130 <hub-ssh-host>`. If an older setup still serves
+it with `tailscale serve --tcp=13306`, turn that off with
+`sudo tailscale serve --tcp=13306 off`.
 
 On a client, copy the password to a mode 0600 file and wrap the v1.3.4 CLI,
 which matches the server schema. Use a workspace outside all repositories with a
-server-mode `metadata.json` naming host, port 13306, `beads_hub`, the hub
-project ID and `"dolt_server_user": "beads_ro"`.
+server-mode `metadata.json` naming host `127.0.0.1`, port 13306, `beads_hub`,
+the hub project ID and `"dolt_server_user": "beads_ro"`.
 
 ```bash
 export BEADS_DIR="$HOME/.local/share/beads-hub/readonly/.beads"
 export BD_BACKUP_ENABLED=0 BEADS_DOLT_SERVER_MODE=1 BEADS_DOLT_AUTO_START=0
-export BEADS_DOLT_SERVER_HOST='<hub-dns-name>' BEADS_DOLT_SERVER_PORT=13306
+export BEADS_DOLT_SERVER_HOST=127.0.0.1 BEADS_DOLT_SERVER_PORT=13306
 export BEADS_DOLT_SERVER_DATABASE=beads_hub BEADS_DOLT_SERVER_USER=beads_ro
 export BEADS_DOLT_PASSWORD="$(cat ~/.config/beads-hub/dolt-readonly-password)"
 bd graph --all --html > graph.html
@@ -315,7 +345,7 @@ For a live tree, board and dependency view, run
 same environment. It takes the user from `metadata.json`, not
 `BEADS_DOLT_SERVER_USER`, and falls back to `root`. It sends the password only
 to endpoints listed in `B9S_TRUSTED_DOLT_ENDPOINTS`, so set that to
-`<hub-dns-name>:13306`. Its writes fail with the read-only user.
+`127.0.0.1:13306`. Its writes fail with the read-only user.
 
 ## ChatGPT and Claude
 

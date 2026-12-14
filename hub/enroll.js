@@ -254,7 +254,14 @@ export function enrollment(
     () => openHumanGates(directory),
     async () => clientsBehind(directory, await clientRelease())
   );
-  /** @param {Omit<Entry,'created'|'expires'>} request */
+  /**
+   * Queues a request for the owner, or says why not. A full queue refuses new
+   * requests rather than dropping waiting ones, so a flood cannot push out an
+   * approval the owner is about to give.
+   *
+   * @param {Omit<Entry,'created'|'expires'>} request
+   * @returns {{url: string} | {reason: string}}
+   */
   function enqueue(request) {
     for (const [id, e] of pending)
       if (!e.busy && e.expires <= now()) pending.delete(id);
@@ -262,28 +269,28 @@ export function enrollment(
       [...pending.values()].filter((e) => e.source === request.source).length >=
       3
     )
-      return;
-    if (pending.size >= 256) {
-      const oldest = [...pending].find(([, e]) => !e.busy);
-      if (!oldest) return;
-      pending.delete(oldest[0]);
-    }
+      return { reason: 'Too many pending requests from this network.' };
+    if (pending.size >= 256)
+      return {
+        reason: 'The hub has too many pending requests. Retry in a few minutes.'
+      };
     const id = randomBytes(16).toString('hex');
     pending.set(id, { ...request, created: now(), expires: now() + 600000 });
     void alerts.notify();
-    return origin + '/approve/' + id;
+    return { url: origin + '/approve/' + id };
   }
   /** @type {import('./public.js').Approval} */
   const approval = {
     start(source, digest, space) {
       if (!Object.hasOwn(spaces, space)) return;
-      return enqueue({
+      const queued = enqueue({
         source,
         digest,
         space,
         kind: 'oauth',
         actor: 'oauth-' + randomBytes(12).toString('hex')
       });
+      return 'url' in queued ? queued.url : undefined;
     },
     consume(digest) {
       for (const [id, e] of pending) {
@@ -331,22 +338,15 @@ export function enrollment(
         .send(
           'Invalid machine name. Set BEADS_CLIENT_NAME to a short hostname.'
         );
-    if (proposed) {
-      const registry = JSON.parse(
-        await readFile(join(directory, 'cli.json'), 'utf8')
-      );
-      if (
-        (kind !== 'cloud' && /^(cloud-|oauth-)/i.test(proposed)) ||
-        Object.keys(registry).some(
-          (name) => name.toLowerCase() === proposed.toLowerCase()
-        )
-      )
-        return res
-          .status(409)
-          .send(
-            'Name reserved or already registered. Choose another BEADS_CLIENT_NAME.'
-          );
-    }
+    // Only the fixed prefixes are refused here. A name someone already
+    // registered is queued like any other, so this unauthenticated route never
+    // says which names exist; approving it fails instead (register.sh).
+    if (proposed && kind !== 'cloud' && /^(cloud-|oauth-)/i.test(proposed))
+      return res
+        .status(400)
+        .send(
+          'Names starting cloud- or oauth- are reserved. Choose another BEADS_CLIENT_NAME.'
+        );
     const source = clientAddress(req);
     for (const [id, entry] of pending) {
       if (!entry.busy && entry.expires <= now()) pending.delete(id);
@@ -361,15 +361,15 @@ export function enrollment(
         pending.delete(id);
       }
     }
-    const url = enqueue({
+    const queued = enqueue({
       source,
       digest,
       kind,
       actor: proposed ?? kind + '-' + randomBytes(6).toString('hex')
     });
-    return url
-      ? res.send(url)
-      : res.status(429).send('Too many pending requests from this network.');
+    // 429 for both refusals: the pinned installer prints its body and stops.
+    if ('url' in queued) return res.send(queued.url);
+    return res.status(429).set('Retry-After', '60').send(queued.reason);
   });
   privateApp.all(['/admin', '/approve/:id'], async (req, res) => {
     // The TCP listener is still used for bearer-authorized automation.

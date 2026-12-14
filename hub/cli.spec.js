@@ -26,6 +26,7 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     'issues.update',
     'issues.batchCreate',
     'issues.batchApply',
+    'issues.claimNext',
     'issues.release',
     'issues.batchClose',
     'issues.delete',
@@ -135,7 +136,13 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     [
       'issues:batchApply',
       { items: [{ update: { expected_assignee: 'other' } }] }
-    ]
+    ],
+    // Envelopes given as lists are checked element by element.
+    [
+      'issues:batchApply',
+      { items: [{ update: [{ patch: { assignee: 'other' } }] }] }
+    ],
+    ['issues:batchApply', { items: [{ create: [{ created_by: 'other' }] }] }]
   ])) {
     assert.equal(
       (
@@ -189,6 +196,31 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
       )
     ).status,
     200
+  );
+  // Writes reach core with only the query parameters they read.
+  const hitsBefore = hits;
+  for (const path of [
+    'issues?actor=other',
+    'issues/job-1:release?force=true',
+    'issues:claimNext?limit=1',
+    'issues:claimNext?label=a&assignee=x&session=other'
+  ]) {
+    const refused = await call(path);
+    assert.equal(
+      refused.status,
+      400,
+      'A write must not forward unchecked query parameters to core (turn failures into tests): cli.js writeTarget allows only issues:claimNext filters'
+    );
+    assert.match((await refused.json()).detail, /Unsupported query parameter/);
+  }
+  assert.equal(hits, hitsBefore);
+  assert.equal(
+    (await (await call('issues:claimNext?label=a&sort=priority')).json()).url,
+    'http://127.0.0.1:18131/v0/beads/issues:claimNext?label=a&sort=priority'
+  );
+  assert.equal(
+    (await (await call('issues:claimNext')).json()).url,
+    'http://127.0.0.1:18131/v0/beads/issues:claimNext'
   );
   assert.equal(
     await (await call('events:watch', 'GET')).text(),
