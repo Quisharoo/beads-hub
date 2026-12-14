@@ -62,9 +62,12 @@ export function parseRunTokens(text) {
  */
 const minutes = (a, b) => (Date.parse(b) - Date.parse(a)) / 60000;
 
-/** @param {number[]} xs */
+/**
+ * @param {number[]} xs
+ * @returns {number | null} null when there is nothing to take the median of
+ */
 export function median(xs) {
-  if (!xs.length) return NaN;
+  if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
   const mid = s.length >> 1;
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
@@ -181,7 +184,7 @@ export function toMarkdown(s) {
         `| ${r.id} | ${r.waitMin} min${r.waiting ? ' (still waiting)' : ''} | ${r.runs} | ${r.runMin} min | ${r.tokens.join('+') || 0} | ${r.outcome} | ${r.prs.join(' ') || '-'} |`
     ),
     '',
-    `Totals: ${t.merged} merged, ${t.closedNoPR} closed without PR, ${t.gated} gated, ${t.dropped} dropped, ${t.open} open. Queue wait median ${t.medianWaitMin} min, max ${t.maxWaitMin} min${t.maxWaitMin > 60 ? ' (over 1 h: evidence for running several agents at once)' : ''}. Tokens ${t.tokens}.`
+    `Totals: ${t.merged} merged, ${t.closedNoPR} closed without PR, ${t.gated} gated, ${t.dropped} dropped, ${t.open} open. Queue wait median ${t.medianWaitMin === null ? 'n/a (none started yet)' : `${t.medianWaitMin} min`}, max ${t.maxWaitMin} min${t.maxWaitMin > 60 ? ' (over 1 h: evidence for running several agents at once)' : ''}. Tokens ${t.tokens}.`
   ];
   const orphans = s.rows.flatMap((r) => r.orphanPRs);
   const dead = s.rows.filter((r) => r.deadClaim).map((r) => r.id);
