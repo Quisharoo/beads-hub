@@ -92,8 +92,9 @@ explicitly when launching one agent inside another. Existing issues claimed with
 `bdh update ID --claim` record `metadata.claimed_via`; machine lease ownership
 is unchanged. Read attribution with `bdh show ID --json`. A leased claim starts
 one detached heartbeat per bead and actor; the worker refreshes the lease once a
-minute while the nearest agent ancestor is alive. Shell claims follow the parent
-shell.
+minute while the nearest agent ancestor is alive and active. Shell claims follow
+the parent shell. Renewals stop after two hours without a change in process tree
+CPU time. Set `BEADS_HUB_IDLE_SECONDS` before claiming to change this interval.
 
 ## Verify the installer
 

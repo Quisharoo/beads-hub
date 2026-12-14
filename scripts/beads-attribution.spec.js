@@ -334,37 +334,46 @@ with subprocess.Popen(["sleep", "30"]) as holder:
   );
 });
 
-test('finds the claiming Codex thread rollout under CODEX_HOME (hub-jsx3.14)', (t) => {
-  const home = mkdtempSync(join(tmpdir(), 'bdh-codex-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const found = JSON.parse(
-    python(`
-from pathlib import Path
-home = Path(${JSON.stringify(home)})
-day = home / "sessions/2026/12/13"
-day.mkdir(parents=True)
-mine = day / "rollout-2026-12-13T10-00-00-01a1-thread.jsonl"
-mine.write_text("{}")
-(day / "rollout-2026-12-13T10-00-00-01a1-other.jsonl").write_text("{}")
-find = m["thread_activity"]
-print(json.dumps([str(find({"CODEX_HOME": str(home), "CODEX_THREAD_ID": "01a1-thread"})),
-                  find({"CODEX_HOME": str(home), "CODEX_THREAD_ID": "missing"}),
-                  find({"CODEX_HOME": str(home), "CODEX_THREAD_ID": "../x"}),
-                  find({"CODEX_HOME": str(home)})]))
-`)
-  );
-  assert.deepEqual(found, [
-    join(
-      home,
-      'sessions/2026/12/13/rollout-2026-12-13T10-00-00-01a1-thread.jsonl'
-    ),
-    null,
-    null,
-    null
-  ]);
+test('a busy descendant keeps any holder active, but unrelated and worker CPU do not', () => {
+  python(`
+import os, tempfile
+from contextlib import ExitStack
+from subprocess import CompletedProcess
+from unittest.mock import patch
+heartbeat = m["heartbeat"]
+P = m["Process"]
+for name in ("codex", "unlisted-agent"):
+    now = [0]
+    beats = []
+    def snapshot(*args):
+        tick = str(now[0])
+        return {
+            10: P(10, 1, "start", "S", name, "0"),
+            11: P(11, 10, "start", "S", "sh", "0"),
+            12: P(12, 11, "start", "R", "build", str(min(now[0], 120))),
+            13: P(13, 1, "start", "R", "other", tick),
+            14: P(14, 10, "start", "R", "worker", tick),
+            15: P(15, 14, "start", "R", "ps", tick),
+        }
+    def advance(seconds):
+        now[0] += seconds
+        assert now[0] <= 240, "unrelated CPU kept the lease alive"
+    def renew(*args, **kwargs):
+        beats.append(now[0])
+        return CompletedProcess(args, 0)
+    with tempfile.NamedTemporaryFile() as lock, ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, BEADS_HUB_IDLE_SECONDS="120"))
+        stack.enter_context(patch.dict(heartbeat.__globals__, processes=snapshot))
+        stack.enter_context(patch("os.getpid", return_value=14))
+        stack.enter_context(patch("time.monotonic", side_effect=lambda: now[0]))
+        stack.enter_context(patch("time.sleep", side_effect=advance))
+        stack.enter_context(patch("subprocess.run", side_effect=renew))
+        heartbeat("fake", lock.fileno(), 10, "start", "test")
+    assert beats == [0, 60, 120, 180], (name, beats)
+`);
 });
 
-test('a Codex claim stops heartbeating once its thread goes idle, though the app-server lives (hub-jsx3.14)', (t) => {
+test('an idle sleep process loses its heartbeat while still alive (hub-segw.25)', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'bdh-idle-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = join(dir, 'bd');
@@ -381,39 +390,27 @@ test('a Codex claim stops heartbeating once its thread goes idle, though the app
 from pathlib import Path
 m = runpy.run_path(sys.argv[1])
 state = Path(os.environ["BEADS_DIR"])
-rollout, beats = state / "rollout.jsonl", state / "beats"
-rollout.write_text("{}")
-# The long-lived app-server stands in as the holder and never exits here.
+beats = state / "beats"
 with subprocess.Popen(["sleep", "60"]) as server:
     try:
         process = m["processes"]("-p", str(server.pid))[server.pid]
         def worker(bead):
             fd = os.open(state / bead, os.O_CREAT | os.O_RDWR, 0o600)
             return subprocess.Popen([sys.executable, sys.argv[1], "--heartbeat-worker", sys.argv[2],
-                                     str(fd), str(process.pid), process.started, bead, str(rollout)],
+                                     str(fd), str(process.pid), process.started, bead],
                                     pass_fds=(fd,))
         live = worker("live")
         for _ in range(50):
             if beats.exists():
                 break
             time.sleep(.1)
-        assert beats.exists(), "an active thread's claim was not renewed"
-        assert live.poll() is None, "worker stopped while the thread was active"
+        assert beats.exists(), "a new holder's claim was not renewed"
+        assert live.poll() is None, "worker stopped while the holder was active"
         released = worker("released")
         (state / "released").unlink()
         assert released.wait(timeout=10) == 0
         assert live.poll() is None, "release stopped another bead's heartbeat"
-        old = time.time() - 3 * 60 * 60
-        os.utime(rollout, (old, old))
-        live.wait(timeout=10)
-        beats.unlink()
-        idle = worker("idle")
-        idle.wait(timeout=10)
-        assert not beats.exists(), "an idle thread's claim was renewed"
-        rollout.unlink()
-        gone = worker("gone")
-        gone.wait(timeout=10)
-        assert not beats.exists(), "an archived thread's claim was renewed"
+        assert live.wait(timeout=10) == 0
         assert server.poll() is None
     finally:
         server.terminate()
@@ -422,7 +419,12 @@ with subprocess.Popen(["sleep", "60"]) as server:
       fake
     ],
     {
-      env: { ...process.env, BEADS_ACTOR: 'test/codex/thread', BEADS_DIR: dir },
+      env: {
+        ...process.env,
+        BEADS_ACTOR: 'test/custom/session',
+        BEADS_DIR: dir,
+        BEADS_HUB_IDLE_SECONDS: '6'
+      },
       timeout: 30000
     }
   );
