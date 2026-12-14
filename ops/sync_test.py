@@ -312,14 +312,18 @@ class AutoMerge(unittest.TestCase):
         enabled, hub = self.run_with([{"number": 7, "isDraft": False, "autoMergeRequest": None}], apply=False)
         self.assertEqual((enabled, hub.writes), ([7], []))
 
-    def gh(self, prs, review="completed", threads=(), required=("validation",), more=False):
-        """A fake gh: required checks, the owner's PRs, Codex's summary and threads."""
-        seen = []
+    def gh(self, prs, review="completed", threads=(), required=("validation", "codex-review"), more=False,
+           posted=()):
+        """A fake gh: required checks, open PRs, Codex's summary and threads, commit statuses."""
+        seen, writes = [], []
         state = '<!-- codex-review-state:v1 {"code_review":{"status":"%s"}} -->' % review
 
         def command(*args, parse=True):
             seen.append(args)
             path = next((arg for arg in args if arg.startswith("repos/") or arg == "graphql"), "") if args[:2] == ("gh", "api") else ""
+            if "-X" in args:
+                writes.append(dict(arg.split("=", 1) for arg in args if "=" in arg and not arg.startswith("repos/")))
+                return {}
             if path.endswith("rules/branches/main"):
                 return [{"type": "required_status_checks", "parameters": {"required_status_checks":
                          [{"context": name} for name in required]}}]
@@ -327,6 +331,8 @@ class AutoMerge(unittest.TestCase):
                 raise RuntimeError("no classic protection")
             if args[1:3] == ("pr", "list"):
                 return prs
+            if "/statuses" in path:
+                return list(posted)
             if "comments" in path:
                 return [[{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": state}]] if review else [[]]
             if path == "graphql":
@@ -337,18 +343,18 @@ class AutoMerge(unittest.TestCase):
             raise AssertionError(args)
         armed = []
         sync.command = command
-        patch_arm = patch.object(sync, "arm", lambda repo, number, disable=False: armed.append((number, disable)))
-        return seen, armed, patch_arm
+        patch_arm = patch.object(sync, "arm", lambda repo, number: armed.append(number))
+        return seen, writes, armed, patch_arm
 
     def setUp(self):
-        self.real, self.reviewed = sync.command, sync.REVIEWED_REPOS
-        sync.REVIEWED_REPOS = ("o/r",)
+        self.real, self.reviewed, self.exempt = sync.command, sync.REVIEWED_REPOS, sync.REVIEW_EXEMPT
+        sync.REVIEWED_REPOS, sync.REVIEW_EXEMPT = ("o/r",), ("app/dependabot",)
 
     def tearDown(self):
-        sync.command, sync.REVIEWED_REPOS = self.real, self.reviewed
+        sync.command, sync.REVIEWED_REPOS, sync.REVIEW_EXEMPT = self.real, self.reviewed, self.exempt
 
     def test_only_the_owner_account_is_listed(self):
-        seen, armed, arm = self.gh([])
+        seen, writes, armed, arm = self.gh([])
         with arm:
             sync.auto_merge("o/r", True)
         listing = next(args for args in seen if args[1:3] == ("pr", "list"))
@@ -356,39 +362,38 @@ class AutoMerge(unittest.TestCase):
 
     def test_a_repo_without_required_checks_is_never_armed(self):
         # docs/decisions/0001: unattended landing only behind required checks.
-        seen, armed, arm = self.gh([{"number": 1, "isDraft": False, "autoMergeRequest": None}], required=())
-        with arm, self.assertRaisesRegex(RuntimeError, "no required checks"):
-            sync.auto_merge("o/r", True)
-        self.assertEqual(armed, [])
-
-    def test_arming_waits_for_a_clear_codex_review(self):
-        # beads-hub#96 merged with two open P1s because nothing read the review.
-        pr = {"number": 7, "isDraft": False, "autoMergeRequest": None}
-        for review, threads, expected in [
-                ("completed", [], [(7, False)]),
-                (None, [], []),
-                ("in_progress", [], []),
-                ("completed", [("chatgpt-codex-connector[bot]", False)], []),
-                ("completed", [("chatgpt-codex-connector[bot]", True), ("someone", False)], [(7, False)])]:
-            seen, armed, arm = self.gh([pr], review=review, threads=threads)
-            with arm:
+        pr = {"number": 1, "isDraft": False, "autoMergeRequest": None}
+        for required, message in [((), "no required checks"), (("validation",), "codex-review is not a required check")]:
+            seen, writes, armed, arm = self.gh([pr], required=required)
+            with arm, self.assertRaisesRegex(RuntimeError, message):
                 sync.auto_merge("o/r", True)
-            self.assertEqual(armed, expected, (review, threads))
+            self.assertEqual(armed, [])
 
-    def test_threads_beyond_one_page_fail_closed(self):
-        # beads-hub#98 review: a finding on page two must not read as a clear review.
-        pr = {"number": 7, "isDraft": False, "autoMergeRequest": None}
-        seen, armed, arm = self.gh([pr], more=True)
-        with arm:
-            sync.auto_merge("o/r", True)
-        self.assertEqual(armed, [])
+    def test_codex_verdict_is_posted_as_the_required_status(self):
+        # beads-hub#96 and #98 merged with open Codex P1s: nothing GitHub enforced read the review.
+        pr = {"number": 7, "headRefOid": "abc", "author": {"login": "Quisharoo"}}
+        codex = "chatgpt-codex-connector[bot]"
+        for review, threads, more, expected in [
+                ("completed", [], False, "success"),
+                (None, [], False, "pending"),
+                ("in_progress", [], False, "pending"),
+                ("completed", [(codex, False)], False, "failure"),
+                ("completed", [(codex, True), ("someone", False)], False, "success"),
+                ("completed", [], True, "failure")]:
+            seen, writes, armed, arm = self.gh([pr], review=review, threads=threads, more=more)
+            sync.review_status("o/r", True)
+            self.assertEqual([(w["state"], w["context"]) for w in writes], [(expected, "codex-review")],
+                             (review, threads, more))
 
-    def test_a_new_finding_disarms_an_armed_pr(self):
-        pr = {"number": 7, "isDraft": False, "autoMergeRequest": {"mergeMethod": "SQUASH"}}
-        seen, armed, arm = self.gh([pr], threads=[("chatgpt-codex-connector[bot]", False)])
-        with arm:
-            sync.auto_merge("o/r", True)
-        self.assertEqual(armed, [(7, True)])
+    def test_exempt_authors_pass_and_unchanged_statuses_are_not_reposted(self):
+        bump = {"number": 8, "headRefOid": "def", "author": {"login": "app/dependabot"}}
+        seen, writes, armed, arm = self.gh([bump], review=None)
+        sync.review_status("o/r", True)
+        self.assertEqual(writes[0]["state"], "success")
+        seen, writes, armed, arm = self.gh([bump], review=None, posted=[
+            {"context": "codex-review", "state": "success", "description": writes[0]["description"]}])
+        sync.review_status("o/r", True)
+        self.assertEqual(writes, [])
 
 
 class Reconcile(unittest.TestCase):

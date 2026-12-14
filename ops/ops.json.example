@@ -49,5 +49,6 @@
       "is:unresolved environment:testflight level:fatal"
     ]
   },
-  "reviewed_repos": ["example-owner/app", "example-owner/beads-hub"]
+  "reviewed_repos": ["example-owner/app", "example-owner/beads-hub"],
+  "review_exempt_authors": ["app/dependabot"]
 }

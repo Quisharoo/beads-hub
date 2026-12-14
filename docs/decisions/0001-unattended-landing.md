@@ -5,9 +5,11 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 ## Decision
 
 - A ready PR authored by the owner's account merges itself once its repo's
-  required checks pass and, in repos Codex reviews, its review has finished with
-  no unresolved Codex thread: ops-sync on hel arms squash auto-merge, and
-  disarms it when a finding appears. No person reviews or presses merge.
+  required checks pass: ops-sync on hel arms squash auto-merge. In repos Codex
+  reviews, one required check is `codex-review`, which ops-sync posts on each
+  PR's head: pending until the review finishes, failing while a Codex thread is
+  unresolved. GitHub enforces it on every merge path. No person reviews or
+  presses merge.
 - Only repos with at least one required check are armed. A repo without one
   fails the org standard check instead (hub-segw.23).
 - beads-hub deploys itself from `main` every 5 minutes. A failed deploy files a
@@ -52,5 +54,6 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 
 - 2026-12-14: replaced "agents review and land PRs" in the owner's agent
   instructions.
-- 2026-12-14: arming waits for a clear Codex review (beads-hub#98), after #96
-  merged with two open P1s. Stopgap until a required check owns it (hub-rb6k4).
+- 2026-12-14: Codex's verdict gates merging (beads-hub#98), after #96 merged
+  with two open P1s; #98 itself merged with an open P1 because it gated only
+  ops-sync's arming. It is now the required status `codex-review` (hub-rb6k4).
