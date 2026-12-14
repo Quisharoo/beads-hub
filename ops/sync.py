@@ -380,15 +380,19 @@ REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!) {
       comments(first: 1) { nodes { author { login } body } } } } } } }"""
 
 
-def review_blockers(repo, number):
-    """Why Codex's review keeps this PR from merging, or [] once it may."""
+def review_blockers(repo, number, head):
+    """Why Codex's review of `head` keeps this PR from merging, or [] once it may."""
     comments = command("gh", "api", "--paginate", "--slurp",
                        f"repos/{repo}/issues/{number}/comments?per_page=100")
     states = [json.loads(match) for page in comments for comment in page
               if (comment.get("user") or {}).get("login", "").startswith(CODEX)
               for match in re.findall(r"codex-review-state:v1 (\{.*?\}) -->", comment.get("body") or "")]
-    if not states or (states[-1].get("code_review") or {}).get("status") != "completed":
+    review = (states[-1].get("code_review") or {}) if states else {}
+    if review.get("status") != "completed":
         return ["Codex review has not finished; it runs on open, or comment '@codex review'"]
+    if review.get("commit_sha") != head:
+        # A clear review of an earlier commit says nothing about what was pushed since.
+        return ["Codex review has not finished for the head commit; comment '@codex review'"]
     owner, name = repo.split("/")
     data = command("gh", "api", "graphql", "-f", f"query={REVIEW_THREADS}", "-F", f"owner={owner}",
                    "-F", f"name={name}", "-F", f"number={number}")
@@ -419,7 +423,7 @@ def review_status(repo, apply):
         if author in REVIEW_EXEMPT:
             verdict = ("success", f"{author}: Codex does not review this author")
         else:
-            blockers = review_blockers(repo, pr["number"])
+            blockers = review_blockers(repo, pr["number"], sha)
             pending = blockers and blockers[0].startswith("Codex review has not finished")
             verdict = (("pending" if pending else "failure") if blockers else "success",
                        f"#{pr['number']}: {blockers[0]}" if blockers else "Codex review finished with no open threads")

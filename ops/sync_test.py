@@ -313,10 +313,10 @@ class AutoMerge(unittest.TestCase):
         self.assertEqual((enabled, hub.writes), ([7], []))
 
     def gh(self, prs, review="completed", threads=(), required=("validation", "codex-review"), more=False,
-           posted=()):
+           posted=(), reviewed="abc"):
         """A fake gh: required checks, open PRs, Codex's summary and threads, commit statuses."""
         seen, writes = [], []
-        state = '<!-- codex-review-state:v1 {"code_review":{"status":"%s"}} -->' % review
+        state = '<!-- codex-review-state:v1 {"code_review":{"status":"%s","commit_sha":"%s"}} -->' % (review, reviewed)
 
         def command(*args, parse=True):
             seen.append(args)
@@ -384,6 +384,14 @@ class AutoMerge(unittest.TestCase):
             sync.review_status("o/r", True)
             self.assertEqual([(w["state"], w["context"]) for w in writes], [(expected, "codex-review")],
                              (review, threads, more))
+
+    def test_a_clear_review_of_an_earlier_commit_does_not_pass_the_head(self):
+        # beads-hub#100 review (P1): a push after the review must not ride on it.
+        pr = {"number": 7, "headRefOid": "new", "author": {"login": "Quisharoo"}}
+        seen, writes, armed, arm = self.gh([pr], reviewed="old")
+        sync.review_status("o/r", True)
+        self.assertEqual(writes[0]["state"], "pending")
+        self.assertIn("@codex review", writes[0]["description"])
 
     def test_prs_sharing_a_head_get_the_worst_verdict(self):
         # beads-hub#100 review: a clear PR must not overwrite another's failure on the same commit.
