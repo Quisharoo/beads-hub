@@ -24,7 +24,8 @@ const REMOVING = new Set([
 /**
  * Every label a write could add, in any create, update or batch envelope.
  * Walks the whole body, so a new envelope shape cannot slip past: a list
- * under any key naming labels counts unless the key only removes.
+ * under any key naming labels counts unless the key only removes, or sits in
+ * opaque user metadata.
  *
  * @param {unknown} value
  * @param {boolean} [inLabels]
@@ -42,7 +43,10 @@ function addedLabels(value, inLabels = false) {
   const input = record(value);
   if (!input) return [];
   return Object.entries(input).flatMap(([key, item]) =>
-    REMOVING.has(key) ? [] : addedLabels(item, inLabels || /label/i.test(key))
+    // User metadata is opaque to core: a `labels` key there adds no label.
+    REMOVING.has(key) || key === 'metadata'
+      ? []
+      : addedLabels(item, inLabels || /label/i.test(key))
   );
 }
 
