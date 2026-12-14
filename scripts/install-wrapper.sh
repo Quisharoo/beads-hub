@@ -10,6 +10,11 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
   declare -f use_hub_proxy
   cat <<'CHECK'
 case ${1:-} in setup|agent-hook) ;; *) use_hub_proxy ;; esac
+# Every command starts the hourly update check in the background, so agents
+# without session hooks stay current too. It never delays or fails the command.
+if [[ ${1:-} != self-update && -z ${BEADS_HUB_NO_AUTO_UPDATE:-} ]]; then
+  ( "$bin/bdh" self-update --if-due </dev/null >>"$BEADS_DIR/../self-update.log" 2>&1 & ) 2>/dev/null || :
+fi
 # Keep filtered, machine-readable and mutating requests on the native CLI.
 limit=
 if [[ ${1:-} == ready ]]; then

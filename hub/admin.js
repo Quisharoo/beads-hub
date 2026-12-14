@@ -241,7 +241,7 @@ export function administration(
     return res
       .type('html')
       .send(
-        `${ownerHead}<h1>Beads Hub</h1><h2>Waiting on you</h2><ul>${waiting}</ul><h2>Machines behind</h2><p>Each updates itself at its next agent session.</p><ul>${lagging}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}<h2>Phone alerts</h2>${await alerts.panel()}`
+        `${ownerHead}<h1>Beads Hub</h1><h2>Waiting on you</h2><ul>${waiting}</ul><h2>Machines behind</h2><p>Each updates itself at its next bdh command.</p><ul>${lagging}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}<h2>Phone alerts</h2>${await alerts.panel()}`
       );
   }
   return {

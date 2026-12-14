@@ -1,11 +1,10 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -58,7 +57,7 @@ import sys
 home = Path.home()
 config = home / ".config/beads-hub"
 binary = home / ".local/bin/bdh"
-digest = "f8b03a4abe77bbf64ea346308b2f1e3a22e734f010bf2f2dafd2d637b59dd39d"
+digest = "8935b6b1e80e3e2ff2fdef6a19da08f8230b0fa0e29048a719fab9a977a5914b"
 
 
 def install():
@@ -314,26 +313,6 @@ function setup() {
 }
 
 /**
- * Bring this machine's client to the hub's version in the background, so a
- * hub deploy reaches every machine at its next agent session without slowing
- * the session. The wrapper rate-limits itself and keeps working on failure.
- */
-function selfUpdate() {
-  try {
-    const log = openSync(
-      join(homedir(), '.local/share/beads-hub/client/self-update.log'),
-      'a'
-    );
-    spawn(BDH_PATH, ['self-update', '--if-due'], {
-      detached: true,
-      stdio: ['ignore', log, log]
-    }).unref();
-  } catch {
-    // An update that cannot start must never block the session.
-  }
-}
-
-/**
  * @param {'claude' | 'codex'} agent
  * @param {string} event
  */
@@ -345,7 +324,6 @@ function runHook(agent, event) {
   if (!supported) {
     throw new Error('Unsupported Beads hub hook event.');
   }
-  if (event === 'SessionStart') selfUpdate();
   // Claude re-runs SessionStart after compaction. Codex's upstream hook
   // schedules a refresh from UserPromptSubmit after PostCompact.
   const args =
