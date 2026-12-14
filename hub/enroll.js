@@ -12,6 +12,7 @@ import {
 } from './admin.js';
 import { authenticate } from './automation.js';
 import { cliTools, mountCli } from './cli.js';
+import { openHumanGates } from './gates.js';
 import {
   bearerToken,
   clientAddress,
@@ -244,7 +245,8 @@ export function enrollment(
           kind: e.kind + (e.approved ? ' approved, awaiting exchange' : ''),
           code: e.digest.slice(0, 12)
         })),
-    (id) => !pending.get(id)?.busy && pending.delete(id)
+    (id) => !pending.get(id)?.busy && pending.delete(id),
+    () => openHumanGates(directory)
   );
   /** @param {Omit<Entry,'created'|'expires'>} request */
   function enqueue(request) {

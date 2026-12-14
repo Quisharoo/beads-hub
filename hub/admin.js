@@ -7,7 +7,7 @@ import { renderSVG } from 'uqr';
 import { z } from 'zod';
 import { ACTOR } from './tools.js';
 
-const style = `.qr{max-width:16rem}body{font:1rem/1.5 system-ui;margin:auto;padding:1rem;max-width:38rem;color:#17283b;overflow-wrap:anywhere}h2{font-size:1.2rem;margin:1.6rem 0 .4rem}ul{padding:0;list-style:none}li,fieldset,details{margin:.65rem 0;padding:.8rem;border:1px solid #c9d6de;border-radius:.7rem}hr{display:none}strong{font: bold 1.2rem monospace}summary,a,label,button{cursor:pointer;display:block;padding:.65rem 0}button,input{font:inherit}button{background:#115c54;color:white;border:0;border-radius:.55rem;width:100%;margin:.4rem 0}button[value=deny],button[value=revoke]{background:#922942}input[type=checkbox]{width:1.2rem;height:1.2rem;vertical-align:middle;margin-right:.6rem}input[readonly]{-webkit-user-select:all;user-select:all;width:95%;padding:.4rem}`;
+const style = `.qr{max-width:16rem}.ask{white-space:pre-wrap}body{font:1rem/1.5 system-ui;margin:auto;padding:1rem;max-width:38rem;color:#17283b;overflow-wrap:anywhere}h2{font-size:1.2rem;margin:1.6rem 0 .4rem}ul{padding:0;list-style:none}li,fieldset,details{margin:.65rem 0;padding:.8rem;border:1px solid #c9d6de;border-radius:.7rem}hr{display:none}strong{font: bold 1.2rem monospace}summary,a,label,button{cursor:pointer;display:block;padding:.65rem 0}button,input{font:inherit}button{background:#115c54;color:white;border:0;border-radius:.55rem;width:100%;margin:.4rem 0}button[value=deny],button[value=revoke]{background:#922942}input[type=checkbox]{width:1.2rem;height:1.2rem;vertical-align:middle;margin-right:.6rem}input[readonly]{-webkit-user-select:all;user-select:all;width:95%;padding:.4rem}`;
 export const ownerStyleHash = createHash('sha256')
   .update(style)
   .digest('base64');
@@ -119,8 +119,16 @@ const registry = z.record(
  * @param {ReturnType<typeof notifications>} alerts
  * @param {()=>{id:string,actor:string,kind:string,code:string}[]} pending
  * @param {(id:string)=>boolean} deny
+ * @param {()=>Promise<{id:string,description?:string}[]>} gates - Open human gates.
  */
-export function administration(directory, spaces, alerts, pending, deny) {
+export function administration(
+  directory,
+  spaces,
+  alerts,
+  pending,
+  deny,
+  gates
+) {
   /** @type {OAuthAdmin|undefined} */
   let oauth;
   const files = ['cli', 'automation', 'household'];
@@ -187,6 +195,16 @@ export function administration(directory, spaces, alerts, pending, deny) {
       } else return res.sendStatus(400);
       return res.redirect(303, '/admin');
     }
+    const waiting = await gates().then(
+      (list) =>
+        list
+          .map(
+            (g) =>
+              `<li><b>${html(g.id)}</b><p class="ask">${html(g.description ?? '')}</p><p>Answer any agent, or run <code>bdh gate resolve ${html(g.id)}</code></p></li>`
+          )
+          .join('') || '<li>Nothing waiting</li>',
+      () => '<li>Could not read gates. Run <code>bdh gate list</code>.</li>'
+    );
     const requests = pending()
       .map(
         (e) =>
@@ -211,7 +229,7 @@ export function administration(directory, spaces, alerts, pending, deny) {
     return res
       .type('html')
       .send(
-        `${ownerHead}<h1>Beads Hub</h1><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}<h2>Phone alerts</h2>${await alerts.panel()}`
+        `${ownerHead}<h1>Beads Hub</h1><h2>Waiting on you</h2><ul>${waiting}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}<h2>Phone alerts</h2>${await alerts.panel()}`
       );
   }
   return {
