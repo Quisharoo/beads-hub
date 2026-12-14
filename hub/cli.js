@@ -287,7 +287,7 @@ export function mountCli(
           operation === 'issues.release' ? holder : undefined,
           actor
         );
-        const reason = refusal(policy, operation, input);
+        const reason = refusal(policy, operation, input, actor);
         if (reason) return refuse(res, 400, 'invalid_argument', reason);
         if (operation === 'issues.addComment') input.author = holder;
         else if (operation !== 'memories.remember') input.actor = holder;

@@ -2,8 +2,49 @@ import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 
 const POLICY = z.strictObject({
-  require_acceptance: z.boolean().default(false)
+  require_acceptance: z.boolean().default(false),
+  // Labels an agent runner picks work up by (ops-dispatch: dispatch, ci-review,
+  // github-actions), and the machines that may add them. Absent means any
+  // machine may; set both so a leaked cloud or bot credential cannot hand work
+  // to an agent that holds the operator's keys.
+  dispatch_labels: z.array(z.string().min(1)).optional(),
+  dispatch_actors: z.array(z.string().min(1)).optional(),
+  // Machines that may write memories, which every session's prime reads verbatim.
+  memory_actors: z.array(z.string().min(1)).optional()
 });
+
+/** Label lists that only take labels away. */
+const REMOVING = new Set([
+  'remove',
+  'remove_labels',
+  'remove_prefixes',
+  'exclude_labels'
+]);
+
+/**
+ * Every label a write could add, in any create, update or batch envelope.
+ * Walks the whole body, so a new envelope shape cannot slip past: a list
+ * under any key naming labels counts unless the key only removes.
+ *
+ * @param {unknown} value
+ * @param {boolean} [inLabels]
+ * @returns {string[]}
+ */
+function addedLabels(value, inLabels = false) {
+  if (Array.isArray(value))
+    return value.flatMap((item) =>
+      typeof item === 'string'
+        ? inLabels
+          ? [item]
+          : []
+        : addedLabels(item, inLabels)
+    );
+  const input = record(value);
+  if (!input) return [];
+  return Object.entries(input).flatMap(([key, item]) =>
+    REMOVING.has(key) ? [] : addedLabels(item, inLabels || /label/i.test(key))
+  );
+}
 
 /** @typedef {z.output<typeof POLICY>} Policy */
 
@@ -61,9 +102,28 @@ function createdIssues(operation, body) {
  * @param {Policy} policy
  * @param {string} operation
  * @param {unknown} body
+ * @param {string} [machine] - The authenticated machine, never a body field.
  * @returns {string | undefined}
  */
-export function refusal(policy, operation, body) {
+export function refusal(policy, operation, body, machine) {
+  if (
+    policy.memory_actors &&
+    operation === 'memories.remember' &&
+    !policy.memory_actors.includes(machine ?? '')
+  )
+    return (
+      `Machine ${machine} may not write memories: every session reads them as context. ` +
+      'Put the note on a bead instead, or ask the hub owner to add this machine to memory_actors in policy.json.'
+    );
+  if (
+    policy.dispatch_actors &&
+    !policy.dispatch_actors.includes(machine ?? '') &&
+    addedLabels(body).some((label) => policy.dispatch_labels?.includes(label))
+  )
+    return (
+      `Machine ${machine} may not add ${policy.dispatch_labels?.join(', ')}: they start an agent with the operator's credentials. ` +
+      'Create the bead without them; a machine in dispatch_actors (policy.json) can label it.'
+    );
   if (!policy.require_acceptance) return undefined;
   const missing = createdIssues(operation, body).filter(
     (issue) =>
