@@ -205,6 +205,32 @@ test('allows private releases without public settings and validates the public o
   assert.equal((await release({ enable_public: true })).status, 42);
 });
 
+test('accepts every setting deploy.env.example documents', async (t) => {
+  const { deploy_config, release } = await fixture(t);
+  const base = await readFile(deploy_config, 'utf8');
+  const example = await readFile(
+    new URL('deploy.env.example', import.meta.url),
+    'utf8'
+  );
+  const keys = [
+    ...new Set(
+      example
+        .split('\n')
+        .map(
+          (line) => line.replace(/^#\s*/, '').match(/^(BEADS_[A-Z_]+)=/)?.[1]
+        )
+        .filter(Boolean)
+    )
+  ];
+  assert.ok(keys.includes('BEADS_DEPLOY_DEFER_ALERT_SECONDS'));
+  for (const key of keys) {
+    if (base.includes(`${key}=`)) continue;
+    await writeFile(deploy_config, `${base}${key}=x\n`);
+    const result = await release();
+    assert.doesNotMatch(result.stderr, /Unknown deploy.env setting/, key);
+  }
+});
+
 test('refuses releases on a mismatched Tailscale node', async (t) => {
   const { release } = await fixture(t);
 
