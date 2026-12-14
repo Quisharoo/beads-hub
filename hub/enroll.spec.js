@@ -621,7 +621,8 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   });
 });
 
-test('enrollment budgets group networks, preserve retries and evict oldest', async (t) => {
+/** @param {import('node:test').TestContext} t */
+async function queue(t) {
   const dir = await mkdtemp(join(tmpdir(), 'queue-'));
   await writeFile(join(dir, 'cli.json'), '{"Desk":{}}');
   const app = enrollment(createGatewayApp(), dir, 'workspace', {
@@ -644,24 +645,55 @@ test('enrollment budgets group networks, preserve retries and evict oldest', asy
       headers: { 'X-Forwarded-For': ip, 'X-Beads-Client': name },
       body: String(n).padStart(64, '0')
     });
-  for (const name of ['desk', 'CLOUD-test', 'OAuth-test'])
-    assert.equal((await submit(0, '2001:db8:ffff::1', name)).status, 409);
+  /** @param {number} n */
+  const status = (n) =>
+    fetch(base + '/enroll/status', {
+      method: 'POST',
+      body: String(n).padStart(64, '0')
+    });
+  return { submit, status };
+}
+
+test('enrollment budgets group networks, preserve retries and refuse when full', async (t) => {
+  const { submit, status } = await queue(t);
+  for (const name of ['CLOUD-test', 'OAuth-test'])
+    assert.equal((await submit(0, '2001:db8:ffff::1', name)).status, 400);
   const first = await (await submit()).text();
   for (let n = 1; n < 3; n++) assert.equal((await submit(n)).status, 200);
   assert.equal((await submit(3, '2001:db8::2')).status, 429);
   for (let n = 4; n < 10; n++)
     assert.equal(await (await submit()).text(), first);
   assert.equal((await submit()).status, 429);
-  for (let n = 3; n <= 256; n++)
+  for (let n = 3; n < 256; n++)
     assert.equal((await submit(n, '2001:db8:' + n + '::1')).status, 200);
+  const full = await submit(256, '2001:db8:fffe::1');
   assert.equal(
-    (
-      await fetch(base + '/enroll/status', {
-        method: 'POST',
-        body: '0'.repeat(64)
-      })
-    ).status,
-    410
+    full.status,
+    429,
+    'A full enrollment queue must refuse new requests, not evict waiting ones (turn failures into tests): enqueue() refuses at 256'
+  );
+  assert.match(await full.text(), /too many pending requests/);
+  assert.equal(full.headers.get('retry-after'), '60');
+  assert.equal(
+    (await status(0)).status,
+    202,
+    'A flood of requests evicted the oldest pending approval: enqueue() must refuse at 256 instead'
+  );
+});
+
+test('enrollment does not reveal which machine names are registered', async (t) => {
+  const { submit } = await queue(t);
+  const taken = await submit(1, '2001:db8:1::1', 'desk');
+  const fresh = await submit(2, '2001:db8:2::1', 'fresh');
+  const shape = async (/** @type {Response} */ res) => ({
+    status: res.status,
+    type: res.headers.get('content-type'),
+    body: (await res.text()).replace(/[0-9a-f]{32}$/, '<id>')
+  });
+  assert.deepEqual(
+    await shape(taken),
+    await shape(fresh),
+    'POST /enroll must answer a registered name exactly as a new one (one owner: register.sh refuses duplicates at approval)'
   );
 });
 

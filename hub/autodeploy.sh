@@ -42,8 +42,54 @@ land_hook() {
   "$gh" pr merge -R "$consumer" "$branch" --auto --squash
 }
 
-log=$(mktemp)
-trap 'rm -f -- "$log"' EXIT
+# Files a bead for whoever watches the failure labels, once per commit.
+hold() {
+  printf '%s\n' "$sha" > "$held"
+  "$bdh" create "$1" -p 2 -l "$labels" --external-ref "beads-hub:deploy:$sha" --silent -d "$2" \
+    --acceptance "$3"
+}
+
+# Only a commit signed by a key the operator trusts runs unattended. The
+# operator names those keys in deploy.env (see docs/beads-hub.md): a GnuPG home
+# (GitHub signs its merges with GPG) and/or an SSH allowed-signers file.
+fix="Set BEADS_DEPLOY_GNUPGHOME (a mode 0700 GnuPG home holding the trusted public keys) or BEADS_DEPLOY_ALLOWED_SIGNERS (an SSH allowed-signers file) in deploy.env, operator-owned and not writable by others, then rm $held."
+gnupg=${BEADS_DEPLOY_GNUPGHOME:-} signers=${BEADS_DEPLOY_ALLOWED_SIGNERS:-}
+# An absolute, operator-owned path that only the operator can change.
+trusted() {
+  local path=$1 type=$2 mode
+  [[ $path == /* && ! -L $path && -O $path ]] || return 1
+  [[ $type == dir && -d $path || $type == file && -f $path ]] || return 1
+  mode=$(stat -c %a "$path" 2>/dev/null || stat -f %Lp "$path") || return 1
+  (( (8#$mode & 8#022) == 0 ))
+}
+if [[ -z $gnupg && -z $signers ]]; then
+  echo "Auto-deploy refused $sha: no commit signers are configured. $fix" >&2
+  hold "Hub auto-deploy is off: no commit signers configured" \
+    "autodeploy.sh deploys only signed commits and found no trusted signers. $fix" \
+    "The hub runs a release of main deployed from a verified commit."
+  exit 1
+fi
+if { [[ -n $gnupg ]] && ! trusted "$gnupg" dir; } || { [[ -n $signers ]] && ! trusted "$signers" file; }; then
+  echo "Auto-deploy refused $sha: a configured signer path is missing, a link, someone else's or writable by others. $fix" >&2
+  hold "Hub auto-deploy is off: commit signers are not trustworthy" \
+    "A signer path in deploy.env is missing, a link, someone else's or writable by others, so it cannot vouch for main. $fix" \
+    "The hub runs a release of main deployed from a verified commit."
+  exit 1
+fi
+verify=$(mktemp -d)
+trap 'rm -rf -- "$verify"' EXIT
+# Never fall back to the operator's own keyring or SSH configuration.
+if ! GNUPGHOME=${gnupg:-$verify} git -c gpg.ssh.allowedSignersFile="${signers:-/dev/null}" \
+     verify-commit "$sha" >"$verify/log" 2>&1; then
+  cat -- "$verify/log" >&2
+  echo "Auto-deploy refused $sha: its signature is missing or not from a trusted key." >&2
+  hold "Hub auto-deploy refused unverified commit ${sha:0:12}" \
+    "origin/main is at $sha, which is not signed by a key in the configured signers. Nothing was deployed. Check who pushed it; if it is trusted, deploy it by hand (docs/beads-hub.md). $(tail -n 5 "$verify/log")" \
+    "main is at a verified commit and the hub runs it."
+  exit 1
+fi
+
+log=$verify/deploy.log
 echo "Deploying $sha"
 set +e
 git show "$sha:hub/deploy.sh" | bash -s -- deploy "$sha" >"$log" 2>&1
@@ -85,12 +131,10 @@ $(tail -n 40 "$log")" \
     exit 0
     ;;
   *)
-    printf '%s\n' "$sha" > "$held"
-    "$bdh" create "Hub auto-deploy of $short failed; previous release kept" -p 2 -l "$labels" \
-      --external-ref "beads-hub:deploy:$sha" --silent \
-      -d "deploy.sh exited $status for $sha and restored the previous release if it had switched. Last lines:
+    hold "Hub auto-deploy of $short failed; previous release kept" \
+      "deploy.sh exited $status for $sha and restored the previous release if it had switched. Last lines:
 $(tail -n 40 "$log")" \
-      --acceptance "The cause is fixed on main and the hub runs a release containing the fix."
+      "The cause is fixed on main and the hub runs a release containing the fix."
     exit 1
     ;;
 esac

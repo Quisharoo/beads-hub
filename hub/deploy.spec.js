@@ -520,3 +520,56 @@ test('units that need Dolt keep retrying while it starts', async () => {
     assert.match(text, /^RestartSec=\d+$/m, unit);
   }
 });
+
+test('a deploy sets the saved Dolt root password before Beads reads the database', async (t) => {
+  const password = 'f'.repeat(48);
+  // The stock binary presents the saved credential, as Beads does.
+  const { root, release, prepared, config } = await upgradeWith(
+    t,
+    `[[ $(< "$HOME/server-password") == ${password} ]] || { echo "Access denied for user 'root'" >&2; exit 1; }`
+  );
+  const home = join(root, '..', '..');
+  await mkdir(join(prepared, 'hub'));
+  await writeFile(
+    join(prepared, 'hub/dolt-root.sh'),
+    await readFile(new URL('dolt-root.sh', import.meta.url))
+  );
+  await writeFile(
+    join(config, 'dolt-credentials'),
+    `[127.0.0.1:18130]\npassword = ${password}\n`,
+    { mode: 0o600 }
+  );
+  // An existing hub: root still has Dolt's default empty password.
+  await writeFile(join(home, 'server-password'), '');
+  await writeFile(
+    join(root, 'bin', 'dolt'),
+    `#!/bin/bash
+case "$*" in
+  'config --global --add versioncheck.disabled true') exit 0 ;;
+  version) echo 'dolt version 2.7.5'; exit 0 ;;
+  '--host 127.0.0.1 --port 18130 --no-tls -u root sql') ;;
+  *) exit 98 ;;
+esac
+[[ $DOLT_CLI_PASSWORD == "$(< "$HOME/server-password")" ]] || exit 1
+while IFS= read -r line; do
+  if [[ $line =~ ^ALTER\\ USER\\ IF\\ EXISTS\\ \\'root\\'@\\'localhost\\'\\ IDENTIFIED\\ BY\\ \\'([0-9a-f]+)\\'\\;$ ]]; then
+    printf '%s' "\${BASH_REMATCH[1]}" > "$HOME/server-password"
+  fi
+done
+`,
+    { mode: 0o700 }
+  );
+
+  const result = await release();
+
+  assert.doesNotMatch(result.stderr, /Could not read|Access denied/);
+  assert.equal(
+    await readFile(join(home, 'server-password'), 'utf8'),
+    password,
+    'Dolt root must not have an empty password (one owner for core credentials): deploy.sh runs dolt-root.sh ensure before Beads connects'
+  );
+  assert.equal(
+    await readlink(join(root, 'current')),
+    'releases/' + 'a'.repeat(40)
+  );
+});

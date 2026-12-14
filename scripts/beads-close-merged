@@ -1,27 +1,45 @@
 #!/usr/bin/env bash
 # Close open hub tasks whose linked pull requests have all merged.
 # A task opts in with metadata `pr` (comma-separated numbers) and an optional
-# `repo`. Set BEADS_DEFAULT_PR_REPO for tasks without repository metadata.
+# `repo` (owner/name). Set BEADS_DEFAULT_PR_REPO for tasks without repository
+# metadata, and BEADS_PR_REPOS (space-separated owner/name) to close only tasks
+# linked to those repositories. Gates are never closed: the owner answers them.
 # Run it on one always-on machine. Usage: beads-close-merged [--dry-run]
 set -u
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 dry=${1:-}
+# Board metadata is anyone's input: only plain values reach gh and bdh.
+repo_name='^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$'
+allowed() {
+  local entry
+  [[ -n ${BEADS_PR_REPOS:-} ]] || return 0
+  for entry in $BEADS_PR_REPOS; do
+    [[ $entry == "$1" ]] && return 0
+  done
+  return 1
+}
 bdh list --json --status open,in_progress,blocked --limit 0 2>/dev/null |
   jq -r --arg defaultRepo "${BEADS_DEFAULT_PR_REPO:-}" '
-    .[] | select((.metadata.pr // "") != "")
+    .[] | select(.issue_type != "gate") | select((.metadata.pr // "") != "")
     | (.metadata.repo // $defaultRepo) as $repo | select($repo != "")
-    | [.id, (.metadata.pr | tostring), $repo] | @tsv' |
+    | [.id, (.metadata.pr | tostring), ($repo | tostring)] | @tsv' |
   while IFS=$'\t' read -r id prs repo; do
-    merged=1
-    for pr in ${prs//,/ }; do
-      state=$(gh pr view "$pr" --repo "$repo" --json state -q .state 2>/dev/null)
+    if [[ ! $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ || ! $prs =~ ^[0-9]+(,[0-9]+)*$ ||
+          ! $repo =~ $repo_name ]] || ! allowed "$repo"; then
+      echo "skip $id: metadata.pr must be comma-separated numbers and repo an allowed owner/name" >&2
+      continue
+    fi
+    IFS=, read -r -a numbers <<< "$prs"
+    merged=1 pr= state=
+    for pr in "${numbers[@]}"; do
+      state=$(gh pr view --repo "$repo" --json state -q .state -- "$pr" 2>/dev/null)
       [[ $state == MERGED ]] || { merged=0; break; }
     done
     if [[ $merged == 1 ]]; then
       if [[ $dry == --dry-run ]]; then
         echo "would close $id (PRs $prs merged)"
       else
-        bdh close "$id" --reason "Linked PRs merged: $prs ($repo)" </dev/null
+        bdh close --reason "Linked PRs merged: $prs ($repo)" -- "$id" </dev/null
       fi
     elif [[ $dry == --dry-run ]]; then
       echo "keep $id (PR $pr is ${state:-unknown})"

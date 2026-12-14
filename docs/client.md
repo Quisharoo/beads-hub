@@ -121,7 +121,7 @@ export BEADS_HUB_HOST=hub.example.test
     curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' bc8091e1fe6f3999cda5e8eec1c7da10d3d13ac0bf993cb4797fa5cf69dee5b9 "$file" | "$@" -c -
+  printf '%s  %s\n' 220d6d37926d9bae6861ee6815c1f7926449e144544dff71d7049e02fa86a83b "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```
@@ -130,9 +130,10 @@ Replace `--dry-run` with `--no-wait` for unattended installs. Exit 75 prints
 `status=pending machine=... approval_url=... match_code=...` on stdout. Give the
 line to the owner. Only the owner opens the link on Tailscale port 10000. Rerun
 the same command after approval. Repeated requests keep the original deadline.
-Changing the proposed name replaces the previous link. If the name is taken,
-choose a unique `BEADS_CLIENT_NAME`. An expired link or gateway restart requires
-a new link. Keep the pending key private.
+Changing the proposed name replaces the previous link. The hub does not say
+whether a name is taken until the owner approves; then the installer reports it.
+Choose a unique `BEADS_CLIENT_NAME` and rerun. An expired link or gateway
+restart requires a new link. Keep the pending key private.
 
 Allow outbound HTTPS on port 443 to the hub and, for binary downloads,
 `github.com` and `release-assets.githubusercontent.com`. A proxy 403 can mean a

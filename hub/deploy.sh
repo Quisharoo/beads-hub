@@ -27,11 +27,13 @@ fi
 # Read literal assignments. This file also serves as a systemd EnvironmentFile.
 unset BEADS_EXPECTED_HOST BEADS_PUBLIC_URL BEADS_GITHUB_OWNER_ID
 unset BEADS_RELEASE_ORIGIN BEADS_SYNC_WINDOWS_UTC BEADS_SYNC_LOCK BEADS_SYNC_UNIT BEADS_DEPLOY_FAILURE_LABELS
+unset BEADS_DEPLOY_GNUPGHOME BEADS_DEPLOY_ALLOWED_SIGNERS
 while IFS= read -r line || [[ -n $line ]]; do
   case $line in
     ''|\#*) ;;
     BEADS_EXPECTED_HOST=*|BEADS_PUBLIC_URL=*|BEADS_GITHUB_OWNER_ID=*|BEADS_RELEASE_ORIGIN=*|\
-    BEADS_SYNC_WINDOWS_UTC=*|BEADS_SYNC_LOCK=*|BEADS_SYNC_UNIT=*|BEADS_DEPLOY_FAILURE_LABELS=*)
+    BEADS_SYNC_WINDOWS_UTC=*|BEADS_SYNC_LOCK=*|BEADS_SYNC_UNIT=*|BEADS_DEPLOY_FAILURE_LABELS=*|\
+    BEADS_DEPLOY_GNUPGHOME=*|BEADS_DEPLOY_ALLOWED_SIGNERS=*)
       key=${line%%=*}
       [[ -z ${!key+x} ]] || { echo 'Duplicate deploy.env setting.' >&2; exit 2; }
       printf -v "$key" '%s' "${line#*=}"
@@ -205,6 +207,27 @@ else
   [[ ! -e $root/current ]]
 fi
 
+# The release that sets the Dolt root password. A rollback to a release older
+# than the helper uses the one in the release it replaces.
+dolt_root_helper=
+for candidate in "$release" ${prior:+"$root/$prior"}; do
+  if [[ -f $candidate/hub/dolt-root.sh ]]; then dolt_root_helper=$candidate/hub/dolt-root.sh; break; fi
+done
+ensure_dolt_root() {
+  if [[ -n $dolt_root_helper ]]; then
+    bash "$dolt_root_helper" ensure
+  else
+    echo 'Neither release ships hub/dolt-root.sh; the Dolt root password was not checked.' >&2
+  fi
+}
+# A credential saved by an interrupted earlier deploy must reach root before the
+# pinned Beads, which presents it, reads the database below. A first deploy has
+# none yet and sets it only after restarting Dolt, so running services keep
+# their connections until activation restarts them.
+if [[ -n $prior && ( -e $config/dolt-credentials || -L $config/dolt-credentials ) ]]; then
+  ensure_dolt_root
+fi
+
 # Each Beads database the hub serves. The stock binary reads it to learn
 # whether the pinned Beads version has schema migrations pending.
 workspaces=()
@@ -371,6 +394,7 @@ if (( ${#pending[@]} )); then
   fi
 fi
 start_dolt
+ensure_dolt_root
 if (( ${#pending[@]} )); then
   systemctl --user start "$backup_unit"
   migrated=1
