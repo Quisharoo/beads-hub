@@ -56,6 +56,8 @@ if [[ ${actual_host%.} != "$BEADS_EXPECTED_HOST" ]]; then
   exit 2
 fi
 
+# Exit codes say what an unattended caller should do: 75 try again later,
+# 3 needs the owner's decision, anything else failed.
 check_release_conflicts() {
   local utc lock_status window start end
   for window in ${BEADS_SYNC_WINDOWS_UTC:-}; do
@@ -72,7 +74,7 @@ check_release_conflicts() {
     utc=$(date -u +%H%M)
     if (( 10#$utc >= 10#$start && 10#$utc < 10#$end )); then
       echo 'Beads Hub release refused during the configured sync window (UTC).' >&2
-      return 1
+      return 75
     fi
   done
 
@@ -93,7 +95,7 @@ check_release_conflicts() {
 
   if [[ -n ${BEADS_SYNC_UNIT:-} ]] && systemctl --user is-active --quiet "$BEADS_SYNC_UNIT"; then
     echo 'Beads Hub release refused: conflicting sync is active.' >&2
-    return 1
+    return 75
   fi
 }
 
@@ -183,7 +185,7 @@ if [[ $mode == deploy && -f $config/enroll.json ]]; then
       "repos/$consumer/contents/.claude/hooks/beads-cloud.py?ref=main" </dev/null > "$stage/current-hook"
     cmp -s "$stage/expected-hook" "$stage/current-hook" || {
       echo "Stale cloud hook in $consumer. Land the generated .claude/hooks/beads-cloud.py before deploying." >&2
-      exit 1
+      exit 75
     }
   done < "$consumers"
 fi
@@ -219,7 +221,7 @@ if (( ${#pending[@]} && ! migrate )); then
   printf 'Beads schema migrations are pending in: %s\n' "${pending[*]}" >&2
   echo 'Migrating is one-way: after it, the previous release cannot serve these databases.' >&2
   echo 'Nothing was switched. Rerun with --migrate; the deploy takes a backup, then migrates.' >&2
-  exit 1
+  exit 3
 fi
 
 services=(beads-hub-dolt.service beads-hub-core.service beads-hub-automation.service)
@@ -229,7 +231,10 @@ timer=beads-hub-backup.timer
 all_units=(beads-hub.slice "${services[@]}" "$public_unit" "$backup_unit" "$timer")
 # Each is a .timer and the .service it starts. Older releases may lack some.
 jobs=(beads-hub-reclaim beads-hub-gate-alerts)
-release_units=("${jobs[@]/%/.timer}" "${jobs[@]/%/.service}" beads-hub-household.service beads-hub-space@.service)
+# Auto-deploy runs this script, so a deploy never stops it, only (re)enables it.
+autodeploy=beads-hub-autodeploy
+release_units=("${jobs[@]/%/.timer}" "${jobs[@]/%/.service}" beads-hub-household.service beads-hub-space@.service
+  "$autodeploy.timer" "$autodeploy.service")
 prior_public_active=0
 prior_public_enabled=0
 if [[ -n $prior ]]; then
@@ -258,6 +263,7 @@ restore_prior() {
     systemctl --user start beads-hub-household.service || return
   fi
   start_jobs || return
+  start_autodeploy || return
   if (( prior_public_enabled )); then
     systemctl --user enable "$public_unit" || return
   else
@@ -277,6 +283,9 @@ switch_release() {
     if [[ -f $root/$target/hub/units/$unit ]]; then
       install -m 644 "$root/$target/hub/units/$unit" "$units/$unit" || return
     else
+      if [[ $unit == *.timer && -f $units/$unit ]]; then
+        systemctl --user disable "$unit" || return
+      fi
       rm -f -- "$units/$unit" || return
     fi
   done
@@ -301,6 +310,10 @@ start_jobs() {
     systemctl --user enable --now "$job.timer" || return
     systemctl --user is-active --quiet "$job.timer" || return
   done
+}
+
+start_autodeploy() {
+  [[ ! -f $units/$autodeploy.timer ]] || systemctl --user enable --now "$autodeploy.timer"
 }
 
 rollback_activation() {
@@ -418,6 +431,7 @@ fi
 systemctl --user start "$backup_unit"
 systemctl --user enable "${services[@]}" "$timer"
 start_jobs
+start_autodeploy
 printf '%s\n' "$sha" > "$stage/deployed"
 mv -Tf "$stage/deployed" "$root/deployed"
 printf 'Beads Hub release %s active\n' "$sha"

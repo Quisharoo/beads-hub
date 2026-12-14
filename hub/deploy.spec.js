@@ -244,7 +244,7 @@ test('refuses releases during both warehouse blackouts', async (t) => {
   );
 
   for (const result of results) {
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 75);
     assert.match(result.stderr, /configured sync window/);
   }
 });
@@ -302,7 +302,7 @@ test('refuses deploy and rollback while warehouse sync overruns its window', asy
   );
 
   for (const result of results) {
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 75);
     assert.match(result.stderr, /conflicting sync is active/);
   }
   await assert.rejects(stat(root), { code: 'ENOENT' });
@@ -365,7 +365,7 @@ test('rejects a stale consumer before switching a prepared release', async (t) =
     'if [[ $* == *org/first/* ]]; then echo candidate; else echo stale; fi'
   );
   const result = await release();
-  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.status, 75, result.stderr);
   assert.match(result.stderr, /Stale cloud hook in org\/second/);
   await assert.rejects(stat(join(root, 'current')), { code: 'ENOENT' });
 });
@@ -384,7 +384,7 @@ exit 3
 
   const result = await release({ mode: 'rollback' });
 
-  assert.equal(result.status, 1);
+  assert.equal(result.status, 75);
   assert.match(result.stderr, /conflicting sync is active/);
   await assert.rejects(stat(join(root, 'current')), { code: 'ENOENT' });
 });
@@ -478,7 +478,7 @@ test('refuses pending schema migrations without --migrate, before switching', as
     `echo 'bd upgraded to v1.4.0: 8 schema migration(s) pending on this database — not auto-applying (#5920).' >&2; exit 1`
   );
   const result = await release();
-  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.status, 3, result.stderr);
   assert.match(result.stderr, /Rerun with --migrate/);
   assert.equal(
     await readlink(join(root, 'current')),

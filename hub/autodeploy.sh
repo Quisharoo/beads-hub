@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Deploy beads-hub main whenever it moves, so a merge is the only decision.
+# deploy.sh checks, health-checks and restores the previous release on its own;
+# this decides when to run it and where an outcome that needs someone goes:
+# a failure becomes a bead for agents, a schema migration a gate for the owner.
+set -euo pipefail
+
+repo=${BEADS_HUB_REPO:-$HOME/code/beads-hub}
+root=${BEADS_HUB_ROOT:-$HOME/services/beads-hub}
+bdh=${BEADS_HUB_BDH:-$HOME/.local/bin/bdh}
+held="$root/autodeploy.held"
+
+cd "$repo"
+git fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main
+sha=$(git rev-parse refs/remotes/origin/main)
+# Nothing new, or this commit already needs someone: wait for the next merge.
+[[ $sha != "$(cat "$root/deployed" 2>/dev/null)" ]] || exit 0
+[[ $sha != "$(cat "$held" 2>/dev/null)" ]] || exit 0
+
+log=$(mktemp)
+trap 'rm -f -- "$log"' EXIT
+echo "Deploying $sha"
+set +e
+git show "$sha:hub/deploy.sh" | bash -s -- deploy "$sha" >"$log" 2>&1
+status=$?
+set -e
+cat -- "$log"
+
+short=${sha:0:12}
+case $status in
+  0) rm -f -- "$held"; exit 0 ;;
+  75) echo 'Deferred; the next run retries.'; exit 0 ;;
+  3)
+    printf '%s\n' "$sha" > "$held"
+    id=$("$bdh" create "Hub deploy $short waits on a schema migration" -p 2 -l ops \
+      --external-ref "beads-hub:deploy:$sha" --silent \
+      -d "Auto-deploy found Beads schema migrations pending for $sha. Migrating is one-way until hub-segw.2 lands. Deploy by hand with --migrate (see docs/beads-hub.md)." \
+      --acceptance "Release $sha is active on the hub, or main has moved past it.")
+    "$bdh" gate create --type=human --blocks "$id" \
+      --reason "approval: migrate the hub schema for $short. Recommend: approve; the deploy takes a backup first."
+    exit 0
+    ;;
+  *)
+    printf '%s\n' "$sha" > "$held"
+    "$bdh" create "Hub auto-deploy of $short failed; previous release kept" -p 2 -l ops,ci-review \
+      --external-ref "beads-hub:deploy:$sha" --silent \
+      -d "deploy.sh exited $status for $sha and restored the previous release if it had switched. Last lines:
+$(tail -n 40 "$log")" \
+      --acceptance "The cause is fixed on main and the hub runs a release containing the fix."
+    exit 1
+    ;;
+esac

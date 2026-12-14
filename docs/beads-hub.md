@@ -117,6 +117,18 @@ dependencies from `hub/package-lock.json`.
    jq -r .project_id ~/.local/state/beads-hub/workspace/.beads/metadata.json
    ```
 
+   After this first deploy the hub deploys itself. `beads-hub-autodeploy.timer`
+   checks `origin/main` every five minutes and runs the same command for a new
+   commit, so merging is the only decision. deploy.sh health-checks the new
+   release and restores the previous one if a check fails. Exit codes tell the
+   timer what to do: 75 (sync window, conflicting deploy, stale consumer hook)
+   retries on the next run; 3 (schema migrations pending) opens a human gate;
+   any other failure files an `ops,ci-review` bead with the log for agents.
+   Either way that commit is held until main moves. Logs:
+   `journalctl --user -u beads-hub-autodeploy.service`. Revisit if a merge needs
+   a staged rollout: hold that commit with
+   `echo <sha> > ~/services/beads-hub/autodeploy.held`.
+
    A deploy also ships the client: each connected machine updates itself at its
    next agent session, and `/admin` lists machines still behind. Approving a
    deploy approves that. Revisit if a bad release reaches machines before anyone
