@@ -236,9 +236,11 @@ socket. Reconnect and check every client, including active claims. Only then
 remove old client entries from `core-tokens`, drop previous digests and retire
 old client files. Never restore direct Serve access to core during rollback. Use
 a gateway-capable release. CLI writes get their actor or comment author from the
-machine token. Lease operations can additionally identify concurrent sessions
-within that machine. Metadata is descriptive, not proof of identity. Issue
-delete and sweep have no gateway routes.
+machine token. When the credential names a session, every write acts as
+`<machine>/<agent>/<session hash>`, so concurrent sessions on one machine hold,
+renew, close and comment as themselves. An assignee may be the machine or the
+session. Metadata is descriptive, not proof of identity. Issue delete and sweep
+have no gateway routes.
 
 ## Read-only graph access
 
