@@ -402,10 +402,12 @@ backup unit, then stop Dolt. Rehearse `dolt revert <commit>` on a restored copy
 before applying the inverse commit. Restart Dolt, entry services and timer, then
 check the affected issue and dependencies.
 
-Nightly snapshots are retained for 30 days under
-`~/.local/share/beads-hub/backups`. Copy them off-host for host-loss recovery.
-Back up workspace metadata separately to preserve the project ID and keep
-secrets in your secret store. Rehearse in a temporary directory with
+Snapshots under `~/.local/share/beads-hub/backups` are pruned after each backup
+to the newest 3 plus the newest of each of the last 7 UTC days
+(`hub/prune-backups.sh` owns the rule). Every deploy takes one, so keep the
+longer history off-host: copy them off-host for host-loss recovery. Back up
+workspace metadata separately to preserve the project ID and keep secrets in
+your secret store. Rehearse in a temporary directory with
 `dolt backup restore file:///absolute/path/to/snapshot beads_hub`. Verify
 history and issue counts. For production restore, pause as above, move the old
 database aside, put the verified `beads_hub` directory in its place and retain
