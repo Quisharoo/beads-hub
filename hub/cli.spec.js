@@ -239,7 +239,22 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
       JSON.stringify({ claim, patch: {} })
     );
   assert.equal((await (await update(true)).json()).body.actor, holder);
-  assert.equal((await (await update(false)).json()).body.actor, 'desk');
+  // Every write from a session acts as that session, not only lease writes.
+  assert.equal((await (await update(false)).json()).body.actor, holder);
+  assert.equal(
+    (
+      await (
+        await call(
+          'issues/job-1/comments',
+          'POST',
+          lease,
+          'workspace',
+          '{"text":"from a session"}'
+        )
+      ).json()
+    ).body.author,
+    holder
+  );
   assert.equal(
     (
       await (

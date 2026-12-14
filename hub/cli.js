@@ -63,8 +63,15 @@ export const cliTools = routes.map((route) => route.operation);
  * @param {string} actor
  * @param {string} operation
  * @param {string} [releaseHolder] - Authenticated holder for the top-level release only.
+ * @param {string} [machine] - The authenticated machine, also accepted as an assignee or sender.
  */
-function checkIdentity(value, actor, operation, releaseHolder) {
+function checkIdentity(
+  value,
+  actor,
+  operation,
+  releaseHolder,
+  machine = actor
+) {
   if (!value || typeof value !== 'object') return;
   for (const [key, field] of Object.entries(value)) {
     // A conditional release can name only the session making the request.
@@ -88,14 +95,17 @@ function checkIdentity(value, actor, operation, releaseHolder) {
         'CREATED_BY'
       ].includes(name) ||
       (name === 'FORCE' && operation === 'issues.release') ||
-      (['ASSIGNEE', 'SENDER'].includes(name) && field !== actor)
+      (['ASSIGNEE', 'SENDER'].includes(name) &&
+        field !== actor &&
+        field !== machine)
     ) {
       throw new Error('invalid identity');
     }
     if (name === 'ITEMS' && Array.isArray(field)) {
-      for (const item of field) checkIdentity(item, actor, operation);
+      for (const item of field)
+        checkIdentity(item, actor, operation, undefined, machine);
     } else if (['CREATE', 'UPDATE', 'CLOSE', 'PATCH'].includes(name)) {
-      checkIdentity(field, actor, operation);
+      checkIdentity(field, actor, operation, undefined, machine);
     }
   }
 }
@@ -197,50 +207,38 @@ export function mountCli(
         for (const field of Object.keys(input)) {
           if (/^(actor|author)$/i.test(field)) delete input[field];
         }
+        // A machine can run concurrent agents. When the credential names a
+        // session, every write acts as that session, so core's own holder rules
+        // (claim, heartbeat, close, release, ...) see one consistent actor and
+        // the gateway keeps no list of them. The machine owns the namespace.
         let holder = actor;
-        // A machine can run concurrent agents. Only lease operations carry the
-        // session qualifier. The authenticated machine owns the namespace.
-        if (
-          [
-            'issues.claim',
-            'issues.claimNext',
-            'issues.heartbeat',
-            'issues.release',
-            // Core 1.4 refuses a close unless the closer holds the claim.
-            'issues.close',
-            'issues.batchClose'
-          ].includes(operation) ||
-          // Core 1.4 claims inside an update (`bd update --claim`). It must hold
-          // the same session lease that heartbeat and release later name.
-          (operation === 'issues.update' && input.claim === true)
-        ) {
-          if (credential?.[3]) {
-            holder +=
-              '/' +
-              credential[2] +
-              '/' +
-              createHash('sha256')
-                .update(credential[3])
-                .digest('hex')
-                .slice(0, 12);
-          } else if (operation === 'issues.heartbeat') {
-            // Already-running workers can only renew an operator-pinned prior lease.
-            const pinned =
-              identity.holders?.[
-                path.slice('/v0/beads/issues/'.length, -':heartbeat'.length)
-              ];
-            if (pinned?.startsWith(actor + '/')) holder = pinned;
-          }
+        if (credential?.[3]) {
+          holder +=
+            '/' +
+            credential[2] +
+            '/' +
+            createHash('sha256')
+              .update(credential[3])
+              .digest('hex')
+              .slice(0, 12);
+        } else if (operation === 'issues.heartbeat') {
+          // Already-running workers can only renew an operator-pinned prior lease.
+          const pinned =
+            identity.holders?.[
+              path.slice('/v0/beads/issues/'.length, -':heartbeat'.length)
+            ];
+          if (pinned?.startsWith(actor + '/')) holder = pinned;
         }
         checkIdentity(
           input,
-          actor,
+          holder,
           operation,
-          operation === 'issues.release' ? holder : undefined
+          operation === 'issues.release' ? holder : undefined,
+          actor
         );
         const reason = refusal(policy, operation, input);
         if (reason) return refuse(res, 400, 'invalid_argument', reason);
-        if (operation === 'issues.addComment') input.author = actor;
+        if (operation === 'issues.addComment') input.author = holder;
         else if (operation !== 'memories.remember') input.actor = holder;
         body = JSON.stringify(input);
       } catch {
