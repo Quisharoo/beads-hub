@@ -1,5 +1,5 @@
 [Unit]
-Alert the owner to new Beads human gates (decision inbox or ntfy)
+Description=Alert the owner to new Beads human gates (decision inbox or ntfy)
 Requires=beads-hub-core.service
 After=beads-hub-core.service
 
