@@ -240,6 +240,19 @@ test('refuses releases on a mismatched Tailscale node', async (t) => {
   assert.match(result.stderr, /does not match deploy.env/);
 });
 
+test('a failing check names its line and command, so the incident says why', async (t) => {
+  // hub-x062w: a deploy exited 1 with no output and filed an empty incident.
+  const { release } = await fixture(t);
+
+  const result = await release();
+
+  assert.equal(result.status, 42);
+  assert.match(
+    result.stderr,
+    /deploy\.sh failed at line \d+: .*git rev-parse --show-toplevel.* \(exit 42\)/
+  );
+});
+
 test('refuses releases outside the main checkout', async (t) => {
   const { root, release, stubRepo } = await fixture(t);
   await stubRepo();
