@@ -106,9 +106,22 @@ test('a pending migration opens a gate for the owner, once per commit', (t) => {
   assert.equal(log(), '', 'a held commit was retried');
 });
 
+test('a failed deploy is labelled ops unless the operator routes it', (t) => {
+  const { run, log } = fixture(t);
+  assert.equal(run({ FAKE_STATUS: '1' }).status, 1);
+  assert.match(
+    log(),
+    /failed; previous release kept -p 2 -l ops --external-ref/
+  );
+});
+
 test('a failed deploy becomes a bead for agents with the log, once per commit', (t) => {
   const { sha, run, log } = fixture(t);
-  assert.equal(run({ FAKE_STATUS: '1' }).status, 1);
+  assert.equal(
+    run({ FAKE_STATUS: '1', BEADS_DEPLOY_FAILURE_LABELS: 'ops,ci-review' })
+      .status,
+    1
+  );
   const calls = log();
   assert.match(
     calls,

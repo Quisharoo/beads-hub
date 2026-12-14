@@ -26,12 +26,12 @@ fi
 
 # Read literal assignments. This file also serves as a systemd EnvironmentFile.
 unset BEADS_EXPECTED_HOST BEADS_PUBLIC_URL BEADS_GITHUB_OWNER_ID
-unset BEADS_RELEASE_ORIGIN BEADS_SYNC_WINDOWS_UTC BEADS_SYNC_LOCK BEADS_SYNC_UNIT
+unset BEADS_RELEASE_ORIGIN BEADS_SYNC_WINDOWS_UTC BEADS_SYNC_LOCK BEADS_SYNC_UNIT BEADS_DEPLOY_FAILURE_LABELS
 while IFS= read -r line || [[ -n $line ]]; do
   case $line in
     ''|\#*) ;;
     BEADS_EXPECTED_HOST=*|BEADS_PUBLIC_URL=*|BEADS_GITHUB_OWNER_ID=*|BEADS_RELEASE_ORIGIN=*|\
-    BEADS_SYNC_WINDOWS_UTC=*|BEADS_SYNC_LOCK=*|BEADS_SYNC_UNIT=*)
+    BEADS_SYNC_WINDOWS_UTC=*|BEADS_SYNC_LOCK=*|BEADS_SYNC_UNIT=*|BEADS_DEPLOY_FAILURE_LABELS=*)
       key=${line%%=*}
       [[ -z ${!key+x} ]] || { echo 'Duplicate deploy.env setting.' >&2; exit 2; }
       printf -v "$key" '%s' "${line#*=}"
