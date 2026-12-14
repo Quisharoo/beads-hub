@@ -114,7 +114,7 @@ export BEADS_HUB_HOST=hub.example.test
     curl -qfsS "https://$BEADS_HUB_HOST/install/v2" -o "$file"
   )
   if command -v sha256sum >/dev/null; then set -- sha256sum; else set -- shasum -a 256; fi
-  printf '%s  %s\n' 3c7080ae8563385541bc0d678a2e6ab5ca7fc69e56330fb086e19f1802378864 "$file" | "$@" -c -
+  printf '%s  %s\n' ae341e545e8957c75ba805a25692c9c2dea4691bceff9262f7a4ee2791d3a2bf "$file" | "$@" -c -
   bash "$file" --dry-run
 )
 ```
@@ -132,9 +132,9 @@ Allow outbound HTTPS on port 443 to the hub and, for binary downloads,
 host is missing from a cloud environment's allowlist. Existing private clients
 can also use port 10000. Set `export PATH="$HOME/.local/bin:$PATH"`.
 Installation disables anonymous bd metrics for the local user. The supported
-pair is core 1.3.4 and client 1.4.0-rc.4. The older CLI lacks `connect`. The
-gateway reads the deployed core version at startup. A mismatch fails
-`bdh self-check`. Redeploy the pinned core and rerun the installer.
+pair is core 1.4.0 and client 1.4.0. Older clients lack `connect`. The gateway
+reads the deployed core version at startup. A mismatch fails `bdh self-check`.
+Redeploy the pinned core and rerun the installer.
 
 ## Cloud containers
 

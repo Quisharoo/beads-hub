@@ -316,7 +316,7 @@ async function preparedRelease(t) {
   await writeFile(join(prepared, '.prepared'), '');
   await writeFile(
     join(binaries, 'bd'),
-    '#!/bin/bash\necho "bd version 1.3.4"\n',
+    '#!/bin/bash\necho "bd version 1.4.0"\n',
     { mode: 0o700 }
   );
   await writeFile(

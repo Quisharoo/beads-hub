@@ -56,7 +56,7 @@ const routes = Object.entries({
 
 export const cliTools = routes.map((route) => route.operation);
 /**
- * Core 1.3.4 has distinct create, update and batch envelopes. Walk only
+ * Core 1.4.0 has distinct create, update and batch envelopes. Walk only
  * those envelopes. User metadata and issue text are opaque to core.
  *
  * @param {unknown} value
@@ -302,10 +302,17 @@ export function mountCli(app, directory, project, send = fetch) {
       const data = await result.text();
       if (operation === 'context' && result.ok) {
         const context = JSON.parse(data);
+        /** @param {string} item */
+        const granted = (item) =>
+          tools.includes(item) && routes.some((r) => r.operation === item);
         context.capabilities = context.capabilities.filter(
           /** @param {string} item */ (item) =>
             item === 'project.enforce' ||
-            (tools.includes(item) && routes.some((r) => r.operation === item))
+            granted(item) ||
+            // Feature tokens such as issues.create.gates extend a granted route.
+            routes.some(
+              (r) => item.startsWith(r.operation + '.') && granted(r.operation)
+            )
         );
         return res.json(context);
       }
