@@ -26,6 +26,20 @@ if mode == 'native':
     print('native output'); sys.exit(0)
 if mode == 'denied' or (mode == 'fallback-denied' and '--limit=0' in args):
     print('unauthorized', file=sys.stderr); sys.exit(7)
+if args[0] == 'stale':
+    msg = 'operation "GetStaleIssues" not supported by the http backend'
+    if '--json' in args: print(json.dumps({'error':msg}))
+    else: print(msg,file=sys.stderr)
+    sys.exit(1)
+if mode == 'ages':
+    rows = [dict(id='test-1',priority=1,status='closed',updated_at='2000-01-01T00:00:00Z'),
+            dict(id='test-2',priority=2,status='open',updated_at='2099-01-01T00:00:00Z'),
+            dict(id='test-3',priority=2,title='Lease',status='in_progress',assignee='a',
+                 metadata={'claimed_via':{'holder':'a','at':'2020-01-01T00:00:00Z'}},
+                 updated_at='2020-01-02T00:00:00Z',heartbeat_at='2020-01-03T00:00:00Z',
+                 lease_expires_at='2020-01-03T00:05:00Z')]
+    print(json.dumps(rows) if '--json' in args else '├── ◐ test-3 P2 Lease')
+    sys.exit(0)
 if args[0] == 'search' or any(a.startswith('--title') for a in args):
     capability = 'search' if args[0] == 'search' else 'title'
     print(f'Error: operation "Reader.List" not supported by the http backend (capability "issues.list.{capability}" not advertised by bd serve)', file=sys.stderr); sys.exit(1)
@@ -116,4 +130,28 @@ test('formatting modes the adapter cannot preserve retain the native failure', (
   assert.equal(r.status, 1);
   assert.equal(r.calls.length, 1);
   assert.match(r.stderr, /not advertised/);
+});
+
+test('stale filters by timestamp and active status before limiting', () => {
+  const r = run(['stale', '--days', '14', '-n1', '--json'], 'ages');
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(
+    JSON.parse(r.stdout).map((/** @type {{id:string}} */ row) => row.id),
+    ['test-3']
+  );
+  assert.match(run(['stale', '-d14'], 'ages').stdout, /test-3.*updated/);
+  assert.equal(run(['stale'], 'denied').status, 7);
+});
+
+test('both tree views show claim timing and expired leases without changing JSON', () => {
+  for (const args of [['children', 'test-1'], ['list']]) {
+    const r = run(args, 'ages');
+    assert.match(
+      r.stdout,
+      /├── ◐ test-3 P2 Lease.*updated .*claimed .*lease renewed .*EXPIRED/
+    );
+    const raw = run([...args, '--json'], 'ages');
+    assert.equal(raw.calls.length, 1);
+    assert.equal(JSON.parse(raw.stdout).length, 3);
+  }
 });
