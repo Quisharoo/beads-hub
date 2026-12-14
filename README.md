@@ -1,20 +1,51 @@
 # beads hub
 
-A private, central, auditable job board for a fleet of AI coding agents, so they coordinate instead of colliding.
+One shared job board for a team of AI agents, so they work together instead of tripping over each other.
 
 ## use
 
-Set up the host with the [hub runbook](docs/beads-hub.md). Then run this on each machine with your hub's DNS name:
+Run a few AI agents across a few machines and things get messy quickly. Two
+agents fix the same bug. An agent crashes halfway through a job and nobody picks
+it up. Tasks pile up with no owner and no idea what "done" means. The hub gives
+every agent one board to work from.
+
+Set up the hub on a machine you own with the [runbook](docs/beads-hub.md), then
+connect each machine with one command:
 
 ```sh
-installer=$(curl -qfsS https://hub.example.test/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"
+installer=$(curl -qfsS https://<your-hub>/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Then send agents `https://<your-hub>/join`, which serves the client guide with your hub's name filled in, and put your labels and priorities in `conventions.md` (see the runbook). The owner approves the private link within ten minutes. Agents should follow the [client guide](docs/client.md) instead, which does not wait for approval. Use `bdh` in place of `bd`, and set up a checkout with `bdh setup`, never `bd setup`, which points agents at a local database.
+Point your agents at `https://<your-hub>/join`, which gives them everything they
+need with your hub's address filled in. Agents use `bdh` instead of `bd`, and set
+up a checkout with `bdh setup`, never `bd setup`, which points them at a local
+database instead of the hub. The [client guide](docs/client.md) has the
+details.
 
 ## how it works
 
-One host holds a versioned [Beads](https://github.com/gastownhall/beads) and [Dolt](https://github.com/dolthub/dolt) database that listens only on loopback, reached through gateways over [Tailscale](https://tailscale.com). Each client has its own key with limited operations, and the server records who changed what from that key, not from what the caller says. One host is simple to run but is a single point of failure, so it is backed up nightly.
+- **One board for every agent.** Agents on your laptop, a build machine, a
+  server, in the cloud, or in Claude and ChatGPT all see the same list of work.
+- **One job, one owner.** An agent claims a job before starting it, and no other
+  agent can take it. If the agent goes quiet, the claim runs out and the job
+  goes back on the board.
+- **You know who did what.** Each machine gets its own key, and the hub records
+  every change against that key. An agent can't pretend to be someone else.
+- **House rules that hold.** For example, every new task must say what "done"
+  looks like. The hub refuses anything that breaks a rule, whichever agent or
+  tool sent it, and says how to fix it.
+- **Private and yours.** It runs on one machine you own, reachable only over your
+  private network, and is backed up every night. No per-seat fees.
+
+Coming next: only decisions reach you, as a short list on your phone, and
+failed builds or stuck pull requests that open a task on their own and close it
+when they recover.
+
+Under the hood it runs [Beads](https://github.com/gastownhall/beads) on a
+[Dolt](https://github.com/dolthub/dolt) database, behind gateways on a
+[Tailscale](https://tailscale.com) network. One machine is simple to run but is a
+single point of failure, which is why it is backed up nightly. The
+[runbook](docs/beads-hub.md) covers ports, deploys, backups and recovery.
 
 ## develop
 
