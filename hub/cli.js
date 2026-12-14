@@ -62,7 +62,7 @@ export const cliTools = routes.map((route) => route.operation);
  * @param {unknown} value
  * @param {string} actor
  * @param {string} operation
- * @param {string} [releaseHolder] Authenticated holder for the top-level release only.
+ * @param {string} [releaseHolder] - Authenticated holder for the top-level release only.
  */
 function checkIdentity(value, actor, operation, releaseHolder) {
   if (!value || typeof value !== 'object') return;
@@ -100,6 +100,22 @@ function checkIdentity(value, actor, operation, releaseHolder) {
   }
 }
 
+/**
+ * Refuse in core's problem format, so the native client prints the detail
+ * ("answered 400 invalid_argument: <detail>") instead of a bare status.
+ *
+ * @param {import('express').Response} res
+ * @param {number} status
+ * @param {string} code - One of core's problem codes, or permission_denied.
+ * @param {string} detail - What went wrong and the fix.
+ */
+function refuse(res, status, code, detail) {
+  return res
+    .status(status)
+    .type('application/problem+json')
+    .send(JSON.stringify({ code, detail, status }));
+}
+
 const payload = z.record(z.string(), z.unknown());
 const prefix = '/v0/beads/';
 
@@ -121,10 +137,12 @@ export function mountCli(app, directory, project, send = fetch) {
       true
     );
     if (!identity)
-      return res.set('WWW-Authenticate', 'Bearer').status(401).json({
-        error:
-          'Missing or invalid CLI bearer. Ask the hub owner for a registered credential.'
-      });
+      return refuse(
+        res.set('WWW-Authenticate', 'Bearer'),
+        401,
+        'unauthenticated',
+        'Missing or invalid CLI bearer. Ask the hub owner for a registered credential.'
+      );
     const { actor, tools } = identity;
     const target = req.originalUrl;
     const path = target.split('?')[0];
@@ -135,24 +153,34 @@ export function mountCli(app, directory, project, send = fetch) {
         route.pattern.test(req.method + ' ' + path.slice(prefix.length))
       )?.operation;
     if (!operation || !tools.includes(operation))
-      return res.status(403).json({
-        error: operation
+      return refuse(
+        res,
+        403,
+        'permission_denied',
+        operation
           ? 'Ask the hub owner to grant CLI scope ' + operation
           : 'Unsupported CLI route. Delete and sweep are disabled.'
-      });
+      );
     const stamps = req.headersDistinct['bd-project-id'];
     if (stamps && (stamps.length !== 1 || stamps[0] !== project))
-      return res.status(400).json({ error: 'project mismatch' });
+      return refuse(
+        res,
+        400,
+        'invalid_argument',
+        'Project mismatch. Check http_target.json expect_project_id against the hub.'
+      );
     let body;
     if (req.method !== 'GET') {
       let policy;
       try {
         policy = await loadPolicy(join(directory, 'policy.json'));
       } catch {
-        return res.status(503).json({
-          error:
-            'The hub write policy is invalid. The hub owner must fix policy.json.'
-        });
+        return refuse(
+          res,
+          503,
+          'internal',
+          'The hub write policy is invalid. The hub owner must fix policy.json.'
+        );
       }
       try {
         const input = payload.parse(
@@ -198,12 +226,17 @@ export function mountCli(app, directory, project, send = fetch) {
           operation === 'issues.release' ? holder : undefined
         );
         const reason = refusal(policy, operation, input);
-        if (reason) return res.status(400).json({ error: reason });
+        if (reason) return refuse(res, 400, 'invalid_argument', reason);
         if (operation === 'issues.addComment') input.author = actor;
         else if (operation !== 'memories.remember') input.actor = holder;
         body = JSON.stringify(input);
       } catch {
-        return res.status(400).json({ error: 'invalid arguments' });
+        return refuse(
+          res,
+          400,
+          'invalid_argument',
+          'Invalid arguments or identity fields. The hub sets actor, owner and session itself.'
+        );
       }
     }
     try {
@@ -279,9 +312,12 @@ export function mountCli(app, directory, project, send = fetch) {
       return res.end(data);
     } catch {
       if (res.headersSent || res.destroyed) return res.destroy();
-      return res
-        .status(503)
-        .json({ error: 'Beads unavailable. Check before retrying a write.' });
+      return refuse(
+        res,
+        503,
+        'db_unavailable',
+        'Beads unavailable. Check the issue before retrying a write.'
+      );
     }
   });
 }
