@@ -106,6 +106,8 @@ id=$(bd create 'work' -d probe --acceptance 'closed by the test' --json | jq -r 
 check 'create with acceptance' test -n "$id"
 check 'claim through update --claim' bd update "$id" --claim
 check 'heartbeat from the claiming session' bd heartbeat "$id"
+check 'comment on claimed work' bd comments add "$id" 'contract note'
+check 'update claimed work' bd update "$id" --notes 'contract notes'
 gate=$(bd gate create --type=human --blocks "$id" --reason 'contract test' --json 2>/dev/null | jq -r '.id // .gate.id // empty' || true)
 check 'human gate create' test -n "$gate"
 check 'human gate listed' grep -q -- "${gate:-no gate id}" <<< "$(bd gate list 2>&1)"
