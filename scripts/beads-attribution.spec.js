@@ -94,6 +94,64 @@ test('shortcuts the hub cannot serve run as their supported equivalents (hub-98a
   assert.deepEqual(run('note', '--help'), ['note', '--help']);
 });
 
+test('wait blocks until the named beads close, then names each (hub-asra)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bdh-wait-'));
+  const fake = join(dir, 'bd');
+  // hub-1 closes on the second read, hub-2 on the third.
+  writeFileSync(
+    fake,
+    `#!/bin/sh
+n=$(cat "${dir}/n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "${dir}/n"
+s1=open; s2=open; [ $n -ge 2 ] && s1=closed; [ $n -ge 3 ] && s2=closed
+echo "[{\\"id\\":\\"hub-1\\",\\"status\\":\\"$s1\\",\\"close_reason\\":\\"merged #9\\"},{\\"id\\":\\"hub-2\\",\\"status\\":\\"$s2\\",\\"close_reason\\":null}]"
+`,
+    { mode: 0o755 }
+  );
+  /** @param {...string} args */
+  const wait = (...args) => {
+    rmSync(join(dir, 'n'), { force: true });
+    try {
+      return {
+        status: 0,
+        out: execFileSync('python3', [script, fake, 'wait', ...args], {
+          env: { ...process.env, BEADS_HUB_MACHINE: 'test' },
+          encoding: 'utf8',
+          stdio: 'pipe'
+        })
+      };
+    } catch (error) {
+      const failed =
+        /** @type {{ status: number, stdout: string, stderr: string }} */ (
+          error
+        );
+      return { status: failed.status, out: failed.stdout + failed.stderr };
+    }
+  };
+  try {
+    assert.deepEqual(wait('hub-1', 'hub-2', '--every', '0s'), {
+      status: 0,
+      out: 'hub-1 closed: merged #9\nhub-2 closed: (no reason)\n'
+    });
+    assert.deepEqual(wait('hub-1', 'hub-2', '--any', '--every', '0s'), {
+      status: 0,
+      out: 'hub-1 closed: merged #9\n'
+    });
+    const late = wait('hub-1', 'hub-2', '--timeout', '0s');
+    assert.equal(late.status, 8);
+    assert.match(late.out, /timeout: still open hub-1 hub-2/);
+    const typo = wait('hub-1', 'hub-3');
+    assert.equal(typo.status, 2);
+    assert.match(typo.out, /Cannot read hub-3: check the ids with bdh show/);
+    assert.match(
+      wait('hub-1', '--timeout', 'soon').out,
+      /not a duration such as 30m/
+    );
+    assert.match(wait('--help').out, /Usage: bdh wait/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('every command passes the native error exit code through (hub-8yz.4)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bdh-'));
   const fake = join(dir, 'bd');
