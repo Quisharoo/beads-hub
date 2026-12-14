@@ -120,13 +120,35 @@ async function github(send, method, path, auth, body) {
  * @param {string} reason
  */
 async function resolveWithBdh(id, reason) {
-  await promisify(execFile)(
-    'bdh',
-    ['gate', 'resolve', id, '--reason', reason],
-    {
-      timeout: 30000
-    }
-  );
+  const run = (/** @type {string[]} */ ...args) =>
+    promisify(execFile)('bdh', args, { timeout: 30000 });
+  // The waiting work may have lost its session: hand it to ops-dispatch with the answer.
+  const { stdout } = await run('show', id, '--json', '--include-dependents');
+  const shown = JSON.parse(stdout);
+  const blocked = z
+    .array(z.object({ id: z.string(), dependency_type: z.string() }))
+    .parse((Array.isArray(shown) ? shown[0] : shown).dependents ?? [])
+    .filter((d) => d.dependency_type === 'blocks');
+  await run('gate', 'resolve', id, '--reason', reason);
+  for (const bead of blocked)
+    await run(
+      'update',
+      bead.id,
+      '--add-label',
+      'dispatch',
+      '--append-notes',
+      `Decision ${id}: ${reason}`
+    );
+}
+
+/**
+ * The ask: the gate's reason, without the core's "Ad-hoc gate blocking" header.
+ * @param {string} [description]
+ */
+export function askOf(description) {
+  const text = (description ?? '').trim();
+  const reason = text.match(/^Reason:\s*([\s\S]*)$/m);
+  return (reason ? reason[1] : text).trim() || 'A decision is waiting.';
 }
 
 /**
@@ -167,7 +189,7 @@ export async function syncInbox({
   let opened = 0;
   let answered = 0;
   for (const gate of fresh) {
-    const ask = (gate.description ?? '').trim() || 'A decision is waiting.';
+    const ask = askOf(gate.description);
     const issue = z.object({ number: z.number() }).parse(
       await github(send, 'POST', path, auth, {
         title: ask.split('\n')[0].slice(0, 120),

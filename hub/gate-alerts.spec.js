@@ -137,7 +137,8 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
     id: 'hub-g1',
     status: 'open',
     await_type: 'human',
-    description: 'approval: deploy abc. Recommend: approve'
+    description:
+      'Ad-hoc gate blocking hub-x\n\nReason: approval: deploy abc. Recommend: approve'
   };
 
   assert.equal(await run(), 0, 'nothing open, no GitHub calls');
