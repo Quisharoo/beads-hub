@@ -89,6 +89,26 @@ test('a deferred deploy retries on the next run without filing anything', (t) =>
   assert.equal(log(), `deploy deploy ${sha}\n`);
 });
 
+test('a deferral that outlasts the limit files one bead with the reason, then a deploy clears it', (t) => {
+  const { dir, sha, run, log } = fixture(t);
+  // Seen on 2026-12-14: a stale consumer hook deferred every run for an hour, silently.
+  writeFileSync(
+    join(dir, 'root/autodeploy.deferred'),
+    `${sha} ${Math.floor(Date.now() / 1000) - 7200} \n`
+  );
+  assert.equal(run({ FAKE_STATUS: '75' }).status, 0);
+  const calls = log();
+  assert.match(
+    calls,
+    /bdh create Hub auto-deploy of \w{12} deferred for over 60 minutes/
+  );
+  assert.match(calls, /a log line/);
+  assert.equal(run({ FAKE_STATUS: '75' }).status, 0);
+  assert.doesNotMatch(log(), /bdh create/, 'filed once per commit');
+  assert.equal(run().status, 0);
+  assert.equal(existsSync(join(dir, 'root/autodeploy.deferred')), false);
+});
+
 test('a pending migration opens a gate for the owner, once per commit', (t) => {
   const { sha, run, log } = fixture(t);
   assert.equal(run({ FAKE_STATUS: '3' }).status, 0);

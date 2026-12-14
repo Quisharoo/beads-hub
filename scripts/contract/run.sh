@@ -12,9 +12,15 @@ dolt_port=28130 core_port=28131 gateway_port=28132
 work=$(mktemp -d)
 pids=()
 cleanup() {
+  local status=$?
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  # Servers bd started are grandchildren that \`wait\` misses; stop anything
+  # still running from the workspace before removing it. The verdict is the
+  # checks' status, never the cleanup's (a write race failed a green run).
+  pkill -f -- "$work" 2>/dev/null || true
   wait 2>/dev/null || true
-  rm -rf -- "$work"
+  for _ in 1 2 3 4 5; do rm -rf -- "$work" 2>/dev/null && break; sleep 1; done
+  exit "$status"
 }
 trap cleanup EXIT
 wait_port() {
