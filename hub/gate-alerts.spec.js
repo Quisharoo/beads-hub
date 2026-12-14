@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { gateAlerts } from './gate-alerts.js';
 
 test('one generic alert per newly opened human gate, retried until accepted', async (t) => {
@@ -39,4 +42,19 @@ test('one generic alert per newly opened human gate, retried until accepted', as
   items = [];
   assert.equal(await run(), 0, 'resolving sends nothing');
   assert.deepEqual(pushed, ['Decision waiting', 'Decision waiting']);
+});
+
+test('runs when started through a release symlink', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'gates-link-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await symlink(
+    fileURLToPath(new URL('.', import.meta.url)),
+    join(directory, 'current')
+  );
+  const run = spawnSync(
+    process.execPath,
+    [join(directory, 'current', 'gate-alerts.js')],
+    { env: {}, encoding: 'utf8' }
+  );
+  assert.match(run.stderr, /Set BEADS_EXPECTED_HOST/);
 });
