@@ -240,6 +240,20 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     );
   assert.equal((await (await update(true)).json()).body.actor, holder);
   assert.equal((await (await update(false)).json()).body.actor, 'desk');
+  assert.equal(
+    (
+      await (
+        await call(
+          'issues:batchClose',
+          'POST',
+          lease,
+          'workspace',
+          '{"items":[]}'
+        )
+      ).json()
+    ).body.actor,
+    holder
+  );
   const own = await release(lease, { expected_assignee: holder });
   assert.equal(own.status, 200);
   assert.deepEqual((await own.json()).body, {

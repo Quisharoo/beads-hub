@@ -198,7 +198,10 @@ export function mountCli(app, directory, project, send = fetch) {
             'issues.claim',
             'issues.claimNext',
             'issues.heartbeat',
-            'issues.release'
+            'issues.release',
+            // Core 1.4 refuses a close unless the closer holds the claim.
+            'issues.close',
+            'issues.batchClose'
           ].includes(operation) ||
           // Core 1.4 claims inside an update (`bd update --claim`). It must hold
           // the same session lease that heartbeat and release later name.
