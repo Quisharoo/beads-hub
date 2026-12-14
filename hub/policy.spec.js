@@ -61,6 +61,15 @@ test('acceptance is required on every create envelope when enabled', () => {
     refusal(on, 'issues.create', { title: 'g', await_type: 'human' }),
     undefined
   );
+  // bd set-state records each change as a closed event bead under its subject.
+  assert.equal(
+    refusal(on, 'issues.create', {
+      title: 'State change: friction → polling',
+      issue_type: 'event',
+      status: 'closed'
+    }),
+    undefined
+  );
 });
 
 test('the tools gateway refuses a create without acceptance before core', async (t) => {

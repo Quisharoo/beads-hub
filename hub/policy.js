@@ -69,6 +69,8 @@ export function refusal(policy, operation, body) {
     (issue) =>
       // A gate is a wait condition, not work: closing it is its done-when.
       issue.issue_type !== 'gate' &&
+      // An event records a change that already happened (bd set-state).
+      issue.issue_type !== 'event' &&
       issue.await_type === undefined &&
       (typeof issue.acceptance_criteria !== 'string' ||
         !issue.acceptance_criteria.trim())
