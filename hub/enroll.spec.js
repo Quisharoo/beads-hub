@@ -75,7 +75,11 @@ test('one-time enrollment separates public requests from owner consent', async (
     new URL('../docs/client.md', import.meta.url),
     'utf8'
   );
-  assert.deepEqual(guide.match(/\b[a-f0-9]{64}\b/g), [checksum]);
+  assert.deepEqual(
+    guide.match(/\b[a-f0-9]{64}\b/g),
+    [checksum],
+    'Installer or helper changed: run node scripts/refresh-installer.js'
+  );
   assert.match(portable, /tar --no-same-owner -xzf/);
   const missing = spawnSync(
     '/bin/bash',

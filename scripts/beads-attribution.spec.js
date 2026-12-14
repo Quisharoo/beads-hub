@@ -232,6 +232,96 @@ with subprocess.Popen(["sleep", "30"]) as holder:
   );
 });
 
+test('finds the claiming Codex thread rollout under CODEX_HOME (hub-jsx3.14)', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'bdh-codex-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const found = JSON.parse(
+    python(`
+from pathlib import Path
+home = Path(${JSON.stringify(home)})
+day = home / "sessions/2026/12/13"
+day.mkdir(parents=True)
+mine = day / "rollout-2026-12-13T10-00-00-01a1-thread.jsonl"
+mine.write_text("{}")
+(day / "rollout-2026-12-13T10-00-00-01a1-other.jsonl").write_text("{}")
+find = m["thread_activity"]
+print(json.dumps([str(find({"CODEX_HOME": str(home), "CODEX_THREAD_ID": "01a1-thread"})),
+                  find({"CODEX_HOME": str(home), "CODEX_THREAD_ID": "missing"}),
+                  find({"CODEX_HOME": str(home), "CODEX_THREAD_ID": "../x"}),
+                  find({"CODEX_HOME": str(home)})]))
+`)
+  );
+  assert.deepEqual(found, [
+    join(
+      home,
+      'sessions/2026/12/13/rollout-2026-12-13T10-00-00-01a1-thread.jsonl'
+    ),
+    null,
+    null,
+    null
+  ]);
+});
+
+test('a Codex claim stops heartbeating once its thread goes idle, though the app-server lives (hub-jsx3.14)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bdh-idle-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(dir, 'bd');
+  writeFileSync(
+    fake,
+    '#!/bin/sh\n[ "$1" = heartbeat ] || exit 2\necho beat >> "$BEADS_DIR/beats"\n',
+    { mode: 0o755 }
+  );
+  execFileSync(
+    'python3',
+    [
+      '-c',
+      `import os, runpy, subprocess, sys, time
+from pathlib import Path
+m = runpy.run_path(sys.argv[1])
+state = Path(os.environ["BEADS_DIR"])
+rollout, beats = state / "rollout.jsonl", state / "beats"
+rollout.write_text("{}")
+# The long-lived app-server stands in as the holder and never exits here.
+with subprocess.Popen(["sleep", "60"]) as server:
+    try:
+        process = m["processes"]("-p", str(server.pid))[server.pid]
+        def worker(bead):
+            fd = os.open(state / bead, os.O_CREAT | os.O_RDWR, 0o600)
+            return subprocess.Popen([sys.executable, sys.argv[1], "--heartbeat-worker", sys.argv[2],
+                                     str(fd), str(process.pid), process.started, bead, str(rollout)],
+                                    pass_fds=(fd,))
+        live = worker("live")
+        for _ in range(50):
+            if beats.exists():
+                break
+            time.sleep(.1)
+        assert beats.exists(), "an active thread's claim was not renewed"
+        assert live.poll() is None, "worker stopped while the thread was active"
+        old = time.time() - 3 * 60 * 60
+        os.utime(rollout, (old, old))
+        live.wait(timeout=10)
+        beats.unlink()
+        idle = worker("idle")
+        idle.wait(timeout=10)
+        assert not beats.exists(), "an idle thread's claim was renewed"
+        rollout.unlink()
+        gone = worker("gone")
+        gone.wait(timeout=10)
+        assert not beats.exists(), "an archived thread's claim was renewed"
+        assert server.poll() is None
+    finally:
+        server.terminate()
+`,
+      script,
+      fake
+    ],
+    {
+      env: { ...process.env, BEADS_ACTOR: 'test/codex/thread', BEADS_DIR: dir },
+      timeout: 30000
+    }
+  );
+});
+
 test('re-arms an idempotent native claim that has an assignee but no lease', () => {
   const calls = JSON.parse(
     python(`
