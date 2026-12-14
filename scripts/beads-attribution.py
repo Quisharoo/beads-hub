@@ -1,4 +1,4 @@
-"""Supply the hub actor and keep leased claims alive for the claiming process."""
+"""Supply the hub actor and keep leased claims alive while the claimant works."""
 from dataclasses import dataclass
 import fcntl
 import hashlib
@@ -21,6 +21,10 @@ REX_LABELS = ("REX_BLOCK_LABEL", "REX_PANE_LABEL", "REX_AGENT_LABEL",
 SHELLS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu"}
 HEARTBEAT_SECONDS = 60
 LIVENESS_SECONDS = 3
+# A Codex app-server hosts many threads and outlives them, so its process says
+# nothing about one thread. A claim from Codex stays live while the claiming
+# thread's rollout keeps changing. Revisit if Codex exposes thread liveness.
+CODEX_IDLE_SECONDS = int(os.environ.get("BEADS_HUB_CODEX_IDLE_SECONDS", 2 * 60 * 60))
 
 
 @dataclass(frozen=True)
@@ -144,12 +148,32 @@ def alive(pid, started):
     return process is not None and process.started == started and not process.state.startswith("Z")
 
 
-def heartbeat(binary, inherited_lock, pid, started, bead):
+def thread_activity(env):
+    """The rollout file of the Codex thread making this call, if it can be found."""
+    thread = env.get("CODEX_THREAD_ID", "")
+    if not re.fullmatch(r"[\w-]+", thread):
+        return None
+    sessions = Path(env.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    rollouts = sessions.glob(f"*/*/*/rollout-*-{thread}.jsonl")
+    return max(rollouts, key=lambda path: path.stat().st_mtime, default=None)
+
+
+def active(activity):
+    # Without a rollout to watch, the holder process alone decides.
+    if not activity:
+        return True
+    try:
+        return time.time() - os.stat(activity).st_mtime < CODEX_IDLE_SECONDS
+    except OSError:
+        return False  # An archived or deleted thread is finished.
+
+
+def heartbeat(binary, inherited_lock, pid, started, bead, activity=None):
     # The inherited descriptor holds the per-bead/actor lock until this worker
     # exits, even if the foreground claim command has already returned.
     os.set_inheritable(inherited_lock, False)
     next_beat = time.monotonic()
-    while alive(pid, started):
+    while alive(pid, started) and active(activity):
         if time.monotonic() >= next_beat:
             next_beat += HEARTBEAT_SECONDS
             try:
@@ -178,9 +202,10 @@ def start_heartbeat(binary, process, row):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
+        activity = thread_activity(os.environ) if process.executable == "codex" else None
         subprocess.Popen(
             [sys.executable, __file__, "--heartbeat-worker", binary, str(fd),
-             str(process.pid), process.started, row["id"]],
+             str(process.pid), process.started, row["id"], str(activity or "")],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             pass_fds=(fd,), start_new_session=True,
         )
@@ -341,8 +366,9 @@ def main(machine, binary, args):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--heartbeat-worker":
-        binary, fd, pid, started, bead = sys.argv[2:]
-        heartbeat(binary, int(fd), int(pid), started, bead)
+        # Workers started before thread tracking pass no activity path.
+        binary, fd, pid, started, bead, *activity = sys.argv[2:]
+        heartbeat(binary, int(fd), int(pid), started, bead, *activity)
     else:
         binary, *args = sys.argv[1:]
         machine = os.environ.get("BEADS_HUB_MACHINE") or os.environ["BEADS_ACTOR"]
