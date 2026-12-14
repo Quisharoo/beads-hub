@@ -27,7 +27,7 @@ CONFIG = Path(os.environ.get("OPS_CONFIG") or HOME / ".config/beads-hub/ops.json
 
 def configure(config):
     """Set the watched repos, projects and workflows from ops.json."""
-    global REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
+    global REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
     REPO = config["workflow_repo"]
     WORKFLOWS = tuple(config["workflows"])
     # Workflows that share one file and differ by run title (e.g. Coach eval modes).
@@ -38,6 +38,8 @@ def configure(config):
     # The owner's account, which agents share. Its PRs merge once required checks
     # pass, as that account, so post-merge workflows still run. Others wait.
     AUTO_MERGE_AUTHOR = config["auto_merge_author"]
+    # Repos where Codex reviews every PR: arming waits for that review to be clear.
+    REVIEWED_REPOS = tuple(config.get("reviewed_repos", ()))
     SENTRY_ORG = config["sentry"]["org"]
     SENTRY_PROJECT = config["sentry"]["project"]
     SENTRY_SEARCHES = tuple(config["sentry"]["searches"])
@@ -369,13 +371,56 @@ def late_pushes(repo, existing):
             yield observation(ref, title, "recovered", pr["url"], f"{tip} is covered by main at {main}.", done)
 
 
+CODEX = "chatgpt-codex-connector"
+REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviewThreads(first: 100) { nodes { isResolved
+      comments(first: 1) { nodes { author { login } body } } } } } } }"""
+
+
+def review_blockers(repo, number):
+    """Why Codex's review keeps this PR from merging, or [] once it may.
+    Stopgap: hub-rb6k4 replaces it with a required check posted by the hub's app."""
+    comments = command("gh", "api", "--paginate", "--slurp",
+                       f"repos/{repo}/issues/{number}/comments?per_page=100")
+    states = [json.loads(match) for page in comments for comment in page
+              if (comment.get("user") or {}).get("login", "").startswith(CODEX)
+              for match in re.findall(r"codex-review-state:v1 (\{.*?\}) -->", comment.get("body") or "")]
+    if not states or (states[-1].get("code_review") or {}).get("status") != "completed":
+        return ["Codex review has not finished; it runs on open, or comment '@codex review'"]
+    owner, name = repo.split("/")
+    data = command("gh", "api", "graphql", "-f", f"query={REVIEW_THREADS}", "-F", f"owner={owner}",
+                   "-F", f"name={name}", "-F", f"number={number}")
+    threads = data["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    # Any open Codex thread blocks: matching its severity badge would fail open.
+    open_findings = [thread for thread in threads if not thread["isResolved"]
+                     for first in thread["comments"]["nodes"][:1]
+                     if (first.get("author") or {}).get("login", "").startswith(CODEX)]
+    return ([f"{len(open_findings)} unresolved Codex finding(s): fix each and resolve its thread"]
+            if open_findings else [])
+
+
 def auto_merge(repo, apply):
-    """Enable squash auto-merge on the owner's ready PRs; return their numbers."""
+    """Enable squash auto-merge on the owner's ready PRs once required checks
+    exist and Codex's review is clear; disable it when a finding appears."""
+    # docs/decisions/0001: unattended landing only behind required checks.
+    if not required_checks(repo):
+        raise RuntimeError(f"{repo} has no required checks on main; refusing to arm auto-merge. "
+                           "Add a required check (org standard), or remove the repo from pr_repos.")
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "--author", AUTO_MERGE_AUTHOR,
                   "-L", "200", "--json", "number,isDraft,autoMergeRequest")
     enabled = []
     for pr in prs:
-        if pr["isDraft"] or pr.get("autoMergeRequest"):
+        if pr["isDraft"]:
+            continue
+        blockers = review_blockers(repo, pr["number"]) if repo in REVIEWED_REPOS else []
+        if blockers:
+            print(f"{repo}#{pr['number']}: not armed: {'; '.join(blockers)}")
+            if pr.get("autoMergeRequest") and apply:
+                error = arm(repo, pr["number"], disable=True)
+                print(f"{repo}#{pr['number']}: auto-merge {'disabled' if not error else 'not disabled: ' + error}")
+            continue
+        if pr.get("autoMergeRequest"):
             continue
         # One PR that cannot be armed (closed meanwhile, conflicts) must not stop the rest.
         error = arm(repo, pr["number"]) if apply else None
@@ -387,9 +432,10 @@ def auto_merge(repo, apply):
     return enabled
 
 
-def arm(repo, number):
-    """Enable squash auto-merge; return gh's reason when it refuses (its errors carry no secrets)."""
-    result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo, "--auto", "--squash"],
+def arm(repo, number, disable=False):
+    """Enable (or disable) squash auto-merge; return gh's reason when it refuses (its errors carry no secrets)."""
+    result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo,
+                             *(["--disable-auto"] if disable else ["--auto", "--squash"])],
                             capture_output=True, text=True, timeout=55)
     if result.returncode:
         lines = [line for line in result.stderr.splitlines() if line.strip()]
@@ -406,8 +452,17 @@ def hub_deploy_lag(existing, now):
     command(*git, "fetch", "--no-write-fetch-head", "--no-tags", "origin",
             "+refs/heads/main:refs/remotes/origin/main", parse=False)
     tip = command(*git, "rev-parse", "origin/main", parse=False).strip()
+    if deployed == tip:
+        for ref, bead in existing.items():
+            if ref.startswith("beads-hub:deploy-lag:") and bead["status"] != "closed":
+                yield observation(ref, bead["title"], "recovered", "", f"Deployed {deployed}, main's tip.",
+                                  "the deployed marker matches beads-hub main.")
+        return
+    # autodeploy files its own incident while it runs; this watches for it not running.
+    if any((HOME / "services/beads-hub").glob("autodeploy.incident.*")):
+        return
     ref = f"beads-hub:deploy-lag:{tip}"
-    if deployed == tip or ref in existing:
+    if ref in existing:
         return
     command(*git, "merge-base", "--is-ancestor", deployed, tip, parse=False)
     # Later merges must not restart the clock on a stalled deployment.
@@ -485,7 +540,7 @@ def reconcile(item, existing, apply):
                 command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
                         "--status", "open", "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
             return
-    if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith("github:"):
+    if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith(("github:", "beads-hub:deploy-lag:")):
         # CI and PR beads clear themselves; whoever holds the claim closes a claimed one.
         if not noted:
             print(f"update {bead['id']}: {ref} ({state})")

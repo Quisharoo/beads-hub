@@ -5,8 +5,9 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 ## Decision
 
 - A ready PR authored by the owner's account merges itself once its repo's
-  required checks pass: ops-sync on hel arms squash auto-merge. Nobody reviews
-  or presses merge.
+  required checks pass and, in repos Codex reviews, its review has finished with
+  no unresolved Codex thread: ops-sync on hel arms squash auto-merge, and
+  disarms it when a finding appears. No person reviews or presses merge.
 - Only repos with at least one required check are armed. A repo without one
   fails the org standard check instead (hub-segw.23).
 - beads-hub deploys itself from `main` every 5 minutes. A failed deploy files a
@@ -28,8 +29,11 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 
 ## Consequences
 
-- The required checks are the only gate, so their strength is the system's
-  quality. Weakening one is never a way to land something.
+- The required checks and Codex's review are the only gates, so their strength
+  is the system's quality. A judgement the pipeline asks for is read by code, or
+  it gates nothing: beads-hub#96 merged with two open Codex P1s before ops-sync
+  read the review (beads-hub#98). Weakening one is never a way to land
+  something.
 - A push to an armed PR after it merges is orphaned. Push the whole change
   before marking ready, or reopen as a new PR.
 - Stacked PRs conflict after a squash merge; CI fails a stacked PR
@@ -40,8 +44,13 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 - A merged change is reverted, or causes a bug bead within 7 days, more than
   once a week (measured weekly by hub-segw.22).
 - A person had to step in on landing more than once a week.
+- More than a quarter of Codex threads are resolved with no later commit on the
+  PR: the review is noise, and resolving has become a ritual. Narrow the repo's
+  review guidelines to P0/P1 rather than loosening the gate.
 
 ## History
 
 - 2026-12-14: replaced "agents review and land PRs" in the owner's agent
   instructions.
+- 2026-12-14: arming waits for a clear Codex review (beads-hub#98), after #96
+  merged with two open P1s. Stopgap until a required check owns it (hub-rb6k4).

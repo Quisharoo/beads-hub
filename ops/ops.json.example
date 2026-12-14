@@ -48,5 +48,6 @@
       "is:unresolved environment:production",
       "is:unresolved environment:testflight level:fatal"
     ]
-  }
+  },
+  "reviewed_repos": ["example-owner/app", "example-owner/beads-hub"]
 }
