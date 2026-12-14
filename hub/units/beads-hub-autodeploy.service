@@ -1,0 +1,10 @@
+[Unit]
+Description=Deploy Beads Hub main when it moves
+
+[Service]
+Type=oneshot
+# Outside beads-hub.slice: the deploy it runs restarts that slice's services.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash %h/services/beads-hub/current/hub/autodeploy.sh
+TimeoutStartSec=45min
+UMask=0077

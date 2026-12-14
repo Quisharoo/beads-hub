@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Beads Hub main for a new release
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target
