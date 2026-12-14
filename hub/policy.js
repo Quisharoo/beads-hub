@@ -67,8 +67,11 @@ export function refusal(policy, operation, body) {
   if (!policy.require_acceptance) return undefined;
   const missing = createdIssues(operation, body).filter(
     (issue) =>
-      typeof issue.acceptance_criteria !== 'string' ||
-      !issue.acceptance_criteria.trim()
+      // A gate is a wait condition, not work: closing it is its done-when.
+      issue.issue_type !== 'gate' &&
+      issue.await_type === undefined &&
+      (typeof issue.acceptance_criteria !== 'string' ||
+        !issue.acceptance_criteria.trim())
   );
   if (!missing.length) return undefined;
   return (

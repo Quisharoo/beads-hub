@@ -66,7 +66,7 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
           'issues.arrivalSeq'
         ]
       });
-    if (init?.method === 'PATCH')
+    if (init?.method === 'PATCH' && !String(init.body).includes('"claim"'))
       return Response.json({ code: 'stale' }, { status: 409 });
     return Response.json({ url, body: JSON.parse(String(init?.body ?? '{}')) });
   });
@@ -229,6 +229,17 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
       JSON.stringify(body)
     );
   assert.equal((await (await release()).json()).body.actor, holder);
+  // `bd update --claim` (core 1.4) must take the same session lease.
+  const update = (/** @type {boolean} */ claim) =>
+    call(
+      'issues/job-1',
+      'PATCH',
+      lease,
+      'workspace',
+      JSON.stringify({ claim, patch: {} })
+    );
+  assert.equal((await (await update(true)).json()).body.actor, holder);
+  assert.equal((await (await update(false)).json()).body.actor, 'desk');
   const own = await release(lease, { expected_assignee: holder });
   assert.equal(own.status, 200);
   assert.deepEqual((await own.json()).body, {
