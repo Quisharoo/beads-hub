@@ -57,7 +57,7 @@ import sys
 home = Path.home()
 config = home / ".config/beads-hub"
 binary = home / ".local/bin/bdh"
-digest = "fa7e51e59adc9319edc0d3ac8e32bb9002df3fd20234d17a04def9b34d270d3a"
+digest = "d4153ba666d3aecf266eae271ddeb621b969acf5532b1aac44e37d0f0d361736"
 
 
 def install():

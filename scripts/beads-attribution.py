@@ -320,6 +320,61 @@ def closing_prior_claim(args, actor, pins):
     return False
 
 
+WAIT_USAGE = "Usage: bdh wait <id>... [--any] [--timeout 30m|2h|1d] [--every 30s]"
+
+
+def duration(text):
+    """Seconds in 45s, 30m, 2h or 1d."""
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    if len(text) < 2 or text[-1] not in units or not text[:-1].isdigit():
+        raise ValueError(f"{text!r} is not a duration such as 30m. {WAIT_USAGE}")
+    return int(text[:-1]) * units[text[-1]]
+
+
+def wait(binary, args, sleep=time.sleep, clock=time.monotonic, out=sys.stdout):
+    """Block until the named beads close, so an agent waits without polling.
+
+    Run it as a background command: the harness wakes the agent when it exits,
+    and nothing reads the model while it waits (hub-asra). Prints one line per
+    closed bead. Exits 0 when all (or with --any, one) closed, 8 on timeout,
+    like `gh event listen`."""
+    ids, any_one, timeout, every = [], False, 86400, 30
+    i = 0
+    while i < len(args):
+        if args[i] == "--any":
+            any_one = True
+        elif args[i] in ("--timeout", "--every") and i + 1 < len(args):
+            value = duration(args[i + 1])
+            timeout, every = (value, every) if args[i] == "--timeout" else (timeout, value)
+            i += 1
+        elif args[i].startswith("-"):
+            raise ValueError(f"Unknown option {args[i]}. {WAIT_USAGE}")
+        else:
+            ids.append(args[i])
+        i += 1
+    if not ids:
+        raise ValueError(WAIT_USAGE)
+    deadline = clock() + timeout
+    reported = set()
+    while True:
+        done = subprocess.run([binary, "show", *ids, "--json"], capture_output=True, text=True)
+        rows = json.loads(done.stdout or "[]") if done.returncode == 0 else None
+        if rows is None or {row["id"] for row in rows} != set(ids):
+            missing = sorted(set(ids) - {row["id"] for row in rows or []})
+            raise ValueError(f"Cannot read {', '.join(missing) or 'the beads'}: check the ids with bdh show. "
+                             + (done.stderr.strip() if done.returncode else ""))
+        for row in rows:
+            if row["status"] == "closed" and row["id"] not in reported:
+                reported.add(row["id"])
+                print(f"{row['id']} closed: {row.get('close_reason') or '(no reason)'}", file=out, flush=True)
+        if len(reported) == len(ids) or (any_one and reported):
+            return 0
+        if clock() >= deadline:
+            print(f"timeout: still open {' '.join(sorted(set(ids) - reported))}", file=out, flush=True)
+            return 8
+        sleep(min(every, max(deadline - clock(), 0)))
+
+
 def shortcut(args, stdin=sys.stdin):
     """Rewrite a bd shortcut whose native route the hub's HTTP backend does not
     serve into the supported command that does the same (hub-98ax)."""
@@ -365,6 +420,15 @@ def main(machine, binary, args):
             actor = f"{machine}/{tool}/{digest(nonce)}"
     os.environ["BEADS_ACTOR"] = actor
     args = shortcut(args)
+    if args and args[0] == "wait":
+        if any(arg in ("-h", "--help") for arg in args):
+            print(WAIT_USAGE + "\n" + wait.__doc__.split("\n\n")[1].replace("    ", ""))
+            return 0
+        try:
+            return wait(binary, args[1:])
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
     if len(args) == 3 and args[0] == "--task-hook-claim":
         return hook_claim(binary, args[1], args[2], metadata, process)
     if args and args[0] in ("search", "list"):
