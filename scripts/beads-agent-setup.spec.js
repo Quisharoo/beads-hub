@@ -158,3 +158,44 @@ test('validates existing hook files before writing instructions or hooks', (t) =
   assert.equal(existsSync(join(root, 'AGENTS.md')), false);
   assert.equal(existsSync(join(root, '.claude/settings.json')), false);
 });
+
+test('session start launches a background self-update; other events do not (hub-jsx3.15)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'beads-hook-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, '.local/bin'), { recursive: true });
+  mkdirSync(join(home, '.local/share/beads-hub/client'), { recursive: true });
+  writeFileSync(
+    join(home, '.local/bin/bdh'),
+    '#!/bin/sh\necho "$*" >> "$HOME/calls"\n',
+    { mode: 0o755 }
+  );
+  const hook = (/** @type {string} */ agent, /** @type {string} */ event) =>
+    spawnSync(process.execPath, [SCRIPT, 'agent-hook', agent, event], {
+      env: { ...process.env, HOME: home },
+      input: '{}',
+      encoding: 'utf8'
+    });
+  for (const [agent, event] of [
+    ['claude', 'SessionStart'],
+    ['codex', 'SessionStart'],
+    ['codex', 'UserPromptSubmit']
+  ])
+    assert.equal(hook(agent, event).status, 0);
+  /** @returns {string[]} */
+  const calls = () =>
+    existsSync(join(home, 'calls'))
+      ? readFileSync(join(home, 'calls'), 'utf8').trim().split('\n')
+      : [];
+  // The update is detached, so wait for it to log.
+  for (let i = 0; i < 50; i++) {
+    if (calls().filter((c) => c.startsWith('self-update')).length >= 2) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(
+    calls().filter((c) => c.startsWith('self-update')),
+    ['self-update --if-due', 'self-update --if-due']
+  );
+  assert.ok(
+    existsSync(join(home, '.local/share/beads-hub/client/self-update.log'))
+  );
+});
