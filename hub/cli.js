@@ -124,8 +124,15 @@ const prefix = '/v0/beads/';
  * @param {string} directory
  * @param {string} project
  * @param {typeof fetch} [send]
+ * @param {string} [core] - Core base URL; the contract test runs its own.
  */
-export function mountCli(app, directory, project, send = fetch) {
+export function mountCli(
+  app,
+  directory,
+  project,
+  send = fetch,
+  core = 'http://127.0.0.1:18131'
+) {
   app.use('/v0/beads', async (req, res) => {
     const credential =
       /^([a-f0-9]{64})(?:\.(codex|claude|grok|agy|shell)\.([a-f0-9]{64}))?$/.exec(
@@ -253,7 +260,7 @@ export function mountCli(app, directory, project, send = fetch) {
       const streaming = operation === 'events.watch';
       const controller = new AbortController();
       res.once('close', () => controller.abort());
-      const result = await send('http://127.0.0.1:18131' + target, {
+      const result = await send(core + target, {
         method: req.method,
         body,
         redirect: 'error',

@@ -208,6 +208,14 @@ host.
 
 ## Upgrading an existing hub
 
+To change the Beads core or client version, update the pins in
+`hub/prepare-core.sh` and `scripts/install-binary.sh`. The CI `contract` job
+(`scripts/contract/run.sh`) then runs the gateway in front of that real core and
+drives it with that client: create, the acceptance refusal, claim, heartbeat,
+human gates and close. A core change the gateway does not handle fails there,
+not on the hub. Run it locally on Linux with `scripts/contract/fetch.sh <dir>`
+and `scripts/contract/run.sh <dir>/core/bd <dir>/bd <dir>/dolt`.
+
 Before switching releases, disable any retired browser unit with
 `systemctl --user disable --now beads-hub-board.service`, remove its unit file
 from `~/.config/systemd/user`, run `systemctl --user daemon-reload` and remove

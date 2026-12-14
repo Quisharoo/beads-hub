@@ -35,3 +35,37 @@ jobs:
       - name: Test hub
         if: matrix.node-version != '24.x'
         run: npm run test:hub
+
+  # The gateway in front of the pinned real core, driven by the pinned client.
+  # Unit tests use a fake core; this catches core behaviour changes.
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            hub/package-lock.json
+      - name: Use Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Cache the core build
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/contract-bin/core
+          key: contract-core-${{ hashFiles('hub/prepare-core.sh') }}
+      - name: Install root and hub
+        run: npm run setup
+      - name: Fetch binaries
+        run: scripts/contract/fetch.sh "$RUNNER_TEMP/contract-bin"
+      - name: Contract test
+        run: |
+          b=$RUNNER_TEMP/contract-bin
+          scripts/contract/run.sh "$b/core/bd" "$b/bd" "$b/dolt"
