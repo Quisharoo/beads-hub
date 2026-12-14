@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ $# -ge 2 && $# -le 3 && $1 =~ ^(deploy|rollback)$ && $2 =~ ^[0-9a-f]{40}$ &&
-   ( $# == 2 || $3 == --enable-public ) ]] || {
-  echo 'Usage: deploy.sh (deploy|rollback) <full-main-sha> [--enable-public]' >&2
+usage() {
+  echo 'Usage: deploy.sh (deploy|rollback) <full-main-sha> [--enable-public] [--migrate]' >&2
   exit 2
 }
-mode=$1 sha=$2 option=${3:-}
+[[ $# -ge 2 && $1 =~ ^(deploy|rollback)$ && $2 =~ ^[0-9a-f]{40}$ ]] || usage
+mode=$1 sha=$2 option= migrate=0
+shift 2
+for flag in "$@"; do
+  case $flag in
+    --enable-public) [[ -z $option ]] || usage; option=$flag ;;
+    # Consent to apply pending Beads schema migrations. Migrating is one-way.
+    --migrate) (( ! migrate )) || usage; migrate=1 ;;
+    *) usage ;;
+  esac
+done
 config="$HOME/.config/beads-hub"
 deploy_config="$config/deploy.env"
 if [[ $(uname -s) != Linux || ! -f $deploy_config || -L $deploy_config ||
@@ -186,6 +195,33 @@ else
   [[ ! -e $root/current ]]
 fi
 
+# Each Beads database the hub serves. The stock binary reads it to learn
+# whether the pinned Beads version has schema migrations pending.
+workspaces=()
+for space in workspace household; do
+  if [[ -f $state/$space/.beads/metadata.json ]]; then workspaces+=("$state/$space"); fi
+done
+pending=()
+if [[ $mode == deploy && -n $prior ]]; then
+  for space in "${workspaces[@]}"; do
+    if ! "$root/bin/bd" -C "$space" list --limit 1 --json >/dev/null 2>"$stage/schema.err"; then
+      if grep -q 'schema migration(s) pending' "$stage/schema.err"; then
+        pending+=("$space")
+      else
+        cat "$stage/schema.err" >&2
+        echo "Could not read $space with the pinned Beads before deploying. Nothing was switched." >&2
+        exit 1
+      fi
+    fi
+  done
+fi
+if (( ${#pending[@]} && ! migrate )); then
+  printf 'Beads schema migrations are pending in: %s\n' "${pending[*]}" >&2
+  echo 'Migrating is one-way: after it, the previous release cannot serve these databases.' >&2
+  echo 'Nothing was switched. Rerun with --migrate; the deploy takes a backup, then migrates.' >&2
+  exit 1
+fi
+
 services=(beads-hub-dolt.service beads-hub-core.service beads-hub-automation.service)
 public_unit=beads-hub-public.service
 backup_unit=beads-hub-backup.service
@@ -201,9 +237,26 @@ if [[ -n $prior ]]; then
   if systemctl --user is-enabled --quiet "$public_unit"; then prior_public_enabled=1; fi
 fi
 
+# Start Dolt and wait until it accepts connections. Core and household refuse
+# to start against an unreachable Dolt, so nothing else starts before this.
+start_dolt() {
+  systemctl --user restart beads-hub-dolt.service || return
+  for _ in {1..30}; do
+    if (echo > /dev/tcp/127.0.0.1/18130) 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  echo 'Dolt did not accept connections on 127.0.0.1:18130 within 30 seconds.' >&2
+  return 1
+}
+
 restore_prior() {
   switch_release "$prior" || return
+  systemctl --user reset-failed "${services[@]}" beads-hub-household.service 2>/dev/null || true
+  start_dolt || return
   systemctl --user start "${services[@]}" "$timer" || return
+  if [[ -f $units/beads-hub-household.service ]]; then
+    systemctl --user start beads-hub-household.service || return
+  fi
   start_reclaim || return
   if (( prior_public_enabled )); then
     systemctl --user enable "$public_unit" || return
@@ -253,7 +306,10 @@ rollback_activation() {
     echo 'Activation failed. Restoring the previous release.' >&2
     stop_reclaim || true
     systemctl --user stop "$timer" "$backup_unit" "$public_unit" "${services[@]}" || true
-    if [[ -n $prior ]]; then
+    if (( migrated )); then
+      echo 'Schema migrations were applied, so the previous release cannot serve the databases.' >&2
+      echo 'Fix forward, or restore the backup the deploy took just before migrating.' >&2
+    elif [[ -n $prior ]]; then
       if ! restore_prior; then
         echo 'Previous release could not be restarted. Inspect systemd.' >&2
       fi
@@ -271,6 +327,7 @@ rollback_activation() {
 # sync window or during a conflicting deploy that began while preparing.
 check_release_conflicts
 for unit in "${all_units[@]}"; do [[ -f $release/hub/units/$unit ]]; done
+migrated=0
 trap rollback_activation EXIT
 
 # Stop the timer while its installed unit files still exist; the target release
@@ -281,11 +338,24 @@ systemctl --user stop "$timer" "$backup_unit"
 if [[ $option != --enable-public ]]; then
   systemctl --user disable --now "$public_unit"
 fi
-systemctl --user restart beads-hub-dolt.service
-for _ in {1..30}; do
-  if (echo > /dev/tcp/127.0.0.1/18130) 2>/dev/null; then break; fi
-  sleep 1
-done
+if (( ${#pending[@]} )); then
+  # Nothing may hold the old schema open while it migrates.
+  systemctl --user stop "${services[@]:1}"
+  if [[ -f $units/beads-hub-household.service ]]; then
+    systemctl --user stop beads-hub-household.service
+  fi
+fi
+start_dolt
+if (( ${#pending[@]} )); then
+  systemctl --user start "$backup_unit"
+  migrated=1
+  for space in "${pending[@]}"; do
+    BD_ALLOW_REMOTE_MIGRATE=1 "$root/bin/bd" -C "$space" migrate schema --force
+  done
+  if [[ -f $units/beads-hub-household.service ]]; then
+    systemctl --user start beads-hub-household.service
+  fi
+fi
 if [[ ! -f $state/workspace/.beads/metadata.json ]]; then
   (
     cd "$state/workspace"
