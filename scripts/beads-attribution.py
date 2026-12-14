@@ -320,6 +320,33 @@ def closing_prior_claim(args, actor, pins):
     return False
 
 
+def shortcut(args, stdin=sys.stdin):
+    """Rewrite a bd shortcut whose native route the hub's HTTP backend does not
+    serve into the supported command that does the same (hub-98ax)."""
+    if not args or any(arg in ("-h", "--help") for arg in args):
+        return args
+    command, rest = args[0], args[1:]
+    if command == "q":
+        # q prints only the new id; create --silent does too.
+        return ["create", *rest, "--silent"]
+    if command == "priority" and len(rest) == 2:
+        return ["update", rest[0], "--priority", rest[1]]
+    if command == "tag" and len(rest) == 2:
+        return ["label", "add", *rest]
+    if command == "note" and rest:
+        bead, words = rest[0], rest[1:]
+        if words[:1] == ["--stdin"]:
+            text = stdin.read()
+        elif words[:1] == ["--file"] and len(words) == 2:
+            text = Path(words[1]).read_text()
+        elif words[:1] and words[0].startswith("--file="):
+            text = Path(words[0].partition("=")[2]).read_text()
+        else:
+            text = " ".join(words)
+        return ["update", bead, "--append-notes", text.rstrip("\n")]
+    return args
+
+
 def main(machine, binary, args):
     try:
         process, ancestor_tool = owner(os.getppid(), processes("-ax"))
@@ -337,6 +364,7 @@ def main(machine, binary, args):
         if not closing_prior_claim(args, actor, pins):
             actor = f"{machine}/{tool}/{digest(nonce)}"
     os.environ["BEADS_ACTOR"] = actor
+    args = shortcut(args)
     if len(args) == 3 and args[0] == "--task-hook-claim":
         return hook_claim(binary, args[1], args[2], metadata, process)
     if args and args[0] in ("search", "list"):
