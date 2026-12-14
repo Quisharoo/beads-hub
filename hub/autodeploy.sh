@@ -19,6 +19,26 @@ sha=$(git rev-parse refs/remotes/origin/main)
 [[ $sha != "$(cat "$root/deployed" 2>/dev/null)" ]] || exit 0
 [[ $sha != "$(cat "$held" 2>/dev/null)" ]] || exit 0
 
+gh=${BEADS_HUB_GH:-gh}
+hook_path=.claude/hooks/beads-cloud.py
+
+# Open one PR per release that brings a consumer's cloud hook up to date, with
+# auto-merge, so a client change never waits on a hand-made companion PR.
+land_hook() {
+  local consumer=$1 branch="beads-hub/cloud-hook-${sha:0:12}" base old
+  [[ $("$gh" pr list -R "$consumer" --head "$branch" --state all --json number -q length) == 0 ]] || return 0
+  base=$("$gh" api "repos/$consumer/git/ref/heads/main" -q .object.sha)
+  "$gh" api -X POST "repos/$consumer/git/refs" -f "ref=refs/heads/$branch" -f "sha=$base" >/dev/null
+  old=$("$gh" api "repos/$consumer/contents/$hook_path?ref=$branch" -q .sha 2>/dev/null || :)
+  "$gh" api -X PUT "repos/$consumer/contents/$hook_path" -f "branch=$branch" ${old:+-f "sha=$old"} \
+    -f "message=chore(beads): refresh cloud hook for beads-hub ${sha:0:12}" \
+    -f "content=$(base64 < "$root/expected-hook" | tr -d '\n')" >/dev/null
+  "$gh" pr create -R "$consumer" --head "$branch" --base main \
+    --title "chore(beads): refresh cloud hook for beads-hub ${sha:0:12}" \
+    --body "Opened by beads-hub auto-deploy: release $sha changes the cloud hook, and the hub deploys once this matches."
+  "$gh" pr merge -R "$consumer" "$branch" --auto --squash
+}
+
 log=$(mktemp)
 trap 'rm -f -- "$log"' EXIT
 echo "Deploying $sha"
@@ -31,7 +51,15 @@ cat -- "$log"
 short=${sha:0:12}
 case $status in
   0) rm -f -- "$held"; exit 0 ;;
-  75) echo 'Deferred; the next run retries.'; exit 0 ;;
+  75)
+    if [[ -s $root/stale-hooks && -s $root/expected-hook ]]; then
+      while IFS= read -r consumer; do
+        land_hook "$consumer" || echo "Could not open the hook PR in $consumer; the next run retries."
+      done < "$root/stale-hooks"
+    fi
+    echo 'Deferred; the next run retries.'
+    exit 0
+    ;;
   3)
     printf '%s\n' "$sha" > "$held"
     id=$("$bdh" create "Hub deploy $short waits on a schema migration" -p 2 -l ops \
