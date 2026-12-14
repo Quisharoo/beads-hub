@@ -1,5 +1,7 @@
-// Push one generic phone alert when a human gate opens. It polls the open gates:
-// the list is the current state, so a restart or an outage cannot lose a gate.
+// Tell the owner when a human gate opens. It polls the open gates: the list is
+// the current state, so a restart or an outage cannot lose a gate. With the
+// decision inbox set up, the inbox issue is the alert and the answer; otherwise
+// one generic ntfy push.
 import { realpathSync } from 'node:fs';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -9,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { push } from './admin.js';
 import { openHumanGates } from './gates.js';
+import { inboxConfig, syncInbox } from './inbox.js';
 
 /**
  * @param {object} options
@@ -17,15 +20,32 @@ import { openHumanGates } from './gates.js';
  * @param {string} options.adminUrl
  * @param {string} [options.core]
  * @param {typeof fetch} [options.send]
+ * @param {string} [options.inboxFile] - Gate id to inbox issue number.
+ * @param {(id:string, reason:string)=>Promise<void>} [options.resolve]
  */
 export async function gateAlerts({
   directory,
   seenFile,
   adminUrl,
   core = 'http://127.0.0.1:18131',
-  send = fetch
+  send = fetch,
+  inboxFile = seenFile.replace(/\.json$/, '') + '-inbox.json',
+  resolve
 }) {
-  const open = (await openHumanGates(directory, core, send)).map((g) => g.id);
+  const gates = await openHumanGates(directory, core, send);
+  const config = await inboxConfig(directory);
+  if (config) {
+    const [opened, answered] = await syncInbox({
+      config,
+      open: gates,
+      stateFile: inboxFile,
+      send,
+      resolve
+    });
+    if (answered) console.info('answered human_gates=%d', answered);
+    return opened;
+  }
+  const open = gates.map((g) => g.id);
   const seen = z.array(z.string()).parse(
     JSON.parse(
       await readFile(seenFile, 'utf8').catch((error) => {

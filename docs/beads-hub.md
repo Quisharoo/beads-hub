@@ -595,6 +595,17 @@ or back up additional spaces.
 
 ## Human gate alerts
 
+**Decision inbox (optional, replaces ntfy when set up).** Put `inbox-app.env`
+(`INBOX_APP_ID`, `INBOX_REPO=owner/repo`, optional `INBOX_ASSIGNEE`) and the
+GitHub App's `inbox-app.pem` (mode 600) in the configuration directory. The App
+needs issues read/write on that repo. Each open human gate then becomes one
+issue assigned to the owner, opened by the App so GitHub notifies them. Closing
+the issue with no comment accepts the recommendation; a comment before closing
+is the answer. Either resolves the gate through this host's `bdh`. A gate
+resolved in Beads closes its issue. Tokens are minted per run, scoped to the
+inbox repo and issues. Without those files the timer falls back to ntfy as
+below.
+
 `beads-hub-gate-alerts.timer` reads the open gates every 20 seconds and sends
 “Decision waiting” with the private admin URL through the ntfy topic below, once
 per newly opened human gate. The admin page lists the open gates under “Waiting
