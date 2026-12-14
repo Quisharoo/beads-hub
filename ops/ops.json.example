@@ -1,0 +1,52 @@
+{
+  "workflow_repo": "Quisharoo/onemore",
+  "workflows": [
+    "warehouse-check",
+    "maestro-nightly",
+    "nightly-ci",
+    "real-summary-evals",
+    "nightly-coach-replay",
+    "stored-summary-evals",
+    "testflight",
+    "render-daily-deploy",
+    "publish-cli",
+    "garmin",
+    "coach-daily-transcript-review"
+  ],
+  "workflow_modes": {
+    "real-summary-evals": {
+      "file": "coach-evals.yml",
+      "titles": [
+        "coach evals / outcomes (nightly)",
+        "coach evals / outcomes [budget hold] (nightly)"
+      ],
+      "held_suffix": " [budget hold] (nightly)"
+    },
+    "nightly-coach-replay": {
+      "file": "coach-evals.yml",
+      "titles": [
+        "coach evals / replay (nightly)",
+        "coach evals / replay [budget hold] (nightly)"
+      ],
+      "held_suffix": " [budget hold] (nightly)"
+    },
+    "stored-summary-evals": {
+      "file": "coach-evals.yml",
+      "titles": [
+        "coach evals / historical (nightly)",
+        "coach evals / historical [budget hold] (nightly)"
+      ],
+      "held_suffix": " [budget hold] (nightly)"
+    }
+  },
+  "pr_repos": ["Quisharoo/onemore", "Quisharoo/beads-hub"],
+  "auto_merge_author": "Quisharoo",
+  "sentry": {
+    "org": "quish-labs",
+    "project": "incremnt",
+    "searches": [
+      "is:unresolved environment:production",
+      "is:unresolved environment:testflight level:fatal"
+    ]
+  }
+}

@@ -8,7 +8,8 @@
   },
   "scripts": {
     "setup": "npm ci && npm ci --prefix hub --ignore-scripts",
-    "all": "npm run check:secrets && npm run lint && npm run tsc && npm run prettier:check && npm run test:hub",
+    "all": "npm run check:secrets && npm run lint && npm run tsc && npm run prettier:check && npm run test:hub && npm run test:ops",
+    "test:ops": "python3 ops/sync_test.py",
     "tsc": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint hub scripts",
     "prettier:write": "prettier --write .",
