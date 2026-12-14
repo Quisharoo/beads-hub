@@ -5,8 +5,10 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readlink,
   rm,
   stat,
+  symlink,
   unlink,
   writeFile
 } from 'node:fs/promises';
@@ -434,4 +436,78 @@ test('reclaim observes the release windows and uses twice the claim TTL', async 
   assert.equal(run('1900', '9'), '');
   assert.equal(run('1900', '', 'active'), '');
   assert.equal(run('1900'), 'reclaim --older-than 10m');
+});
+
+/**
+ * A prepared release with a prior release and a hub workspace, whose stock
+ * binary answers a read as `read` says.
+ *
+ * @param {TestContext} t
+ * @param {string} read - bash run for `bd -C <workspace> list ...`
+ */
+async function upgradeWith(t, read) {
+  const fixtureRelease = await preparedRelease(t);
+  const { root } = fixtureRelease;
+  const home = join(root, '..', '..');
+  const prior = join(root, 'releases', 'a'.repeat(40));
+  await mkdir(prior, { recursive: true });
+  await writeFile(join(prior, '.prepared'), '');
+  await symlink('releases/' + 'a'.repeat(40), join(root, 'current'));
+  await mkdir(join(home, '.local/state/beads-hub/workspace/.beads'), {
+    recursive: true
+  });
+  await writeFile(
+    join(home, '.local/state/beads-hub/workspace/.beads/metadata.json'),
+    '{}'
+  );
+  await writeFile(
+    join(root, 'bin', 'bd'),
+    `#!/bin/bash
+if [[ $1 == --version ]]; then echo "bd version 1.4.0"; exit 0; fi
+[[ $1 == -C && $3 == list ]] || exit 98
+${read}
+`,
+    { mode: 0o700 }
+  );
+  return fixtureRelease;
+}
+
+test('refuses pending schema migrations without --migrate, before switching', async (t) => {
+  const { root, release } = await upgradeWith(
+    t,
+    `echo 'bd upgraded to v1.4.0: 8 schema migration(s) pending on this database — not auto-applying (#5920).' >&2; exit 1`
+  );
+  const result = await release();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Rerun with --migrate/);
+  assert.equal(
+    await readlink(join(root, 'current')),
+    'releases/' + 'a'.repeat(40)
+  );
+});
+
+test('refuses a deploy when the pinned Beads cannot read the hub database', async (t) => {
+  const { root, release } = await upgradeWith(
+    t,
+    `echo 'Dolt server unreachable' >&2; exit 1`
+  );
+  const result = await release();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Dolt server unreachable/);
+  assert.match(result.stderr, /Nothing was switched/);
+  assert.equal(
+    await readlink(join(root, 'current')),
+    'releases/' + 'a'.repeat(40)
+  );
+});
+
+test('units that need Dolt keep retrying while it starts', async () => {
+  for (const unit of ['core', 'household']) {
+    const text = await readFile(
+      new URL(`units/beads-hub-${unit}.service`, import.meta.url),
+      'utf8'
+    );
+    assert.match(text, /^StartLimitIntervalSec=0$/m, unit);
+    assert.match(text, /^RestartSec=\d+$/m, unit);
+  }
 });

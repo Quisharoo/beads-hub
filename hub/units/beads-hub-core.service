@@ -2,12 +2,15 @@
 Description=Beads Hub private HTTP API
 Requires=beads-hub-dolt.service
 After=beads-hub-dolt.service
+# Dolt may still be binding its port: keep retrying instead of hitting the start limit.
+StartLimitIntervalSec=0
 
 [Service]
 WorkingDirectory=%h/.local/state/beads-hub/workspace
 EnvironmentFile=%h/.config/beads-hub/deploy.env
 ExecStart=%h/services/beads-hub/current/core/bd serve --addr 127.0.0.1:18131 --allowed-host ${BEADS_EXPECTED_HOST} --auth-token-file %h/.config/beads-hub/core-tokens
 Restart=on-failure
+RestartSec=2
 Slice=beads-hub.slice
 CPUQuota=25%
 MemoryMax=256M

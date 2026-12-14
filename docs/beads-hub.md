@@ -117,6 +117,12 @@ dependencies from `hub/package-lock.json`.
    jq -r .project_id ~/.local/state/beads-hub/workspace/.beads/metadata.json
    ```
 
+   When the pinned Beads version brings schema migrations, the deploy stops
+   before switching and says so. Migrating is one-way: the previous release
+   cannot serve a migrated database, so rollback after that point is a fix
+   forward or a restore. Rerun with `--migrate` to consent; the deploy stops
+   core, takes a backup, migrates every hub database, then starts the release.
+
 4. After loopback checks pass, compare `tailscale serve status` with the port
    table and add the private routes. On the hub host, the route changes required
    `sudo -n` because the unprivileged user lacked permission.
