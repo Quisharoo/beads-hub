@@ -412,24 +412,30 @@ def review_status(repo, apply):
     REVIEW_CHECK, so GitHub enforces it on every merge path (one owner)."""
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200",
                   "--json", "number,headRefOid,author")
+    # One status per commit: PRs sharing a head get the worst verdict among them.
+    verdicts = {}
     for pr in prs:
         sha, author = pr["headRefOid"], (pr.get("author") or {}).get("login", "")
         if author in REVIEW_EXEMPT:
-            state, description = "success", f"{author}: Codex does not review this author"
+            verdict = ("success", f"{author}: Codex does not review this author")
         else:
             blockers = review_blockers(repo, pr["number"])
             pending = blockers and blockers[0].startswith("Codex review has not finished")
-            state = "pending" if pending else "failure" if blockers else "success"
-            description = blockers[0] if blockers else "Codex review finished with no open threads"
+            verdict = (("pending" if pending else "failure") if blockers else "success",
+                       f"#{pr['number']}: {blockers[0]}" if blockers else "Codex review finished with no open threads")
+        verdicts.setdefault(sha, []).append((pr["number"], verdict))
+    rank = {"failure": 0, "pending": 1, "success": 2}
+    for sha, items in verdicts.items():
+        number, (state, description) = min(items, key=lambda item: rank[item[1][0]])
         statuses = command("gh", "api", f"repos/{repo}/commits/{sha}/statuses?per_page=100")
         current = next((item for item in statuses if item["context"] == REVIEW_CHECK), None)
         if current and (current["state"], current["description"]) == (state, description[:140]):
             continue
-        print(f"{repo}#{pr['number']}: {REVIEW_CHECK} {state}: {description}")
+        print(f"{repo}#{number}: {REVIEW_CHECK} {state}: {description}")
         if apply:
             command("gh", "api", "-X", "POST", f"repos/{repo}/statuses/{sha}", "-f", f"state={state}",
                     "-f", f"context={REVIEW_CHECK}", "-f", f"description={description[:140]}",
-                    "-f", f"target_url=https://github.com/{repo}/pull/{pr['number']}")
+                    "-f", f"target_url=https://github.com/{repo}/pull/{number}")
 
 
 def auto_merge(repo, apply):

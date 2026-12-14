@@ -385,6 +385,14 @@ class AutoMerge(unittest.TestCase):
             self.assertEqual([(w["state"], w["context"]) for w in writes], [(expected, "codex-review")],
                              (review, threads, more))
 
+    def test_prs_sharing_a_head_get_the_worst_verdict(self):
+        # beads-hub#100 review: a clear PR must not overwrite another's failure on the same commit.
+        prs = [{"number": 7, "headRefOid": "abc", "author": {"login": "Quisharoo"}},
+               {"number": 8, "headRefOid": "abc", "author": {"login": "app/dependabot"}}]
+        seen, writes, armed, arm = self.gh(prs, threads=[("chatgpt-codex-connector[bot]", False)])
+        sync.review_status("o/r", True)
+        self.assertEqual([(w["state"], w["target_url"][-1]) for w in writes], [("failure", "7")])
+
     def test_exempt_authors_pass_and_unchanged_statuses_are_not_reposted(self):
         bump = {"number": 8, "headRefOid": "def", "author": {"login": "app/dependabot"}}
         seen, writes, armed, arm = self.gh([bump], review=None)
