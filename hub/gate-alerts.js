@@ -1,5 +1,6 @@
 // Push one generic phone alert when a human gate opens. It polls the open gates:
 // the list is the current state, so a restart or an outage cannot lose a gate.
+import { realpathSync } from 'node:fs';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -70,7 +71,11 @@ export async function gateAlerts({
   return fresh.length;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// The unit runs this through the `current` symlink, so compare real paths.
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   const host = process.env.BEADS_EXPECTED_HOST;
   if (!host) throw new Error('Set BEADS_EXPECTED_HOST in deploy.env.');
   const sent = await gateAlerts({
