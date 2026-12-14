@@ -575,6 +575,18 @@ active again if restored. The normal backup includes a separate
 `beads_space_garden` snapshot. Older releases without space support cannot serve
 or back up additional spaces.
 
+## Human gate alerts
+
+`beads-hub-gate-alerts.timer` reads the open gates every 20 seconds and sends
+“Decision waiting” with the private admin URL through the ntfy topic below, once
+per newly opened human gate. Resolving a gate sends nothing. Nothing is sent
+while phone alerts are off. A failed push is retried on the next run; see
+`journalctl --user -u beads-hub-gate-alerts`.
+
+It polls instead of following `events:watch` because the events journal is off,
+and enabling it adds a journal write to every mutation. Revisit if: something
+else needs the journal.
+
 ## Approve on a phone
 
 On the owner's Tailscale device, bookmark `https://<host>:10000/admin`. The

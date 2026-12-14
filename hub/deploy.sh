@@ -227,9 +227,9 @@ public_unit=beads-hub-public.service
 backup_unit=beads-hub-backup.service
 timer=beads-hub-backup.timer
 all_units=(beads-hub.slice "${services[@]}" "$public_unit" "$backup_unit" "$timer")
-reclaim_unit=beads-hub-reclaim.service
-reclaim_timer=beads-hub-reclaim.timer
-release_units=("$reclaim_unit" "$reclaim_timer" beads-hub-household.service beads-hub-space@.service)
+# Each is a .timer and the .service it starts. Older releases may lack some.
+jobs=(beads-hub-reclaim beads-hub-gate-alerts)
+release_units=("${jobs[@]/%/.timer}" "${jobs[@]/%/.service}" beads-hub-household.service beads-hub-space@.service)
 prior_public_active=0
 prior_public_enabled=0
 if [[ -n $prior ]]; then
@@ -257,7 +257,7 @@ restore_prior() {
   if [[ -f $units/beads-hub-household.service ]]; then
     systemctl --user start beads-hub-household.service || return
   fi
-  start_reclaim || return
+  start_jobs || return
   if (( prior_public_enabled )); then
     systemctl --user enable "$public_unit" || return
   else
@@ -285,18 +285,22 @@ switch_release() {
   systemctl --user daemon-reload
 }
 
-stop_reclaim() {
-  if [[ -f $units/$reclaim_timer ]]; then
-    systemctl --user disable --now "$reclaim_timer" || return
-    systemctl --user stop "$reclaim_unit"
-  fi
+stop_jobs() {
+  local job
+  for job in "${jobs[@]}"; do
+    [[ -f $units/$job.timer ]] || continue
+    systemctl --user disable --now "$job.timer" || return
+    systemctl --user stop "$job.service" || return
+  done
 }
 
-start_reclaim() {
-  if [[ -f $units/$reclaim_timer ]]; then
-    systemctl --user enable --now "$reclaim_timer" || return
-    systemctl --user is-active --quiet "$reclaim_timer"
-  fi
+start_jobs() {
+  local job
+  for job in "${jobs[@]}"; do
+    [[ -f $units/$job.timer ]] || continue
+    systemctl --user enable --now "$job.timer" || return
+    systemctl --user is-active --quiet "$job.timer" || return
+  done
 }
 
 rollback_activation() {
@@ -304,7 +308,7 @@ rollback_activation() {
   trap - EXIT
   if (( status != 0 )); then
     echo 'Activation failed. Restoring the previous release.' >&2
-    stop_reclaim || true
+    stop_jobs || true
     systemctl --user stop "$timer" "$backup_unit" "$public_unit" "${services[@]}" || true
     if (( migrated )); then
       echo 'Schema migrations were applied, so the previous release cannot serve the databases.' >&2
@@ -332,7 +336,7 @@ trap rollback_activation EXIT
 
 # Stop the timer while its installed unit files still exist; the target release
 # may not ship them.
-stop_reclaim
+stop_jobs
 switch_release "releases/$sha"
 systemctl --user stop "$timer" "$backup_unit"
 if [[ $option != --enable-public ]]; then
@@ -405,7 +409,7 @@ if [[ -f $config/household.json && -f $release/hub/household.js ]]; then
   [[ $(curl -sS -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:18133/household/tools/list_items) == 401 ]]
   [[ $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18133/household/mcp) == 401 ]]
 fi
-if [[ -f $units/$reclaim_timer ]]; then
+if [[ -f $units/beads-hub-reclaim.timer ]]; then
   {
     printf 'header = "Authorization: Bearer %s"\n' "$(< "$config/gateway-token")"
   } | curl --config - -fsS 'http://127.0.0.1:18131/v0/beads/context' |
@@ -413,7 +417,7 @@ if [[ -f $units/$reclaim_timer ]]; then
 fi
 systemctl --user start "$backup_unit"
 systemctl --user enable "${services[@]}" "$timer"
-start_reclaim
+start_jobs
 printf '%s\n' "$sha" > "$stage/deployed"
 mv -Tf "$stage/deployed" "$root/deployed"
 printf 'Beads Hub release %s active\n' "$sha"

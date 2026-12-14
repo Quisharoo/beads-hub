@@ -29,6 +29,36 @@ async function optional(path) {
     if (error.code !== 'ENOENT') throw error;
   });
 }
+/** @param {string} directory */
+async function topic(directory) {
+  const value = (await optional(join(directory, 'ntfy-topic')))?.trim();
+  if (value && !/^[a-f0-9]{48}$/.test(value)) throw new Error('Invalid topic');
+  return value;
+}
+/**
+ * The only sender to ntfy.sh. The message leaves the host, so it must stay
+ * generic. Resolves false when alerts are off, and throws when one is not
+ * accepted.
+ *
+ * @param {string} directory
+ * @param {string} adminUrl
+ * @param {string} message
+ * @param {typeof fetch} [send]
+ */
+export async function push(directory, adminUrl, message, send = fetch) {
+  const name = await topic(directory);
+  if (!name) return false;
+  const result = await send('https://ntfy.sh/' + name, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
+    headers: { Cache: 'no', Click: adminUrl },
+    body: message
+  });
+  await result.body?.cancel();
+  if (!result.ok) throw new Error('ntfy refused the alert: ' + result.status);
+  return true;
+}
 /**
  * @param {string} directory
  * @param {string} adminUrl
@@ -44,29 +74,14 @@ export function notifications(
   const file = join(directory, 'ntfy-topic');
   let next = 0;
   let status = '';
-  async function topic() {
-    const value = (await optional(file))?.trim();
-    if (value && !/^[a-f0-9]{48}$/.test(value))
-      throw new Error('Invalid topic');
-    return value;
-  }
   /** @param {boolean} [test] */
   async function notify(test = false) {
     if (!test && now() < next) return;
     if (!test) next = now() + 60000;
     try {
-      const name = await topic();
-      if (!name) return;
-      const result = await send('https://ntfy.sh/' + name, {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(5000),
-        headers: { Cache: 'no', Click: adminUrl },
-        body: test ? 'Beads Hub test alert.' : 'Approval waiting'
-      });
-      await result.body?.cancel();
-      if (!result.ok) throw new Error();
-      status = 'Accepted by ntfy';
+      const message = test ? 'Beads Hub test alert.' : 'Approval waiting';
+      if (await push(directory, adminUrl, message, send))
+        status = 'Accepted by ntfy';
     } catch {
       status = 'Delivery failed. Check the pending list.';
     }
@@ -74,7 +89,7 @@ export function notifications(
   return {
     notify,
     async panel() {
-      const name = await topic();
+      const name = await topic(directory);
       const link = 'ntfy://ntfy.sh/' + name;
       return name
         ? `<a href="${link}">Subscribe on this phone</a><p>Or scan with a phone that supports ntfy links. Keep this code private.</p><div class="qr">${renderSVG(link, { border: 4 })}</div><details><summary>Link didn’t open? Manual setup on ntfy.sh</summary><input readonly size="22" aria-label="Topic" value="${name}"></details><p>${status}</p><form method="post"><button name="action" value="test">Send test alert</button></form>`
