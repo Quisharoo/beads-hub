@@ -32,4 +32,4 @@ curl -fsSL --retry 3 --max-time 180 -o "$stage/dolt.tar.gz" \
   "https://github.com/dolthub/dolt/releases/download/v$dolt_version/dolt-linux-amd64.tar.gz"
 (cd "$stage" && printf '%s  %s\n' "$dolt_sha" dolt.tar.gz | sha256sum -c - >/dev/null && tar -xzf dolt.tar.gz)
 install -m 755 "$stage/dolt-linux-amd64/bin/dolt" "$out/dolt"
-"$out/core/bd" --version; "$out/bd" --version; "$out/dolt" version | head -1
+"$out/core/bd" --version; "$out/bd" --version; v=$("$out/dolt" version); echo "${v%%$'\n'*}"
