@@ -18,12 +18,14 @@ const HUB_GUIDANCE = [
   '',
   'Use `bdh` for shared task tracking. Never run plain `bd setup` in a hub-connected repository.',
   'Use `bdh ready`, `bdh show <id>`, `bdh update <id> --claim`, and `bdh close <id>` for hub work.',
-  'Use `bdh prime` to refresh context manually. Run any Beads commands shown in that output with `bdh`.'
+  'Use `bdh prime` to refresh context manually. Run any Beads commands shown in that output with `bdh`.',
+  'Before designing, state the need and how you’ll know the change helped.',
+  'Put anything needing the owner in the inbox as a human gate (`bdh gate create --type=human --blocks <id> --reason "<kind>: <ask>. Recommend: <option>"`) instead of asking in chat, and label unattended work `dispatch` to run headlessly and exit when done instead of opening a Rex or terminal session.'
 ].join('\n');
 const BEGIN = '<!-- BEGIN BEADS HUB SETUP -->';
 const END = '<!-- END BEADS HUB SETUP -->';
 const HOOK_COMMAND = 'exec "$HOME/.local/bin/bdh" agent-hook';
-const CLAUDE_EVENTS = { SessionStart: '', PreCompact: '' };
+const CLAUDE_EVENTS = { PreToolUse: 'Bash', SessionStart: '', PreCompact: '' };
 const LEGACY_CLAUDE_HOOKS = [
   'bd prime',
   'bd prime --stealth',
@@ -32,6 +34,7 @@ const LEGACY_CLAUDE_HOOKS = [
 ];
 const HOOK_ERROR = 'Beads hub context refresh failed. Check bdh connectivity.';
 const CODEX_EVENTS = {
+  PreToolUse: 'Bash',
   SessionStart: 'startup|resume|clear',
   PreCompact: 'manual|auto',
   PostCompact: 'manual|auto',
@@ -172,17 +175,23 @@ function installHooks(content, agent, file) {
   const events = agent === 'codex' ? CODEX_EVENTS : CLAUDE_EVENTS;
   let changed = false;
   for (const [event, matcher] of Object.entries(events)) {
-    const command = `if [ -x "$HOME/.local/bin/bdh" ]; then "$HOME/.local/bin/bdh" agent-hook ${agent} ${event} 2>/dev/null || :; fi`;
+    const guard = event === 'PreToolUse';
+    const command = guard
+      ? `${HOOK_COMMAND} ${agent} ${event}`
+      : `if [ -x "$HOME/.local/bin/bdh" ]; then "$HOME/.local/bin/bdh" agent-hook ${agent} ${event} 2>/dev/null || :; fi`;
     const removed_commands =
       agent === 'codex' ? [`bd codex-hook ${event}`] : LEGACY_CLAUDE_HOOKS;
-    const commands = [
-      command,
-      BOOTSTRAP,
-      `${HOOK_COMMAND} ${agent} ${event}`,
-      ...removed_commands
-    ];
+    const commands = guard
+      ? [command]
+      : [
+          command,
+          BOOTSTRAP,
+          `${HOOK_COMMAND} ${agent} ${event}`,
+          ...removed_commands
+        ];
     const add_hook =
-      agent === 'codex' || (agent === 'claude' && event === 'SessionStart');
+      agent === 'codex' ||
+      (agent === 'claude' && (guard || event === 'SessionStart'));
     const groups = Object.hasOwn(settings.hooks, event)
       ? settings.hooks[event]
       : [];
@@ -359,6 +368,64 @@ function runHook(agent, event) {
   console.log(JSON.stringify(output));
 }
 
+/** @param {string} command */
+function guardStash(command) {
+  // Keep quoted arguments together so prose and quoted -C paths are safe.
+  const tokens =
+    command.match(
+      /(?:[^\s;&|()'"\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+|[;&|()\n]/g
+    ) ?? [];
+  /** @type {string[]} */
+  let args = [];
+  for (const token of [...tokens, '\n']) {
+    if (!';&|()\n'.includes(token)) {
+      args.push(token);
+      continue;
+    }
+    const words = args;
+    args = [];
+    while (
+      [
+        'if',
+        'then',
+        'else',
+        'do',
+        'while',
+        'until',
+        '!',
+        'command',
+        'env'
+      ].includes(words[0]) ||
+      /^\w+=/.test(words[0])
+    )
+      words.shift();
+    if (words.shift() !== 'git') continue;
+    while (words[0] === '-C') words.splice(0, 2);
+    if (words.shift() !== 'stash') continue;
+    const sub = words.shift() ?? '';
+    if (['list', 'show', 'apply', 'drop', 'create', 'store'].includes(sub))
+      continue;
+    if (sub === 'push') {
+      const flags = words.includes('--')
+        ? words.slice(0, words.indexOf('--'))
+        : words;
+      if (
+        flags.some(
+          (flag, i) =>
+            /^--message=.+/.test(flag) ||
+            (['-m', '--message'].includes(flag) && flags[i + 1])
+        )
+      )
+        continue;
+    }
+    console.error(
+      'The stash stack is shared across worktrees. Use a WIP commit or git stash push -u -m "<unique-tag>", then git stash apply <sha> and drop that entry by tag.'
+    );
+    process.exitCode = 2;
+    return;
+  }
+}
+
 const [action, agent, event, ...extra] = process.argv.slice(2);
 try {
   if (action === 'print-cloud-hook') {
@@ -371,7 +438,11 @@ try {
     event &&
     extra.length === 0
   ) {
-    runHook(agent, event);
+    if (event === 'PreToolUse') {
+      guardStash(JSON.parse(readFileSync(0, 'utf8')).tool_input?.command ?? '');
+    } else {
+      runHook(agent, event);
+    }
   } else {
     throw new Error('Usage: bdh setup (inside the Git checkout to configure)');
   }

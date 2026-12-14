@@ -101,6 +101,7 @@ test('replaces upstream project hooks and preserves unrelated settings', (t) => 
   assert.deepEqual(Object.keys(codex.hooks).sort(), [
     'PostCompact',
     'PreCompact',
+    'PreToolUse',
     'SessionStart',
     'UserPromptSubmit'
   ]);
@@ -161,4 +162,91 @@ test('validates existing hook files before writing instructions or hooks', (t) =
   assert.equal(readFileSync(config, 'utf8'), '{invalid');
   assert.equal(existsSync(join(root, 'AGENTS.md')), false);
   assert.equal(existsSync(join(root, '.claude/settings.json')), false);
+});
+
+test('both agents receive two judgement prompts and guard shared stashes', (t) => {
+  const root = fixture(t);
+  const bin = join(root, '.local/bin');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(root, '.local/share/beads-hub/client'), { recursive: true });
+  writeFileSync(
+    join(bin, 'bdh'),
+    `#!/bin/sh
+if [ "$1" = agent-hook ]; then exec "${process.execPath}" "${SCRIPT}" "$@"; fi
+echo '{"hookSpecificOutput":{"additionalContext":"workflow"}}'
+`,
+    { mode: 0o755 }
+  );
+  const result = setup(root);
+  assert.equal(result.status, 0, result.stderr);
+  const guidance = readFileSync(join(root, 'AGENTS.md'), 'utf8')
+    .trim()
+    .split('\n')
+    .slice(-3, -1);
+  assert.match(guidance[0], /Before designing.*need.*know.*helped/);
+  assert.match(
+    guidance[1],
+    /owner.*inbox.*human gate.*chat.*dispatch.*headlessly.*Rex/
+  );
+  for (const file of ['.claude/settings.json', '.codex/hooks.json']) {
+    const { hooks } = JSON.parse(readFileSync(join(root, file), 'utf8'));
+    const run = (/** @type {string} */ command, input = '') =>
+      spawnSync('sh', ['-c', command], {
+        cwd: root,
+        env: { ...process.env, HOME: root },
+        encoding: 'utf8',
+        input
+      });
+    const session = run(hooks.SessionStart[1].hooks[0].command, '{}');
+    assert.ok(
+      JSON.parse(session.stdout).hookSpecificOutput.additionalContext.includes(
+        guidance.join('\n')
+      )
+    );
+    assert.equal(hooks.PreToolUse.length, 1);
+    const [group] = hooks.PreToolUse;
+    assert.equal(group.matcher, 'Bash');
+    for (const [status, commands] of /** @type {const} */ ([
+      [
+        2,
+        [
+          'git stash',
+          'git stash pop',
+          'cd x && git stash -q 2>/dev/null; true',
+          'git -C repo stash',
+          'if true; then git stash; fi',
+          'git stash list;git stash pop',
+          'git stash push -u',
+          'git stash push -- -m file',
+          'git -C "two words" stash pop'
+        ]
+      ],
+      [
+        0,
+        [
+          'git stash push -u -m "tag-1"',
+          'git stash push --message=tag',
+          'git stash list --format=%H',
+          'git stash apply abc123',
+          'git stash drop stash@{0}',
+          'bdh create "x" -d "blocks bare git stash/pop and git stash too"',
+          'echo hello',
+          'echo "ok; git stash pop"'
+        ]
+      ]
+    ])) {
+      for (const command of commands) {
+        const check = run(
+          group.hooks[0].command,
+          JSON.stringify({ tool_input: { command } })
+        );
+        assert.equal(
+          check.status,
+          status,
+          `${file}: ${command}: ${check.stderr}`
+        );
+        if (status === 2) assert.match(check.stderr, /shared.*WIP commit/);
+      }
+    }
+  }
 });
