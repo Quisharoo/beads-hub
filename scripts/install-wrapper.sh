@@ -10,6 +10,9 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
   declare -f use_hub_proxy
   cat <<'CHECK'
 case ${1:-} in setup|agent-hook) ;; *) use_hub_proxy ;; esac
+if [[ ${1:-} == unclaim ]]; then
+  export BEADS_HUB_URL="https://$endpoint" BEADS_HUB_TOKEN_FILE="$token_file" BEADS_HUB_PROJECT="$expected_project"
+fi
 # Every command starts the hourly update check in the background, so agents
 # without session hooks stay current too. It never delays or fails the command.
 if [[ ${1:-} != self-update && -z ${BEADS_HUB_NO_AUTO_UPDATE:-} ]]; then

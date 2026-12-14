@@ -399,6 +399,10 @@ with subprocess.Popen(["sleep", "60"]) as server:
             time.sleep(.1)
         assert beats.exists(), "an active thread's claim was not renewed"
         assert live.poll() is None, "worker stopped while the thread was active"
+        released = worker("released")
+        (state / "released").unlink()
+        assert released.wait(timeout=10) == 0
+        assert live.poll() is None, "release stopped another bead's heartbeat"
         old = time.time() - 3 * 60 * 60
         os.utime(rollout, (old, old))
         live.wait(timeout=10)
