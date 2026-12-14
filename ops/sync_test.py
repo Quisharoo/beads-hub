@@ -312,7 +312,7 @@ class AutoMerge(unittest.TestCase):
         enabled, hub = self.run_with([{"number": 7, "isDraft": False, "autoMergeRequest": None}], apply=False)
         self.assertEqual((enabled, hub.writes), ([7], []))
 
-    def gh(self, prs, review="completed", threads=(), required=("validation",)):
+    def gh(self, prs, review="completed", threads=(), required=("validation",), more=False):
         """A fake gh: required checks, the owner's PRs, Codex's summary and threads."""
         seen = []
         state = '<!-- codex-review-state:v1 {"code_review":{"status":"%s"}} -->' % review
@@ -330,7 +330,8 @@ class AutoMerge(unittest.TestCase):
             if "comments" in path:
                 return [[{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": state}]] if review else [[]]
             if path == "graphql":
-                return {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+                return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+                    "pageInfo": {"hasNextPage": more}, "nodes": [
                     {"isResolved": resolved, "comments": {"nodes": [{"author": {"login": author}, "body": "x"}]}}
                     for author, resolved in threads]}}}}}
             raise AssertionError(args)
@@ -373,6 +374,14 @@ class AutoMerge(unittest.TestCase):
             with arm:
                 sync.auto_merge("o/r", True)
             self.assertEqual(armed, expected, (review, threads))
+
+    def test_threads_beyond_one_page_fail_closed(self):
+        # beads-hub#98 review: a finding on page two must not read as a clear review.
+        pr = {"number": 7, "isDraft": False, "autoMergeRequest": None}
+        seen, armed, arm = self.gh([pr], more=True)
+        with arm:
+            sync.auto_merge("o/r", True)
+        self.assertEqual(armed, [])
 
     def test_a_new_finding_disarms_an_armed_pr(self):
         pr = {"number": 7, "isDraft": False, "autoMergeRequest": {"mergeMethod": "SQUASH"}}

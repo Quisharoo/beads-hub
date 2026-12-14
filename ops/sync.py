@@ -374,7 +374,7 @@ def late_pushes(repo, existing):
 CODEX = "chatgpt-codex-connector"
 REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    reviewThreads(first: 100) { nodes { isResolved
+    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved
       comments(first: 1) { nodes { author { login } body } } } } } } }"""
 
 
@@ -391,7 +391,10 @@ def review_blockers(repo, number):
     owner, name = repo.split("/")
     data = command("gh", "api", "graphql", "-f", f"query={REVIEW_THREADS}", "-F", f"owner={owner}",
                    "-F", f"name={name}", "-F", f"number={number}")
-    threads = data["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    page = data["data"]["repository"]["pullRequest"]["reviewThreads"]
+    if page["pageInfo"]["hasNextPage"]:
+        return ["over 100 review threads; ops-sync cannot see them all, so a person lands this PR"]
+    threads = page["nodes"]
     # Any open Codex thread blocks: matching its severity badge would fail open.
     open_findings = [thread for thread in threads if not thread["isResolved"]
                      for first in thread["comments"]["nodes"][:1]
