@@ -151,7 +151,7 @@ if [[ $mode == deploy ]]; then
     node_path=$(realpath "$(command -v node)")
     "$node_path" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 16)) process.exit(1)'
     mkdir "$stage/release"
-    git -C "$repo" archive "$sha" hub scripts | tar -xf - -C "$stage/release"
+    git -C "$repo" archive "$sha" hub scripts docs/client.md | tar -xf - -C "$stage/release"
     (
       cd "$stage/release"
       npm ci --prefix hub --omit=dev --ignore-scripts --no-audit --no-fund
