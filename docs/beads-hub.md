@@ -579,8 +579,9 @@ or back up additional spaces.
 
 `beads-hub-gate-alerts.timer` reads the open gates every 20 seconds and sends
 “Decision waiting” with the private admin URL through the ntfy topic below, once
-per newly opened human gate. Resolving a gate sends nothing. Nothing is sent
-while phone alerts are off. A failed push is retried on the next run; see
+per newly opened human gate. The admin page lists the open gates under “Waiting
+on you”. Resolving a gate sends nothing. Nothing is sent while phone alerts are
+off. A failed push is retried on the next run; see
 `journalctl --user -u beads-hub-gate-alerts`.
 
 It polls instead of following `events:watch` because the events journal is off,

@@ -8,17 +8,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { push } from './admin.js';
-
-const gates = z.object({
-  has_more: z.boolean(),
-  items: z.array(
-    z.object({
-      id: z.string(),
-      status: z.string(),
-      await_type: z.string().optional()
-    })
-  )
-});
+import { openHumanGates } from './gates.js';
 
 /**
  * @param {object} options
@@ -35,22 +25,7 @@ export async function gateAlerts({
   core = 'http://127.0.0.1:18131',
   send = fetch
 }) {
-  const token = (
-    await readFile(join(directory, 'gateway-token'), 'utf8')
-  ).trim();
-  const result = await send(core + '/v0/beads/issues?type=gate&limit=1000', {
-    headers: { Authorization: 'Bearer ' + token },
-    redirect: 'error',
-    signal: AbortSignal.timeout(10000)
-  });
-  if (!result.ok)
-    throw new Error('Core refused the gate list: ' + result.status);
-  const list = gates.parse(await result.json());
-  if (list.has_more)
-    throw new Error('Over 1000 open gates. Resolve stale ones: bdh gate list');
-  const open = list.items
-    .filter((g) => g.await_type === 'human' && g.status !== 'closed')
-    .map((g) => g.id);
+  const open = (await openHumanGates(directory, core, send)).map((g) => g.id);
   const seen = z.array(z.string()).parse(
     JSON.parse(
       await readFile(seenFile, 'utf8').catch((error) => {
