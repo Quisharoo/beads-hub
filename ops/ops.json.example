@@ -1,5 +1,5 @@
 {
-  "workflow_repo": "Quisharoo/onemore",
+  "workflow_repo": "example-owner/app",
   "workflows": [
     "warehouse-check",
     "maestro-nightly",
@@ -39,11 +39,11 @@
       "held_suffix": " [budget hold] (nightly)"
     }
   },
-  "pr_repos": ["Quisharoo/onemore", "Quisharoo/beads-hub"],
-  "auto_merge_author": "Quisharoo",
+  "pr_repos": ["example-owner/app", "example-owner/beads-hub"],
+  "auto_merge_author": "example-owner",
   "sentry": {
-    "org": "quish-labs",
-    "project": "incremnt",
+    "org": "example-org",
+    "project": "example-project",
     "searches": [
       "is:unresolved environment:production",
       "is:unresolved environment:testflight level:fatal"

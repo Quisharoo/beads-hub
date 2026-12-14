@@ -356,8 +356,8 @@ class Reconcile(unittest.TestCase):
                 sync.reconcile(item, existing, True)
         self.assertEqual(len(calls), 2)
         self.assertEqual({call[call.index("--external-ref") + 1]: call[call.index("--labels") + 1]
-                          for call in calls}, {"sentry:quish-labs:42": "app,sentry,dispatch",
-                                              "sentry:quish-labs:43": "app,sentry"})
+                          for call in calls}, {"sentry:example-org:42": "app,sentry,dispatch",
+                                              "sentry:example-org:43": "app,sentry"})
 
     def test_sentry_text_reaches_the_bead_only_as_quoted_data(self):
         # Delegation manifesto, principle 3: anyone with the app's public DSN writes
