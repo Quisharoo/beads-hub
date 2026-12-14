@@ -17,7 +17,7 @@ mkdir "$release/core"
   cd "$source"
   # This binary only serves the external Dolt workspace. The installed stock
   # binary still handles workspace initialization and administrative commands.
-  GOMAXPROCS=2 GOTOOLCHAIN=go1.26.10 CGO_ENABLED=0 go build -p 2 -mod=readonly -trimpath -tags=gms_pure_go \
+  GOMAXPROCS=2 GOTOOLCHAIN=go1.27.3 CGO_ENABLED=0 go build -p 2 -mod=readonly -trimpath -tags=gms_pure_go \
     -ldflags '-s -w -X main.Version=1.4.0 -X main.Build=hub' \
     -o "$release/core/bd" ./cmd/bd
 )
