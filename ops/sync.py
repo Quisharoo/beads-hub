@@ -601,6 +601,11 @@ def reconcile(item, existing, apply):
     bead = existing.get(ref)
     if bead:
         bead = command("bdh", "show", bead["id"], "--json")[0]
+    # A recovered source supplies evidence, not the verdict for a separate verification.
+    meta = (bead or {}).get("metadata") or {}
+    if bead and bead["status"] != "closed" and state in CLEARED and any(
+            meta.get(k) for k in ("dispatch_owner", "dispatch_run", "pr", "verify_pr", "recovery")):
+        return
     marker = hashlib.sha256(json.dumps([state, fingerprint], sort_keys=True).encode()).hexdigest()[:16]
     matches = re.findall(r"\[ops-sync ([a-f0-9]{16}) (\w+)\]",
                          (bead or {}).get("description", "") + "\n" + ((bead or {}).get("notes") or ""))
@@ -739,7 +744,8 @@ def resume_wait(row, repos, apply):
     print(row["id"], evidence)
     if apply:
         command("bdh", "update", row["id"], "--if-revision", str(row["revision"]),
-                "--unset-metadata", key, "--add-label", "dispatch", "--append-notes", evidence,
+                "--unset-metadata", key, "--set-metadata", "dispatch_owner=supervisor",
+                "--add-label", "dispatch", "--append-notes", evidence,
                 parse=False)
 
 
