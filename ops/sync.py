@@ -629,8 +629,10 @@ def reconcile(item, existing, apply):
                         "--status", "open", *(("--add-label", "dispatch") if dispatch else ()),
                         "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
             return
-    if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith(("github:", "beads-hub:deploy-lag:")):
-        # CI and PR beads clear themselves; whoever holds the claim closes a claimed one.
+    if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith(("github:", "testflight:", "beads-hub:deploy-lag:")):
+        # CI, PR and TestFlight beads clear themselves: the cleared state is their
+        # acceptance. Sentry stays manual, since a resolved issue is not a verified fix.
+        # Whoever holds the claim closes a claimed one.
         if not noted:
             print(f"update {bead['id']}: {ref} ({state})")
             if apply:

@@ -562,7 +562,8 @@ class Reconcile(unittest.TestCase):
         self.assertIn("github:o/r:pr:7", existing)
 
     def test_cleared_unclaimed_bead_gets_a_note_and_closes(self):
-        for state, ref in [("merged", "github:o/r:pr:7"), ("recovered", "github:o/r:nightly-ci:build")]:
+        for state, ref in [("merged", "github:o/r:pr:7"), ("recovered", "github:o/r:nightly-ci:build"),
+                           ("recovered", "testflight:main")]:
             kinds, _ = self.run_with(self.bead(), state, ref)
             self.assertEqual(kinds, [("bdh", "update"), ("bdh", "close")], state)
 
