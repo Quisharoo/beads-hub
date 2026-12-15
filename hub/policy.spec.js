@@ -163,6 +163,7 @@ test('only dispatch_actors may add the labels an agent runner picks up', () => {
     { patch: { remove_labels: ['dispatch'] } },
     { patch: { labels: { remove: ['dispatch'], remove_prefixes: ['repo:'] } } },
     { patch: { description: 'add the dispatch label when ready' } },
+    { patch: { metadata: { labels: ['dispatch'] } } },
     { title: 't', labels: ['dispatcher-ops'] },
     // repo: only picks the checkout; it starts nothing on its own.
     { patch: { add_labels: ['repo:beads-hub'] } }

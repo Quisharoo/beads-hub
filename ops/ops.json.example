@@ -1,4 +1,15 @@
 {
+  "host_health": {
+    "host": "example-host",
+    "metrics": "~/.local/state/vps-health/metrics.csv",
+    "read_last_success": [
+      "ssh",
+      "-o",
+      "BatchMode=yes",
+      "relay",
+      "ssh -o BatchMode=yes storage cat /backups/example-host/LAST_SUCCESS"
+    ]
+  },
   "workflow_repo": "example-owner/app",
   "workflows": [
     "warehouse-check",
@@ -48,5 +59,7 @@
       "is:unresolved environment:production",
       "is:unresolved environment:testflight level:fatal"
     ]
-  }
+  },
+  "reviewed_repos": ["example-owner/app", "example-owner/beads-hub"],
+  "review_exempt_authors": ["app/dependabot"]
 }

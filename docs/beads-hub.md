@@ -677,3 +677,17 @@ address. New requests share one alert per minute. Check the pending list
 directly if notifications fail. Provider acceptance does not confirm delivery to
 a phone. To disable alerts, move `ntfy-topic` outside the configuration
 directory and keep it private.
+
+## Host and backup incidents
+
+Enable the optional `host_health` section of `~/.config/beads-hub/ops.json`
+using `ops/ops.json.example`. The ten-minute sync reads the local root
+filesystem and the last vps-health CSV sample (UTC timestamp, four resource
+fields plus disk level, status, failures). A sample older than 45 minutes, a
+failed check, or root usage above 90% opens one dispatch task per host.
+
+Set `read_last_success` to an operator-controlled argument list for a read-only
+command through the backup relay. Its first output field must be an ISO 8601
+timestamp with timezone. A marker older than 26 hours or an unreadable probe
+(including the 20-second timeout) keeps the same task active. Only a fresh
+successful sample, healthy disk and current marker together close it.

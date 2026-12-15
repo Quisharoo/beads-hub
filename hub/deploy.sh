@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+# A failed check must say which one, or the incident autodeploy files is empty.
+trap 'echo "deploy.sh failed at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
 usage() {
   echo 'Usage: deploy.sh (deploy|rollback) <full-main-sha> [--enable-public] [--migrate]' >&2
@@ -125,7 +127,10 @@ units="$HOME/.config/systemd/user"
 dolt_root="$state/dolt-config"
 install -d -m 700 "$root/releases" "$state/dolt" "$state/workspace" "$state/oauth" "$dolt_root" "$units"
 exec 9>"$root/deploy.lock"
-flock -n 9
+flock -n 9 || {
+  echo "Beads Hub release refused: another deploy holds $root/deploy.lock; the next run retries." >&2
+  exit 75
+}
 umask 077
 
 [[ $("$root/bin/bd" --version) =~ ^bd\ version\ 1\.4\.0([[:space:]]|$) ]]

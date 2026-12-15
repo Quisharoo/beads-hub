@@ -108,6 +108,23 @@ test('median of even and odd lists', () => {
   assert.equal(median([4, 1, 2, 3]), 2.5);
 });
 
+test('with no bead started, the median says so instead of NaN', () => {
+  assert.equal(median([]), null);
+  const s = summarise({
+    beads: [
+      { id: 'hub-w', status: 'open', created_at: '2026-12-14T20:00:00Z' }
+    ],
+    runs: new Map(),
+    tokens: new Map(),
+    prs: new Map(),
+    now: '2026-12-14T20:30:00Z',
+    live: new Set()
+  });
+  const md = toMarkdown(s);
+  assert.match(md, /median n\/a \(none started yet\)/);
+  assert.doesNotMatch(md, /NaN/);
+});
+
 test('a PR counts for a bead only when it names that exact id', () => {
   /** @param {string} title */
   const pr = (title) => ({

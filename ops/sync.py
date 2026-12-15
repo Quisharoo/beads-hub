@@ -6,6 +6,8 @@ Which repos, projects and workflows are watched is operator configuration
 (ops.json, see ops.json.example), not code: this file owns the mechanism."""
 import argparse
 import configparser
+import csv
+import math
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -27,7 +29,7 @@ CONFIG = Path(os.environ.get("OPS_CONFIG") or HOME / ".config/beads-hub/ops.json
 
 def configure(config):
     """Set the watched repos, projects and workflows from ops.json."""
-    global REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
+    global REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
     REPO = config["workflow_repo"]
     WORKFLOWS = tuple(config["workflows"])
     # Workflows that share one file and differ by run title (e.g. Coach eval modes).
@@ -38,12 +40,16 @@ def configure(config):
     # The owner's account, which agents share. Its PRs merge once required checks
     # pass, as that account, so post-merge workflows still run. Others wait.
     AUTO_MERGE_AUTHOR = config["auto_merge_author"]
+    # Repos where Codex reviews every PR; its verdict is the required status REVIEW_CHECK.
+    REVIEWED_REPOS = tuple(config.get("reviewed_repos", ()))
+    # PR authors Codex never reviews (Dependabot): their status passes, saying so.
+    REVIEW_EXEMPT = tuple(config.get("review_exempt_authors", ()))
     SENTRY_ORG = config["sentry"]["org"]
     SENTRY_PROJECT = config["sentry"]["project"]
     SENTRY_SEARCHES = tuple(config["sentry"]["searches"])
 
 
-SOURCES = ("sentry:", "betterstack:", "github:", "testflight:", "beads-hub:deploy-lag:")
+SOURCES = ("vps-health:", "sentry:", "betterstack:", "github:", "testflight:", "beads-hub:deploy-lag:")
 FAILURES = {"failure", "timed_out", "startup_failure", "action_required"}
 # A PR nobody has touched for this long is stuck, not still being worked on.
 PR_QUIET = timedelta(minutes=20)
@@ -369,8 +375,86 @@ def late_pushes(repo, existing):
             yield observation(ref, title, "recovered", pr["url"], f"{tip} is covered by main at {main}.", done)
 
 
+CODEX = "chatgpt-codex-connector"
+REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved
+      comments(first: 1) { nodes { author { login } body } } } } } } }"""
+
+
+def review_blockers(repo, number, head):
+    """Why Codex's review of `head` keeps this PR from merging, or [] once it may."""
+    comments = command("gh", "api", "--paginate", "--slurp",
+                       f"repos/{repo}/issues/{number}/comments?per_page=100")
+    states = [json.loads(match) for page in comments for comment in page
+              if (comment.get("user") or {}).get("login", "").startswith(CODEX)
+              for match in re.findall(r"codex-review-state:v1 (\{.*?\}) -->", comment.get("body") or "")]
+    review = (states[-1].get("code_review") or {}) if states else {}
+    if review.get("status") != "completed":
+        return ["Codex review has not finished; it runs on open, or comment '@codex review'"]
+    if review.get("commit_sha") != head:
+        # A clear review of an earlier commit says nothing about what was pushed since.
+        return ["Codex review has not finished for the head commit; comment '@codex review'"]
+    owner, name = repo.split("/")
+    data = command("gh", "api", "graphql", "-f", f"query={REVIEW_THREADS}", "-F", f"owner={owner}",
+                   "-F", f"name={name}", "-F", f"number={number}")
+    page = data["data"]["repository"]["pullRequest"]["reviewThreads"]
+    if page["pageInfo"]["hasNextPage"]:
+        return ["over 100 review threads; ops-sync cannot see them all, so a person lands this PR"]
+    threads = page["nodes"]
+    # Any open Codex thread blocks: matching its severity badge would fail open.
+    open_findings = [thread for thread in threads if not thread["isResolved"]
+                     for first in thread["comments"]["nodes"][:1]
+                     if (first.get("author") or {}).get("login", "").startswith(CODEX)]
+    return ([f"{len(open_findings)} unresolved Codex finding(s): fix each and resolve its thread"]
+            if open_findings else [])
+
+
+REVIEW_CHECK = "codex-review"
+
+
+def review_status(repo, apply):
+    """Post Codex's verdict on every open PR's head as the required status
+    REVIEW_CHECK, so GitHub enforces it on every merge path (one owner)."""
+    prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200",
+                  "--json", "number,headRefOid,author")
+    # One status per commit: PRs sharing a head get the worst verdict among them.
+    verdicts = {}
+    for pr in prs:
+        sha, author = pr["headRefOid"], (pr.get("author") or {}).get("login", "")
+        if author in REVIEW_EXEMPT:
+            verdict = ("success", f"{author}: Codex does not review this author")
+        else:
+            blockers = review_blockers(repo, pr["number"], sha)
+            pending = blockers and blockers[0].startswith("Codex review has not finished")
+            verdict = (("pending" if pending else "failure") if blockers else "success",
+                       f"#{pr['number']}: {blockers[0]}" if blockers else "Codex review finished with no open threads")
+        verdicts.setdefault(sha, []).append((pr["number"], verdict))
+    rank = {"failure": 0, "pending": 1, "success": 2}
+    for sha, items in verdicts.items():
+        number, (state, description) = min(items, key=lambda item: rank[item[1][0]])
+        statuses = command("gh", "api", f"repos/{repo}/commits/{sha}/statuses?per_page=100")
+        current = next((item for item in statuses if item["context"] == REVIEW_CHECK), None)
+        if current and (current["state"], current["description"]) == (state, description[:140]):
+            continue
+        print(f"{repo}#{number}: {REVIEW_CHECK} {state}: {description}")
+        if apply:
+            command("gh", "api", "-X", "POST", f"repos/{repo}/statuses/{sha}", "-f", f"state={state}",
+                    "-f", f"context={REVIEW_CHECK}", "-f", f"description={description[:140]}",
+                    "-f", f"target_url=https://github.com/{repo}/pull/{number}")
+
+
 def auto_merge(repo, apply):
-    """Enable squash auto-merge on the owner's ready PRs; return their numbers."""
+    """Enable squash auto-merge on the owner's ready PRs. GitHub merges once the
+    required checks pass, Codex's review included in reviewed_repos."""
+    # docs/decisions/0001: unattended landing only behind required checks.
+    required = required_checks(repo)
+    if not required:
+        raise RuntimeError(f"{repo} has no required checks on main; refusing to arm auto-merge. "
+                           "Add a required check (org standard), or remove the repo from pr_repos.")
+    if repo in REVIEWED_REPOS and REVIEW_CHECK not in required:
+        raise RuntimeError(f"{repo} is in reviewed_repos but {REVIEW_CHECK} is not a required check on main; "
+                           f"refusing to arm auto-merge. Add {REVIEW_CHECK} to its required checks.")
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "--author", AUTO_MERGE_AUTHOR,
                   "-L", "200", "--json", "number,isDraft,autoMergeRequest")
     enabled = []
@@ -397,6 +481,49 @@ def arm(repo, number):
     return None
 
 
+def host_health(config, existing, now):
+    """One local incident, including an independently read offsite backup marker."""
+    if not config:
+        return
+    ref = "vps-health:" + config["host"]
+    failures = []
+    fs = os.statvfs("/")
+    used = fs.f_blocks - fs.f_bfree
+    percent = math.ceil(100 * used / (used + fs.f_bavail))
+    if percent > 90:
+        failures.append(f"root disk={percent}%")
+
+    try:
+        row = Path(config["metrics"]).expanduser().read_text().splitlines()[-1]
+        stamp, _, _, _, _, _, status, checks = next(csv.reader([row]))
+        age = now - datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if not timedelta(minutes=-5) <= age <= timedelta(minutes=45):
+            failures.append("vps-health=stale")
+        if status != "ok":
+            failures.append("vps-health failed: " + safe(checks or status, 1500))
+    except (OSError, ValueError, TypeError, IndexError, csv.Error):
+        failures.append("vps-health=unreadable")
+
+    try:
+        result = subprocess.run(config["read_last_success"], timeout=20, check=True,
+                                capture_output=True, text=True)
+        stamp = datetime.fromisoformat(result.stdout.split()[0].replace("Z", "+00:00"))
+        age = now - stamp
+        if age > timedelta(hours=26):
+            failures.append(f"NAS LAST_SUCCESS older than 26h ({stamp.isoformat()})")
+        elif age < timedelta(minutes=-5):
+            failures.append("NAS LAST_SUCCESS in future")
+    except (OSError, ValueError, TypeError, IndexError, subprocess.SubprocessError):
+        failures.append("NAS LAST_SUCCESS=unreadable")
+
+    if failures or ref in existing:
+        done = "Verify fresh green vps-health, root disk at most 90%, and NAS LAST_SUCCESS within 26h."
+        yield observation(ref, f"Restore {config['host']} health and backup freshness",
+                          "active" if failures else "recovered", done,
+                          "\n".join("> " + failure for failure in failures) or "All checks passed.",
+                          done, dispatch=True)
+
+
 def hub_deploy_lag(existing, now):
     deployed = (HOME / "services/beads-hub/deployed").read_text().strip()
     if not re.fullmatch(r"[0-9a-f]{40}", deployed):
@@ -406,8 +533,17 @@ def hub_deploy_lag(existing, now):
     command(*git, "fetch", "--no-write-fetch-head", "--no-tags", "origin",
             "+refs/heads/main:refs/remotes/origin/main", parse=False)
     tip = command(*git, "rev-parse", "origin/main", parse=False).strip()
+    if deployed == tip:
+        for ref, bead in existing.items():
+            if ref.startswith("beads-hub:deploy-lag:") and bead["status"] != "closed":
+                yield observation(ref, bead["title"], "recovered", "", f"Deployed {deployed}, main's tip.",
+                                  "the deployed marker matches beads-hub main.")
+        return
+    # autodeploy files its own incident while it runs; this watches for it not running.
+    if any((HOME / "services/beads-hub").glob("autodeploy.incident.*")):
+        return
     ref = f"beads-hub:deploy-lag:{tip}"
-    if deployed == tip or ref in existing:
+    if ref in existing:
         return
     command(*git, "merge-base", "--is-ancestor", deployed, tip, parse=False)
     # Later merges must not restart the clock on a stalled deployment.
@@ -469,7 +605,7 @@ def reconcile(item, existing, apply):
     matches = re.findall(r"\[ops-sync ([a-f0-9]{16}) (\w+)\]",
                          (bead or {}).get("description", "") + "\n" + ((bead or {}).get("notes") or ""))
     noted = bool(matches) and (matches[-1][0] == marker or state in CLEARED and matches[-1][1] in CLEARED)
-    if bead and ref.startswith("betterstack:"):
+    if bead and ref.startswith(("betterstack:", "vps-health:")):
         # Keep the latest historical recurrence as the permanent monitor bead.
         # A manual close during an outage must not suppress the next poll.
         if state == "recovered":
@@ -477,15 +613,16 @@ def reconcile(item, existing, apply):
                 print(f"close {bead['id']}: {ref} ({state})")
                 if apply:
                     command("bdh", "close", bead["id"], "--if-revision", str(bead["revision"]),
-                            "--reason", safe(f"Better Stack recovered. {details}", 255), "--json")
+                            "--reason", safe(f"Monitor recovered. {details}", 255), "--json")
             return
         if bead["status"] == "closed":
             print(f"reopen {bead['id']}: {ref}")
             if apply:
                 command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
-                        "--status", "open", "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
+                        "--status", "open", *(("--assignee", "", "--add-label", "dispatch") if dispatch else ()),
+                        "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
             return
-    if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith("github:"):
+    if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith(("github:", "beads-hub:deploy-lag:")):
         # CI and PR beads clear themselves; whoever holds the claim closes a claimed one.
         if not noted:
             print(f"update {bead['id']}: {ref} ({state})")
@@ -525,7 +662,7 @@ def reconcile(item, existing, apply):
                 "--append-notes", note, "--json")
     else:
         source = ref.split(":", 1)[0]
-        area = {"sentry": "app", "github": "ci", "testflight": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
+        area = {"vps-health": "ops", "sentry": "app", "github": "ci", "testflight": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
         label = ("github-pr" if ":pr:" in ref else "github-actions") if source == "github" else source
         if source == "beads-hub":
             label = "ci-review"
@@ -573,14 +710,16 @@ def main():
     if not CONFIG.exists():
         print(f"ops-sync is not configured: write {CONFIG} (see ops/ops.json.example)", file=sys.stderr)
         return 0
-    configure(json.loads(CONFIG.read_text()))
+    config = json.loads(CONFIG.read_text())
+    configure(config)
     with Path(os.environ.get("OPS_SYNC_LOCK") or Path(__file__).with_name("sync.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         existing, conflicts = source_index(command("bdh", "list", "--all", "--limit", "0", "--json"))
         errors = len(conflicts)
         for key in sorted(conflicts):
             print(f"Multiple active records for {key}, skipping only this condition", file=sys.stderr)
-        for name, collect in [("Hub deploy", lambda: hub_deploy_lag(existing, datetime.now(timezone.utc))),
+        for name, collect in [("Host health", lambda: host_health(config.get("host_health"), existing, datetime.now(timezone.utc))),
+                              ("Hub deploy", lambda: hub_deploy_lag(existing, datetime.now(timezone.utc))),
                               ("Sentry", lambda: sentry(existing)),
                               ("Better Stack", lambda: betterstack(existing)),
                               *((workflow, lambda workflow=workflow: github(workflow, existing))
@@ -599,6 +738,12 @@ def main():
             except Exception as error:
                 errors += 1
                 print(f"{name}: {type(error).__name__}: {error}", file=sys.stderr)
+        for repo in REVIEWED_REPOS:
+            try:
+                review_status(repo, args.apply)
+            except Exception as error:
+                errors += 1
+                print(f"{repo} {REVIEW_CHECK}: {type(error).__name__}: {error}", file=sys.stderr)
         for repo in PR_REPOS:
             try:
                 auto_merge(repo, args.apply)
