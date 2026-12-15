@@ -109,7 +109,16 @@ function fixture(t, by = owner) {
   // The deployed script records its arguments and exits as the test asks.
   writeFileSync(
     join(dir, 'repo/hub/deploy.sh'),
-    'echo "deploy $*" >> "$CALLS"; echo "a log line"; exit "${FAKE_STATUS:-0}"\n'
+    `echo "deploy $*" >> "$CALLS"
+echo "a log line"
+if [[ $SYNC_LOCK == held ]]; then echo "sync lock held"; exit 75; fi
+if [[ -n $STALE ]]; then
+  out=\${BEADS_HOOK_REPORT:-$BEADS_HUB_ROOT}
+  echo "$STALE" > "$out/stale-hooks"
+  echo "new hook" > "$out/expected-hook"
+  exit 75
+fi
+exit "\${FAKE_STATUS:-0}"`
   );
   git('add', '.');
   const identity = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
@@ -332,6 +341,7 @@ test(
     const gh = join(dir, 'gh');
     const generated = {
       number: 12,
+      headRefOid: 'previous',
       isCrossRepository: false,
       headRefName: 'beads-hub/cloud-hook-0123456789ab',
       title: 'chore(beads): refresh cloud hook for beads-hub 0123456789ab',
@@ -360,10 +370,7 @@ esac
 `,
       { mode: 0o755 }
     );
-    // deploy.sh leaves these when a consumer's hook is stale.
-    writeFileSync(join(dir, 'root/stale-hooks'), 'org/app\n');
-    writeFileSync(join(dir, 'root/expected-hook'), 'new hook\n');
-    const extra = { FAKE_STATUS: '75', BEADS_HUB_GH: gh, GH_STATE: dir };
+    const extra = { STALE: 'org/app', BEADS_HUB_GH: gh, GH_STATE: dir };
     const first = run(extra);
     assert.equal(first.status, 0, first.stderr);
     const calls = log();
@@ -395,6 +402,64 @@ esac
     const again = log();
     assert.match(again, /deploy deploy/);
     assert.doesNotMatch(again, /pr create/);
+  }
+);
+
+test(
+  'a second release deferred on the sync lock cannot reuse earlier consumer mismatches',
+  { skip: !GPG && 'needs gpg' },
+  (t) => {
+    const { dir, run, log, git, sha } = fixture(t);
+    const short = sha.slice(0, 12);
+    const gh = join(dir, 'gh');
+    writeFileSync(
+      gh,
+      `#!/bin/bash
+echo "gh $*" >> "$CALLS"
+case "$1 $2" in
+  "pr list")
+    if [[ $* == *"--head"* ]]; then echo 0
+    elif [[ $RETRY == yes && $4 == org/app ]]; then
+      echo '[{"number":10,"isCrossRepository":false,"headRefName":"beads-hub/cloud-hook-${short}","headRefOid":"pending","title":"chore(beads): refresh cloud hook for beads-hub ${short}","body":"Opened by beads-hub auto-deploy: release ${sha}"}]'
+    else echo '[]'; fi ;;
+  "pr create") echo https://github.com/org/app/pull/10 ;;
+  "api "*/git/ref/heads/main) echo base ;;
+  "api "*contents*)
+    if [[ $RETRY == yes && ( $2 == *ref=pending || $2 == repos/org/hub/* ) ]]; then
+      echo "new hook" | git hash-object --stdin
+    else echo oldsha; fi ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    const extra = { BEADS_HUB_GH: gh, STALE: 'org/app\norg/hub' };
+    assert.equal(run(extra).status, 0);
+    assert.equal(log().match(/^gh pr create /gm)?.length, 2);
+    // App's PR is still running checks. Hub's has merged.
+    git(
+      '-c',
+      'user.name=t',
+      '-c',
+      'user.email=t@t',
+      '-c',
+      'user.signingkey=' + owner?.fpr,
+      'commit',
+      '-S',
+      '--allow-empty',
+      '-qm',
+      'next'
+    );
+    git('push', '-q', 'origin', 'HEAD:main');
+    const second = run({ ...extra, SYNC_LOCK: 'held' });
+    assert.equal(second.status, 0, second.stderr);
+    assert.match(second.stdout, /sync lock held/);
+    assert.doesNotMatch(log(), /^gh /m);
+    // A fresh comparison can race a merge on main or find a matching PR.
+    assert.equal(run({ ...extra, RETRY: 'yes' }).status, 0);
+    const retry = log();
+    assert.match(retry, /ref=pending/);
+    assert.match(retry, /repos\/org\/hub\/contents/);
+    assert.doesNotMatch(retry, /gh (api -X|pr (create|close|merge))/);
   }
 );
 

@@ -110,7 +110,7 @@ esac
    * Runs deploy.sh and resolves when it exits. Rejects, killing the script, if
    * it hangs past HANG_MS or the test is cancelled.
    *
-   * @param {{utc?: string, mode?: string, sha?: string, host?: string, branch?: string, sync?: string, held?: boolean, enable_public?: boolean}} [options]
+   * @param {{utc?: string, mode?: string, sha?: string, host?: string, branch?: string, sync?: string, held?: boolean, report?: string, enable_public?: boolean}} [options]
    * @returns {Promise<{status: number | null, signal: NodeJS.Signals | null, stdout: string, stderr: string}>}
    */
   function release({
@@ -121,6 +121,7 @@ esac
     branch = 'main',
     sync = 'inactive',
     held = false,
+    report,
     enable_public = false
   } = {}) {
     const args = [SCRIPT, mode, sha];
@@ -137,6 +138,7 @@ esac
       signal: AbortSignal.any([t.signal, AbortSignal.timeout(HANG_MS)]),
       env: {
         HOME: home,
+        BEADS_HOOK_REPORT: report,
         BASH_ENV: stubs,
         PATH: process.env.PATH,
         TEST_UTC: utc,
@@ -396,17 +398,19 @@ test('rejects a stale consumer before switching a prepared release', async (t) =
     'gh',
     'if [[ $* == *org/first/* ]]; then echo candidate; else echo stale; fi'
   );
-  const result = await release();
+  const report = join(root, 'report');
+  await mkdir(report);
+  const result = await release({ report });
   assert.equal(result.status, 75, result.stderr);
   assert.match(result.stderr, /Stale cloud hook in org\/second/);
   await assert.rejects(stat(join(root, 'current')), { code: 'ENOENT' });
   // Auto-deploy lands the hook from these, then retries.
   assert.equal(
-    await readFile(join(root, 'stale-hooks'), 'utf8'),
+    await readFile(join(report, 'stale-hooks'), 'utf8'),
     'org/second\n'
   );
   assert.equal(
-    await readFile(join(root, 'expected-hook'), 'utf8'),
+    await readFile(join(report, 'expected-hook'), 'utf8'),
     'candidate\n'
   );
 });
