@@ -741,14 +741,13 @@ def resume_wait(row, repos, apply):
         evidence = f"https://github.com/{repo}/actions/runs/{number} completed: {run['conclusion']}"
     else:
         pr = command("gh", "pr", "view", number, "-R", repo, "--json",
-                     "state,mergeable,reviewDecision,statusCheckRollup")
+                     "state,isDraft,updatedAt,mergeable,reviewDecision,statusCheckRollup")
         state = pr["state"]
         if state == "OPEN" and meta.get("dispatch_owner") == "supervisor":
-            failed = [check.get("name") or check.get("context") for check in pr.get("statusCheckRollup", [])
-                      if (check.get("conclusion") or check.get("state") or "").upper() in PR_FAILED]
-            if not (failed or pr.get("mergeable") == "CONFLICTING" or pr.get("reviewDecision") == "CHANGES_REQUESTED"):
+            reasons = stuck_reasons(pr, required_checks(repo), datetime.now(timezone.utc))
+            if not reasons:
                 return
-            state = "blocked: " + safe([pr.get("mergeable"), pr.get("reviewDecision"), failed])
+            state = "blocked: " + safe("; ".join(reasons))
             progress = ["--set-metadata", "repair_pr="+number]
         elif state == "MERGED" and key == "verify_pr":
             if str(meta.get("last_merge")) != number:

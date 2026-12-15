@@ -25,6 +25,20 @@ def task(**meta):
     )
 
 
+def checked_pr(**changes):
+    return dict(
+        dict(
+            state="OPEN",
+            isDraft=False,
+            mergeable="MERGEABLE",
+            updatedAt="2026-01-01T00:00:00Z",
+            reviewDecision="",
+            statusCheckRollup=[],
+        ),
+        **changes,
+    )
+
+
 class Lifecycle(unittest.TestCase):
     def test_run_handoff(self):
         for state in ("queued", "in_progress", "completed"):
@@ -41,7 +55,8 @@ class Lifecycle(unittest.TestCase):
                     else:
                         self.assertEqual(cmd.call_count, 1)
 
-    def test_pr_handoff(self):
+    @patch.object(sync, "required_checks", return_value={"codex-review"})
+    def test_pr_handoff(self, required):
         for kind, state, resume in [
             ("merge", "MERGED", False),
             ("merge", "OPEN", False),
@@ -52,7 +67,7 @@ class Lifecycle(unittest.TestCase):
                 row = task(**d.wait_metadata("org/app", kind, 42))
                 self.assertFalse(d.eligible(row))
                 self.assertEqual("pr" in row["metadata"], kind == "merge")
-                cmd.return_value = dict(state=state)
+                cmd.return_value = checked_pr(state=state)
                 sync.resume_wait(row, ["org/app"], True)
                 self.assertEqual(cmd.call_count, 2 if resume else 1)
 
@@ -254,10 +269,11 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(d.publish(row, "org/app", Path(tmp), "abc", dict(files=["helper.py"])), "7")
             self.assertEqual(cmd.call_args.args, ("git", "push", "origin", "HEAD:refs/heads/fix/helper"))
 
-    def test_failed_wait_keeps_budget_and_review_failure_wakes_repair(self):
+    @patch.object(sync, "required_checks", return_value={"codex-review"})
+    def test_failed_wait_keeps_budget_and_review_failure_wakes_repair(self, required):
         for kind, answer in [
             ("run", dict(status="completed", conclusion="failure")),
-            ("verify", dict(state="OPEN", statusCheckRollup=[dict(context="codex-review", state="FAILURE")])),
+            ("verify", checked_pr(statusCheckRollup=[dict(context="codex-review", state="FAILURE")])),
         ]:
             meta = d.wait_metadata("org/app", kind, 7)
             self.assertNotIn("dispatch_attempts", meta)
@@ -268,3 +284,26 @@ class Lifecycle(unittest.TestCase):
                 self.assertNotIn("dispatch_attempts=0", args)
                 if kind == "verify":
                     self.assertIn("repair_pr=7", args)
+
+    def test_optional_failure_does_not_spend_a_worker(self):
+        row = task(**d.wait_metadata("org/app", "verify", 5))
+        pr = checked_pr(statusCheckRollup=[dict(name="advisory", conclusion="FAILURE")])
+        with (
+            patch.object(sync, "required_checks", return_value={"validation"}),
+            patch.object(sync, "command", return_value=pr) as cmd,
+        ):
+            sync.resume_wait(row, ["org/app"], True)
+            self.assertEqual(cmd.call_count, 1)
+
+    def test_late_push_uses_main_and_compare_not_merged_branch(self):
+        pair = "a" * 40 + "..." + "b" * 40
+        row = dict(
+            task(),
+            labels=["github-pr"],
+            external_ref="github:org/app:late:pr:7",
+            description="Compare https://github.com/org/app/compare/" + pair + " with main",
+        )
+        with patch.object(d, "call", return_value="orphaned delta") as cmd:
+            self.assertIsNone(d.repair_target(row, "org/app"))
+            self.assertIn("repos/org/app/compare/" + pair, cmd.call_args.args)
+            self.assertIn("orphaned delta", d.brief(row, "org/app", "abc"))
