@@ -10,7 +10,9 @@ today=${2:-$(date -u +%Y%m%d)}
 keep_newest=3
 keep_days=7
 [[ $today =~ ^[0-9]{8}$ ]] || { echo "today must be YYYYMMDD, got '$today'" >&2; exit 2; }
-cutoff=$(date -u -d "${today:0:4}-${today:4:2}-${today:6:2} - $((keep_days - 1)) days" +%Y%m%d)
+# GNU date on the hub; BSD date when the tests run on a Mac (hub-3q9r5).
+cutoff=$(date -u -d "${today:0:4}-${today:4:2}-${today:6:2} - $((keep_days - 1)) days" +%Y%m%d 2>/dev/null ||
+  date -u -j -v-"$((keep_days - 1))"d -f %Y%m%d "$today" +%Y%m%d)
 
 # Only published snapshots carry a UTC name; .pending.* and anything else stay.
 shopt -s nullglob
