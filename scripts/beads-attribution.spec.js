@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -371,6 +371,117 @@ for name in ("codex", "unlisted-agent"):
         heartbeat("fake", lock.fileno(), 10, "start", "test")
     assert beats == [0, 60, 120, 180], (name, beats)
 `);
+});
+
+test('an idle agent whose tree still ticks loses its claim; a working one keeps it (hub-eaas7)', () => {
+  python(`
+import os, tempfile
+from contextlib import ExitStack
+from subprocess import CompletedProcess
+from unittest.mock import patch
+heartbeat = m["heartbeat"]
+P = m["Process"]
+# Measured 2026-12-15: an idle Claude Code tree used about 0.01 CPU s/min,
+# a working one about 1.5 CPU s/min.
+for rate, kept in ((0.01, False), (1.5, True)):
+    now = [0]
+    beats = []
+    def snapshot(*args):
+        cpu = "%.2f" % (rate * now[0] / 60)
+        return {
+            10: P(10, 1, "start", "S", "claude", cpu),
+            11: P(11, 10, "start", "S", "mcp-server", cpu),
+        }
+    def advance(seconds):
+        now[0] += seconds
+        if now[0] > 1200:
+            raise StopIteration
+    def renew(*args, **kwargs):
+        beats.append(now[0])
+        return CompletedProcess(args, 0)
+    with tempfile.NamedTemporaryFile() as lock, ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, BEADS_HUB_IDLE_SECONDS="600"))
+        stack.enter_context(patch.dict(heartbeat.__globals__, processes=snapshot))
+        stack.enter_context(patch("time.monotonic", side_effect=lambda: now[0]))
+        stack.enter_context(patch("time.sleep", side_effect=advance))
+        stack.enter_context(patch("subprocess.run", side_effect=renew))
+        try:
+            heartbeat("fake", lock.fileno(), 10, "start", "test")
+            stopped = True
+        except StopIteration:
+            stopped = False
+    assert stopped != kept, (rate, beats)
+    assert kept or beats[-1] < 660, (rate, beats)
+`);
+});
+
+test('parses ps CPU time on macOS and Linux', () => {
+  const parsed = JSON.parse(
+    python(`print(json.dumps([m["cpu_seconds"](v) for v in
+    ("3:04.29", "226:47.12", "00:03:04", "1-02:03:04", "120")]))`)
+  );
+  assert.deepEqual(parsed, [184.29, 13607.12, 184, 93784, 120]);
+});
+
+test('a running worker re-execs when its script is replaced, keeping its lock (hub-eaas7)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bdh-upgrade-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(dir, 'bd');
+  writeFileSync(fake, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const copy = join(dir, 'beads-attribution.py');
+  writeFileSync(copy, readFileSync(script));
+  execFileSync(
+    'python3',
+    [
+      '-c',
+      `import fcntl, os, subprocess, sys, time
+from pathlib import Path
+copy, fake = sys.argv[1:]
+state = Path(os.environ["BEADS_DIR"])
+marker = state / "upgraded"
+with subprocess.Popen(["sleep", "60"]) as holder:
+    try:
+        started = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(holder.pid)],
+                                          text=True, env={**os.environ, "LC_ALL": "C"}).strip()
+        started = " ".join(started.split())
+        lock = state / "lock"
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        worker = subprocess.Popen([sys.executable, copy, "--heartbeat-worker", fake, str(fd),
+                                   str(holder.pid), started, "test-1"], pass_fds=(fd,))
+        os.close(fd)
+        time.sleep(1)
+        assert worker.poll() is None, "worker exited before the upgrade"
+        source = Path(copy).read_text()
+        new = Path(copy + ".new")
+        new.write_text(f"open({str(marker)!r}, 'a').write('x')\\n" + source)
+        os.replace(new, copy)
+        for _ in range(100):
+            if marker.exists():
+                break
+            time.sleep(.1)
+        assert marker.exists(), "worker kept running the old script"
+        assert worker.poll() is None, "worker exited instead of re-executing"
+        with lock.open("r+") as check:
+            try:
+                fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("the re-executed worker lost the lock")
+        lock.unlink()
+        assert worker.wait(timeout=10) == 0
+    finally:
+        holder.terminate()
+`,
+      copy,
+      fake
+    ],
+    {
+      env: { ...process.env, BEADS_ACTOR: 'test/shell/lane', BEADS_DIR: dir },
+      timeout: 30000
+    }
+  );
 });
 
 test('an idle sleep process loses its heartbeat while still alive (hub-segw.25)', (t) => {
