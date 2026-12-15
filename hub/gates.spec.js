@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { administration } from './admin.js';
 
-/** @param {Parameters<typeof administration>[5]} gates */
+/** @param {Parameters<typeof administration>[4]} gates */
 async function page(gates) {
   let body = '';
   const res = {
@@ -17,7 +17,6 @@ async function page(gates) {
   await administration(
     '/nonexistent',
     {},
-    /** @type {any} */ ({ panel: async () => '' }),
     () => [],
     () => false,
     gates

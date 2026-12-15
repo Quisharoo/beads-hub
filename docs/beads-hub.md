@@ -375,13 +375,6 @@ needed.
    to match existing items. To expand access, reconnect, match the code, approve
    the needed tools and select **Allow** again.
 
-Under **Phone alerts**, enable ntfy.sh if desired. With ntfy installed, use
-**Subscribe on this phone** or scan the locally generated QR code on another
-device. If the phone does not handle
-[ntfy links](https://docs.ntfy.sh/subscribe/phone/#ntfy-links), expand manual
-setup and enter the topic in ntfy. Keep the topic and QR private. Send a test
-alert to verify delivery.
-
 ## Revocation and recovery
 
 Replace `automation.json` atomically with the revoked entry removed. The gateway
@@ -632,23 +625,19 @@ or back up additional spaces.
 
 ## Human gate alerts
 
-**Decision inbox (optional, replaces ntfy when set up).** Put `inbox-app.env`
-(`INBOX_APP_ID`, `INBOX_REPO=owner/repo`, optional `INBOX_ASSIGNEE`) and the
-GitHub App's `inbox-app.pem` (mode 600) in the configuration directory. The App
-needs issues read/write on that repo. Each open human gate then becomes one
-issue assigned to the owner, opened by the App so GitHub notifies them. Closing
-the issue with no comment accepts the recommendation; a comment before closing
-is the answer. Either resolves the gate through this host's `bdh`. A gate
-resolved in Beads closes its issue. Tokens are minted per run, scoped to the
-inbox repo and issues. Without those files the timer falls back to ntfy as
-below.
+Put `inbox-app.env` (`INBOX_APP_ID`, `INBOX_REPO=owner/repo`, optional
+`INBOX_ASSIGNEE`) and the GitHub App's `inbox-app.pem` (mode 600) in the
+configuration directory. The App needs issues read/write on that repo. Each open
+human gate then becomes one issue assigned to the owner, opened by the App so
+GitHub notifies them. Closing the issue with no comment accepts the
+recommendation; a comment before closing is the answer. Either resolves the gate
+through this host's `bdh`. A gate resolved in Beads closes its issue. Tokens are
+minted per run, scoped to the inbox repo and issues.
 
-`beads-hub-gate-alerts.timer` reads the open gates every 20 seconds and sends
-“Decision waiting” with the private admin URL through the ntfy topic below, once
-per newly opened human gate. The admin page lists the open gates under “Waiting
-on you”. Resolving a gate sends nothing. Nothing is sent while phone alerts are
-off. A failed push is retried on the next run; see
-`journalctl --user -u beads-hub-gate-alerts`.
+`beads-hub-gate-alerts.timer` syncs open gates every 20 seconds. Without inbox
+configuration it logs the required files and sends nothing. Check
+`journalctl --user -u beads-hub-gate-alerts` for errors. The admin page lists
+open gates under “Waiting on you”.
 
 It polls instead of following `events:watch` because the events journal is off,
 and enabling it adds a journal write to every mutation. Revisit if: something
@@ -660,23 +649,12 @@ On the owner's Tailscale device, bookmark `https://<host>:10000/admin`. The
 private Serve socket checks the original host and owner login. Form submissions
 also require the same origin. Keep port 10000 off Funnel.
 
-1. Open Phone alerts and select **Enable ntfy.sh** if you want to use that
-   external service. The hub creates a random topic in the private configuration
-   directory. Treat it as a password. Subscribe to that topic in the ntfy phone
-   app using ntfy.sh. Use **Send test alert** to check delivery.
-2. Tap the alert or open your bookmark. Match the 12 characters with the device
-   requesting access. Deny unfamiliar requests. Select the space and tools, then
-   approve. For OAuth, return to the requesting browser to finish.
-3. Expand an entry under Saved grants to review access. To revoke the whole
+1. Open your bookmark. Match the 12 characters with the device requesting
+   access. Deny unfamiliar requests. Select the space and tools, then approve.
+   For OAuth, return to the requesting browser to finish.
+2. Expand an entry under Saved grants to review access. To revoke the whole
    entry, tick the confirmation and press **Revoke**. The next request must
    authenticate again. After concurrent registry changes, refresh and recheck.
-
-Alerts contain “Approval waiting” and the private admin URL. No identity, space,
-approval link or code is sent. The service can observe timing and source
-address. New requests share one alert per minute. Check the pending list
-directly if notifications fail. Provider acceptance does not confirm delivery to
-a phone. To disable alerts, move `ntfy-topic` outside the configuration
-directory and keep it private.
 
 ## Host and backup incidents
 

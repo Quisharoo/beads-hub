@@ -1,7 +1,6 @@
 // Decision inbox: each open human gate becomes a GitHub issue assigned to the
 // owner, opened by a GitHub App so the owner is notified. Closing the issue
 // answers the gate: no comment accepts the recommendation, a comment answers it.
-// Optional: without inbox-app.env and inbox-app.pem it does nothing.
 import { execFile } from 'node:child_process';
 import { createSign } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
@@ -18,13 +17,16 @@ const accepted =
  * @param {string} directory
  */
 export async function inboxConfig(directory) {
-  const env = await readFile(join(directory, 'inbox-app.env'), 'utf8').catch(
-    (error) => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    }
-  );
-  if (env === null) return null;
+  const files = await Promise.all(
+    ['inbox-app.env', 'inbox-app.pem'].map((name) =>
+      readFile(join(directory, name), 'utf8')
+    )
+  ).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!files) return null;
+  const [env, key] = files;
   const values = Object.fromEntries(
     env
       .split('\n')
@@ -44,7 +46,7 @@ export async function inboxConfig(directory) {
     owner,
     repo,
     assignee: values.INBOX_ASSIGNEE || owner,
-    key: await readFile(join(directory, 'inbox-app.pem'), 'utf8')
+    key
   };
 }
 

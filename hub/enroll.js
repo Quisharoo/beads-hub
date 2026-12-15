@@ -4,12 +4,7 @@ import { lstat, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import {
-  administration,
-  notifications,
-  ownerHead,
-  ownerStyleHash
-} from './admin.js';
+import { administration, ownerHead, ownerStyleHash } from './admin.js';
 import { authenticate } from './automation.js';
 import { cliTools, mountCli } from './cli.js';
 import { clientsBehind, recordClient } from './clients.js';
@@ -236,11 +231,9 @@ export function enrollment(
   /** @typedef {{digest:string,actor:string,source:string,kind:string,space?:string,created:number,expires:number,failure?:string,busy?:boolean,approved?:string[]}} Entry */
   /** @type {Map<string,Entry>} */
   const pending = new Map();
-  const alerts = notifications(directory, origin + '/admin', fetch, now);
   const admin = administration(
     directory,
     spaces,
-    alerts,
     () =>
       [...pending]
         .filter(([, e]) => !e.failure && !e.busy && e.expires > now())
@@ -276,7 +269,6 @@ export function enrollment(
       };
     const id = randomBytes(16).toString('hex');
     pending.set(id, { ...request, created: now(), expires: now() + 600000 });
-    void alerts.notify();
     return { url: origin + '/approve/' + id };
   }
   /** @type {import('./public.js').Approval} */
