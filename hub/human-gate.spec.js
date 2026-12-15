@@ -144,3 +144,23 @@ test('queue the verification before unblocking and leave the gate open on dispat
     /dispatch unavailable/
   );
 });
+
+test('long owner answers reach the task intact and fit the gate reason limit', async () => {
+  for (const reason of ['x'.repeat(255), 'x'.repeat(301), '🙂'.repeat(301)]) {
+    /** @type {string[][]} */
+    const calls = [];
+    await resolveWithBdh('hub-g', reason, async (...args) => {
+      calls.push(args);
+      return {
+        stdout: JSON.stringify([
+          { dependents: [{ id: 'hub-work', dependency_type: 'blocks' }] }
+        ])
+      };
+    });
+    assert.equal(calls[1].at(-1), 'Inbox hub-g: ' + reason);
+    const summary = calls[2].at(-1) ?? '';
+    assert.ok(Array.from(summary).length <= 255);
+    if (reason.length === 255) assert.equal(summary, reason);
+    else assert.match(summary, /task notes/);
+  }
+});

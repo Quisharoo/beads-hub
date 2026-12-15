@@ -147,7 +147,12 @@ export async function resolveWithBdh(
       '--append-notes',
       `Inbox ${id}: ${reason}`
     );
-  await run('gate', 'resolve', id, '--reason', reason);
+  // Beads caps closure reasons at 255 characters. The full answer is already queued above.
+  const summary =
+    Array.from(reason).length <= 255
+      ? reason
+      : 'Owner replied in the decision inbox. See the linked task notes for the full answer.';
+  await run('gate', 'resolve', id, '--reason', summary);
 }
 
 /**
