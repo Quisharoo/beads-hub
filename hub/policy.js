@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
+import { parseGate } from './human-gate.js';
 
 const POLICY = z.strictObject({
   require_acceptance: z.boolean().default(false),
@@ -128,8 +129,15 @@ export function refusal(policy, operation, body, machine) {
       `Machine ${machine} may not add ${policy.dispatch_labels?.join(', ')}: they start an agent with the operator's credentials. ` +
       'Create the bead without them; a machine in dispatch_actors (policy.json) can label it.'
     );
+  const issues = createdIssues(operation, body);
+  for (const issue of issues) {
+    if (issue.await_type !== 'human') continue;
+    const { error } = parseGate(issue.description);
+    if (error)
+      return 'Principle 5. Give the owner a complete human gate. ' + error;
+  }
   if (!policy.require_acceptance) return undefined;
-  const missing = createdIssues(operation, body).filter(
+  const missing = issues.filter(
     (issue) =>
       // A gate is a wait condition, not work: closing it is its done-when.
       issue.issue_type !== 'gate' &&

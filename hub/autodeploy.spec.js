@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { parseGate } from './human-gate.js';
 
 const script = new URL('autodeploy.sh', import.meta.url).pathname;
 const GPG = spawnSync('gpg', ['--version']).status === 0;
@@ -194,10 +195,12 @@ test(
       /bdh create Hub deploy \w{12} waits on a schema migration/
     );
     assert.match(calls, new RegExp(`--external-ref beads-hub:deploy:${sha}`));
-    assert.match(
-      calls,
-      /bdh gate create --type=human --blocks hub-new --reason approval: .*Recommend: /
-    );
+    const reason = calls.split(
+      'bdh gate create --type=human --blocks hub-new --reason '
+    )[1];
+    const gate = parseGate(reason).data;
+    assert.equal(gate?.kind, 'decision');
+    assert.deepEqual(gate.details, [sha]);
     assert.equal(run({ FAKE_STATUS: '3' }).status, 0);
     assert.equal(log(), '', 'a held commit was retried');
   }

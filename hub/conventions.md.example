@@ -7,8 +7,13 @@
 
 ## Needing the owner
 
-- When only the owner can unblock work, open a human gate. It alerts their phone:
-  `bdh gate create --type=human --blocks <id> --reason "<kind>: <question>. Recommend: <one option>"`.
-- Kind is `decision`, `approval`, `money` or `physical`. Other options and a
-  deadline are optional.
-- `bdh gate list` shows everything waiting on the owner.
+Use `bdh gate create --type=human --blocks <id> --reason '<JSON>'`.
+Write for a phone. Keep the headline to one sentence and why to one or two.
+Put evidence and IDs in details. Give each step a place or command.
+
+- A task needs the owner to act. Closing reports completion for an agent to verify.
+  `{"kind":"task","what":"Sign in to the app.","when_where":"Laptop, about 2 minutes","steps":["Open Settings → Account → Sign in."],"done_when":"Your name appears in Settings.","details":["Account settings"]}`
+- A decision needs owner authority (taste, voice, money, irreversible_risk or permission).
+  Decide sequencing yourself. Use a list of steps with place and duration for you_do if needed.
+  Closing silently chooses the recommendation. Comment first to choose differently.
+  `{"kind":"decision","authority":"money","question":"Renew the subscription?","why":"Access ends on Friday.","you_do":"nothing, just decide","options":[{"label":"Cancel","outcome":"Access ends on Friday.","recommended":true},{"label":"Renew","outcome":"We pay €10 for another month."}]}`

@@ -173,7 +173,16 @@ $(tail -n 40 "$log")" \
       -d "Auto-deploy found Beads schema migrations pending for $sha. Migrating is one-way until hub-segw.2 lands. Deploy by hand with --migrate (see docs/beads-hub.md)." \
       --acceptance "Release $sha is active on the hub, or main has moved past it.")
     "$bdh" gate create --type=human --blocks "$id" \
-      --reason "approval: migrate the hub schema for $short. Recommend: approve; the deploy takes a backup first."
+      --reason "$(jq -cn --arg sha "$sha" '{
+        kind:"decision", authority:"irreversible_risk",
+        question:"Allow the hub update to change the database format?",
+        why:"The update is paused. Going back after the change may require restoring a backup.",
+        you_do:"nothing, just decide",
+        options:[
+          {label:"Approve",outcome:"An agent backs up the database and runs the update.",recommended:true},
+          {label:"Wait",outcome:"The current version stays live and an agent records the hold."}
+        ], details:[$sha]
+      }')"
     exit 0
     ;;
   *)

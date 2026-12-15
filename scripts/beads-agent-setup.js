@@ -20,7 +20,7 @@ const HUB_GUIDANCE = [
   'Use `bdh ready`, `bdh show <id>`, `bdh update <id> --claim`, and `bdh close <id>` for hub work.',
   'Use `bdh prime` to refresh context manually. Run any Beads commands shown in that output with `bdh`.',
   'Before designing, state the need and how you’ll know the change helped.',
-  'Put anything needing the owner in the inbox as a human gate (`bdh gate create --type=human --blocks <id> --reason "<kind>: <ask>. Recommend: <option>"`) instead of asking in chat, and label unattended work `dispatch` to run headlessly and exit when done instead of opening a Rex or terminal session.'
+  'Put anything needing the owner in the inbox as a human gate (`bdh gate create --type=human --blocks <id> --reason "<decision or task JSON from bdh conventions>"`) instead of asking in chat, and label unattended work `dispatch` to run headlessly and exit when done instead of opening a Rex or terminal session.'
 ].join('\n');
 const BEGIN = '<!-- BEGIN BEADS HUB SETUP -->';
 const END = '<!-- END BEADS HUB SETUP -->';

@@ -136,7 +136,8 @@ check 'claim through update --claim' bd update "$id" --claim
 check 'heartbeat from the claiming session' bd heartbeat "$id"
 check 'comment on claimed work' bd comments add "$id" 'contract note'
 check 'update claimed work' bd update "$id" --notes 'contract notes'
-gate=$(bd gate create --type=human --blocks "$id" --reason 'contract test' --json 2>/dev/null | jq -r '.id // .gate.id // empty' || true)
+check 'incomplete human gate names missing field' grep -q done_when <<< "$(bd gate create --type=human --blocks "$id" --reason '{"kind":"task","what":"Sign in","when_where":"Laptop, 2 minutes","steps":["Open Settings"]}' 2>&1 || true)"
+gate=$(bd gate create --type=human --blocks "$id" --reason '{"kind":"task","what":"Sign in","when_where":"Laptop, 2 minutes","steps":["Open Settings"],"done_when":"Account is shown"}'  --json 2>/dev/null | jq -r '.id // .gate.id // empty' || true)
 check 'human gate create' test -n "$gate"
 check 'human gate listed' grep -q -- "${gate:-no gate id}" <<< "$(bd gate list 2>&1)"
 open_gates() {
