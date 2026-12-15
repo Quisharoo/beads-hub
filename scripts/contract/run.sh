@@ -61,7 +61,7 @@ pids+=($!)
 wait_port "$core_port"
 
 # Gateway, with one machine credential granted every CLI route, and the
-# acceptance policy on.
+# acceptance and project policies on.
 machine=$(openssl rand -hex 32)
 digest=$(printf '%s' "$machine" | openssl dgst -sha256 -r | cut -d' ' -f1)
 tools=$(node --input-type=module -e "
@@ -70,7 +70,7 @@ tools=$(node --input-type=module -e "
 ")
 jq -n --arg sha "$digest" --argjson tools "$tools" \
   '{ct: {sha256: $sha, tools: $tools}}' > "$work/config/cli.json"
-printf '{"require_acceptance": true}\n' > "$work/config/policy.json"
+printf '{"require_acceptance": true, "projects": ["repo:*", "personal"]}\n' > "$work/config/policy.json"
 node "$here/gateway.js" "$work/config" "$project" "$gateway_port" \
   "http://127.0.0.1:$core_port" > "$work/gateway.log" 2>&1 &
 pids+=($!)
@@ -119,9 +119,11 @@ refused() {
 }
 
 refused 'create without acceptance names the fix' -- '--acceptance' \
-  bd create 'no done-when' -d probe
-id=$(bd create 'work' -d probe --acceptance 'closed by the test' --json | jq -r .id || true)
-check 'create with acceptance' test -n "$id"
+  bd create 'no done-when' -d probe -l repo:contract
+refused 'create without a project names the fix' -- 'exactly one of repo:\*, personal' \
+  bd create 'no project' -d probe --acceptance 'closed by the test' -l ops
+id=$(bd create 'work' -d probe --acceptance 'closed by the test' -l ops,repo:contract --json | jq -r .id || true)
+check 'create with acceptance and a project' test -n "$id"
 check 'wrapper claim' bdh_session holder update "$id" --claim
 refused 'other session cannot unclaim' 'Cannot release' bdh_session other unclaim "$id"
 check 'holder can still heartbeat' bdh_session holder heartbeat "$id"

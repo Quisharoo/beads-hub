@@ -24,6 +24,45 @@ test('a missing policy file enforces nothing', async (t) => {
   await assert.rejects(loadPolicy(join(directory, 'policy.json')));
 });
 
+test('every new work item names exactly one project when enabled', () => {
+  const policy = { require_acceptance: true, projects: ['repo:*', 'personal'] };
+  const item = (/** @type {string[]} */ labels) => ({
+    title: 't',
+    acceptance_criteria: 'done when',
+    labels
+  });
+  const ok = (/** @type {unknown} */ body, operation = 'issues.create') =>
+    refusal(policy, operation, body) === undefined;
+  assert.ok(ok(item(['app', 'repo:onemore'])));
+  assert.ok(ok(item(['personal'])));
+  for (const labels of [
+    [],
+    ['app'],
+    ['repo:'],
+    ['repo:a', 'repo:b'],
+    ['personal', 'repo:a']
+  ])
+    assert.match(
+      refusal(policy, 'issues.create', item(labels)) ?? '',
+      /Principle 9\. Name the project.*exactly one of repo:\*, personal.*-l app,repo:onemore/,
+      JSON.stringify(labels)
+    );
+  // Every create envelope, so a batch cannot carry one unlabelled item.
+  assert.ok(
+    !ok({ items: [item(['repo:a']), item(['app'])] }, 'issues.batchCreate')
+  );
+  assert.ok(!ok({ items: [{ create: item(['app']) }] }, 'issues.batchApply'));
+  // Gates and events are not work; an unset list enforces nothing.
+  assert.ok(ok({ title: 'g', issue_type: 'gate' }));
+  assert.ok(ok({ title: 'e', issue_type: 'event' }));
+  assert.equal(refusal(on, 'issues.create', item(['app'])), undefined);
+  // Acceptance is still checked first, with its own fix.
+  assert.match(
+    refusal(policy, 'issues.create', { title: 't', labels: ['repo:a'] }) ?? '',
+    /--acceptance/
+  );
+});
+
 test('acceptance is required on every create envelope when enabled', () => {
   const done = { title: 't', acceptance_criteria: 'done when' };
   const bare = { title: 't' };

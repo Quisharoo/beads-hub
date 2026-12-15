@@ -4,6 +4,10 @@ import { parseGate } from './human-gate.js';
 
 const POLICY = z.strictObject({
   require_acceptance: z.boolean().default(false),
+  // The labels that name a project. When set, every new work item carries
+  // exactly one, so each project has its own queue and nothing lands in an
+  // unlabelled heap. A trailing * matches any suffix, as in "repo:*".
+  projects: z.array(z.string().min(1)).optional(),
   // Labels an agent runner picks work up by (ops-dispatch: dispatch, ci-review,
   // github-actions), and the machines that may add them. Absent means any
   // machine may; set both so a leaked cloud or bot credential cannot hand work
@@ -136,20 +140,52 @@ export function refusal(policy, operation, body, machine) {
     if (error)
       return 'Principle 5. Give the owner a complete human gate. ' + error;
   }
-  if (!policy.require_acceptance) return undefined;
-  const missing = issues.filter(
+  const work = issues.filter(
     (issue) =>
       // A gate is a wait condition, not work: closing it is its done-when.
       issue.issue_type !== 'gate' &&
       // An event records a change that already happened (bd set-state).
       issue.issue_type !== 'event' &&
-      issue.await_type === undefined &&
-      (typeof issue.acceptance_criteria !== 'string' ||
-        !issue.acceptance_criteria.trim())
+      issue.await_type === undefined
   );
-  if (!missing.length) return undefined;
-  return (
-    'This hub requires acceptance criteria on every new issue. Add a done-when: ' +
-    'bdh create ... --acceptance "<done when>", or acceptance_criteria in the request.'
+  if (
+    policy.require_acceptance &&
+    work.some(
+      (issue) =>
+        typeof issue.acceptance_criteria !== 'string' ||
+        !issue.acceptance_criteria.trim()
+    )
+  )
+    return (
+      'This hub requires acceptance criteria on every new issue. Add a done-when: ' +
+      'bdh create ... --acceptance "<done when>", or acceptance_criteria in the request.'
+    );
+  const projects = policy.projects;
+  if (
+    projects &&
+    work.some(
+      (issue) =>
+        addedLabels(issue).filter((label) => isProject(projects, label))
+          .length !== 1
+    )
+  )
+    return (
+      'Principle 9. Name the project, so the owner and each queue see only their own work: ' +
+      `give every new issue exactly one of ${projects.join(', ')}. ` +
+      "For example bdh create ... -l app,repo:onemore, or -l personal for the owner's own tasks."
+    );
+  return undefined;
+}
+
+/**
+ * @param {string[]} projects
+ * @param {string} label
+ */
+function isProject(projects, label) {
+  return projects.some((project) =>
+    project.endsWith('*')
+      ? label.startsWith(project.slice(0, -1)) &&
+        label.length > project.length - 1
+      : label === project
   );
 }

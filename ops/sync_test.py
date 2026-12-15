@@ -102,7 +102,7 @@ class HubDeployLag(unittest.TestCase):
                 self.assertTrue(ref.startswith(sync.SOURCES))
                 self.assertEqual(create[1], "create")
                 self.assertEqual(create[create.index("--external-ref") + 1], ref)
-                self.assertEqual(create[create.index("--labels") + 1], "ops,beads-hub,needs:host")
+                self.assertEqual(create[create.index("--labels") + 1], "ops,beads-hub,needs:host,repo:beads-hub")
                 self.assertIn("Deferred; the next run retries.", create[create.index("-d") + 1])
                 self.assertEqual(list(sync.hub_deploy_lag(existing, later)), [])
                 existing[ref]["status"] = "closed"
@@ -499,7 +499,7 @@ class Reconcile(unittest.TestCase):
             poll()
             create, = calls
             self.assertEqual(create[1], "create")
-            self.assertEqual(create[create.index("--labels") + 1], "ops,vps-health,needs:host")
+            self.assertEqual(create[create.index("--labels") + 1], "ops,vps-health,needs:host,repo:beads-hub")
             bead.update(description=create[create.index("-d") + 1], external_ref=create[create.index("--external-ref") + 1])
             self.assertIn("disk=91%", bead["description"])
             existing, _ = sync.source_index([bead])
@@ -526,7 +526,7 @@ class Reconcile(unittest.TestCase):
             recurrence = calls[-1]
             self.assertEqual(recurrence[1], "create", "Preserve the previous holder and route a linked incident")
             self.assertNotIn("--assignee", recurrence)
-            self.assertEqual(recurrence[recurrence.index("--labels") + 1], "ops,vps-health,needs:host")
+            self.assertEqual(recurrence[recurrence.index("--labels") + 1], "ops,vps-health,needs:host,repo:beads-hub")
             ref = recurrence[recurrence.index("--external-ref") + 1]
             self.assertTrue(ref.startswith(bead["external_ref"] + ":recurrence:hub-1:"))
             description = recurrence[recurrence.index("-d") + 1]
@@ -572,9 +572,9 @@ class Reconcile(unittest.TestCase):
             for item in sync.sentry(existing):
                 sync.reconcile(item, existing, True)
         self.assertEqual({call[call.index("--external-ref") + 1]: call[call.index("--labels") + 1]
-                          for call in calls}, {"sentry:example-org:42": "app,sentry,dispatch",
-                                              "sentry:example-org:43": "app,sentry,dispatch",
-                                              "sentry:example-org:44": "app,sentry,dispatch"})
+                          for call in calls}, {"sentry:example-org:42": "app,sentry,repo:app,dispatch",
+                                              "sentry:example-org:43": "app,sentry,repo:app,dispatch",
+                                              "sentry:example-org:44": "app,sentry,repo:app,dispatch"})
         self.assertEqual(len(calls), 3)
 
     def test_sentry_text_reaches_the_bead_only_as_quoted_data(self):
@@ -662,6 +662,30 @@ class Reconcile(unittest.TestCase):
     def test_betterstack_closes_on_recovery(self):
         kinds, _ = self.run_with(self.bead(), "recovered", "betterstack:monitor:1")
         self.assertEqual(kinds, [("bdh", "close")])
+
+
+class Project(unittest.TestCase):
+    """The hub refuses a bead without exactly one project label, so every
+    incident ops-sync files names the repo whose queue it belongs in."""
+
+    def test_each_source_names_one_repo(self):
+        with patch.object(sync, "BETTERSTACK_REPOS", {"heartbeat:9": "beads-hub"}):
+            self.assertEqual({ref: sync.project(ref) for ref in (
+                "github:owner/r:pr:7", "github:owner/r:workflow:ci", "vps-health:hel",
+                "beads-hub:deploy-lag:abc", "sentry:example-org:42", "testflight:12",
+                "xcodecloud:run:5", "betterstack:monitor:1", "betterstack:heartbeat:9",
+                "betterstack:heartbeat:9:recurrence:hub-1:m", "betterstack:incident:3")}, {
+                "github:owner/r:pr:7": "r", "github:owner/r:workflow:ci": "r",
+                "vps-health:hel": "beads-hub", "beads-hub:deploy-lag:abc": "beads-hub",
+                "sentry:example-org:42": "app", "testflight:12": "app", "xcodecloud:run:5": "app",
+                "betterstack:monitor:1": "app", "betterstack:heartbeat:9": "beads-hub",
+                "betterstack:heartbeat:9:recurrence:hub-1:m": "beads-hub",
+                "betterstack:incident:3": "app"})
+
+    def test_every_source_ops_sync_creates_has_a_project(self):
+        # A new source must say where its beads go, or the hub refuses them.
+        for source in sync.SOURCES:
+            self.assertTrue(sync.project(source + "x:y:z"), source)
 
 
 class Heartbeat(unittest.TestCase):
