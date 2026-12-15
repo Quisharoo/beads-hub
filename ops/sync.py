@@ -705,6 +705,44 @@ def source_index(rows):
     return existing, conflicts
 
 
+def resume_wait(row, repos, apply):
+    """Merge-only tasks belong to beads-close-merged. Wake only on terminal evidence."""
+    if row.get("status") != "open" or row.get("assignee") or row.get("issue_type") == "gate":
+        return
+    meta = row.get("metadata") or {}
+    repo = meta.get("repo")
+    if repo not in repos or meta.get("recovery"):
+        return
+    keys = [k for k in ("dispatch_run", "verify_pr", "pr") if meta.get(k)]
+    if len(keys) != 1:
+        return
+    key, number = keys[0], str(meta[keys[0]])
+    if not re.fullmatch("[1-9][0-9]*", number):
+        return
+    if apply and "revision" not in row:
+        current = command("bdh", "show", row["id"], "--json")[0]
+        if current.get("metadata") != meta:
+            return
+        if not current.get("revision"):
+            raise ValueError("Missing revision")
+        return resume_wait(current, repos, apply)
+    if key == "dispatch_run":
+        run = command("gh", "run", "view", number, "-R", repo, "--json", "status,conclusion")
+        if run["status"] != "completed" or not run["conclusion"]:
+            return
+        evidence = f"https://github.com/{repo}/actions/runs/{number} completed: {run['conclusion']}"
+    else:
+        state = command("gh", "pr", "view", number, "-R", repo, "--json", "state")["state"]
+        if state != "CLOSED" and not (state == "MERGED" and key == "verify_pr"):
+            return
+        evidence = f"https://github.com/{repo}/pull/{number} {state}. Verify acceptance or repair."
+    print(row["id"], evidence)
+    if apply:
+        command("bdh", "update", row["id"], "--if-revision", str(row["revision"]),
+                "--unset-metadata", key, "--add-label", "dispatch", "--append-notes", evidence,
+                parse=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
@@ -716,8 +754,15 @@ def main():
     configure(config)
     with Path(os.environ.get("OPS_SYNC_LOCK") or Path(__file__).with_name("sync.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        existing, conflicts = source_index(command("bdh", "list", "--all", "--limit", "0", "--json"))
+        rows = command("bdh", "list", "--all", "--limit", "0", "--json")
+        existing, conflicts = source_index(rows)
         errors = len(conflicts)
+        for row in rows:
+            try:
+                resume_wait(row, PR_REPOS, args.apply)
+            except Exception as error:
+                errors += 1
+                print(f"Dispatch {row['id']}: {error}", file=sys.stderr)
         for key in sorted(conflicts):
             print(f"Multiple active records for {key}, skipping only this condition", file=sys.stderr)
         for name, collect in [("Host health", lambda: host_health(config.get("host_health"), existing, datetime.now(timezone.utc))),
