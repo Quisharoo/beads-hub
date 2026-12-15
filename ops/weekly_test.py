@@ -34,7 +34,9 @@ class Evidence(unittest.TestCase):
         def event(key, kind, seconds, actor="host/codex/session"):
             return dict(issue_id=key, event_type=kind, actor=actor, label="queue",
                         created_at=f"2026-12-07T00:00:{seconds:02}Z")
-        events = [event(1, "label_added", 0), event(2, "label_added", 1),
+        # A close before the first claim does not remove a label on reopen.
+        events = [event(1, "label_added", 0), event(1, "closed", 1),
+                  event(2, "label_added", 1),
                   event(2, "label_removed", 2), event(2, "label_added", 3),
                   event(1, "claimed", 4), event(1, "claimed", 6), event(2, "claimed", 9),
                   event(2, "closed", 10), event(1, "closed", 11, "host/shell/s"),

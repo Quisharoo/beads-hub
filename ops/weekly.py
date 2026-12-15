@@ -78,10 +78,8 @@ def dispatch(events, labels, start):
             claimed.add(key)
             if start <= at < start + WEEK:
                 waits.append((at - min(pending[key].values())).total_seconds())
-        elif kind == "closed":
-            pending.pop(key, None)
-            if start <= at < start + WEEK:
-                closures[key] = event["actor"]
+        elif kind == "closed" and start <= at < start + WEEK:
+            closures[key] = event["actor"]
     # Machine-only historical actors cannot distinguish an agent from a person.
     return dict(dispatch_n=len(waits), median_dispatch_seconds=median(waits) if waits else None,
                 shell_closes=sum("/shell/" in a for a in closures.values()),
