@@ -61,6 +61,7 @@ function run(t, issues, env = {}) {
 const task = (id, metadata, issue_type = 'task') => ({
   id,
   issue_type,
+  revision: '123',
   metadata
 });
 
@@ -70,7 +71,7 @@ test('closes a task whose PRs merged, passing positionals after --', (t) => {
     calls,
     'gh pr view --repo org/app --json state -q .state -- 12\n' +
       'gh pr view --repo org/app --json state -q .state -- 13\n' +
-      'bdh close --reason Linked PRs merged: 12,13 (org/app) -- hub-1\n'
+      'bdh close --if-revision 123 --reason Linked PRs merged: 12,13 (org/app) -- hub-1\n'
   );
 });
 
@@ -108,4 +109,18 @@ test('closes only tasks linked to the allowed repositories', (t) => {
   assert.match(calls, /-- hub-1$/m);
   assert.doesNotMatch(calls, /other\/app|hub-2/, SAFE);
   assert.match(calls, /-- hub-3$/m);
+});
+
+test('leaves claims, gates, recovery and main verification to their owners', (t) => {
+  const pr = { pr: '42', repo: 'org/app' };
+  const { calls } = run(t, [
+    { ...task('hub-1', pr), status: 'blocked' },
+    { ...task('hub-2', pr), assignee: 'other' },
+    task('hub-3', { ...pr, verify_pr: '42' }),
+    task('hub-4', { ...pr, dispatch_run: 123 }),
+    task('hub-5', { ...pr, recovery: 'dispatch-recovery:hub-5' }),
+    { ...task('hub-6', pr), status: 'open', revision: '456' }
+  ]);
+  assert.equal(calls.split('gh pr view').length, 2);
+  assert.match(calls, /bdh close --if-revision 456 .* -- hub-6/);
 });

@@ -21,9 +21,11 @@ allowed() {
 bdh list --json --status open,in_progress,blocked --limit 0 2>/dev/null |
   jq -r --arg defaultRepo "${BEADS_DEFAULT_PR_REPO:-}" '
     .[] | select(.issue_type != "gate") | select((.metadata.pr // "") != "")
+    | select((.status // "open") == "open" and (.assignee // "") == "")
+    | select((.metadata | .dispatch_run // .verify_pr // .recovery) == null)
     | (.metadata.repo // $defaultRepo) as $repo | select($repo != "")
-    | [.id, (.metadata.pr | tostring), ($repo | tostring)] | @tsv' |
-  while IFS=$'\t' read -r id prs repo; do
+    | [.id, (.metadata.pr | tostring), ($repo | tostring), (.revision // "")] | @tsv' |
+  while IFS=$'\t' read -r id prs repo revision; do
     if [[ ! $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ || ! $prs =~ ^[0-9]+(,[0-9]+)*$ ||
           ! $repo =~ $repo_name ]] || ! allowed "$repo"; then
       echo "skip $id: metadata.pr must be comma-separated numbers and repo an allowed owner/name" >&2
@@ -39,7 +41,16 @@ bdh list --json --status open,in_progress,blocked --limit 0 2>/dev/null |
       if [[ $dry == --dry-run ]]; then
         echo "would close $id (PRs $prs merged)"
       else
-        bdh close --reason "Linked PRs merged: $prs ($repo)" -- "$id" </dev/null
+        # List responses omit revisions. Re-check ownership and the same PRs before closing.
+        if [[ -z $revision ]]; then
+          revision=$(bdh show "$id" --json | jq -er --arg prs "$prs" --arg repo "$repo" --arg defaultRepo "${BEADS_DEFAULT_PR_REPO:-}" '
+            .[0] | select(.status == "open" and (.assignee // "") == "" and .issue_type != "gate")
+            | select((.metadata.pr | tostring) == $prs and (.metadata.repo // $defaultRepo) == $repo)
+            | select((.metadata | .dispatch_run // .verify_pr // .recovery) == null)
+            | .revision // empty') || continue
+        fi
+        [[ $revision =~ ^-?[0-9]+$ ]] || continue
+        bdh close --if-revision "$revision" --reason "Linked PRs merged: $prs ($repo)" -- "$id" </dev/null
       fi
     elif [[ $dry == --dry-run ]]; then
       echo "keep $id (PR $pr is ${state:-unknown})"
