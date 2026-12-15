@@ -547,15 +547,18 @@ class Reconcile(unittest.TestCase):
             poll()
             self.assertEqual(calls[-1][1], "create", "Manual closure cannot suppress an unchanged outage")
 
-    def test_testflight_fatal_is_dispatched_once_and_production_error_stays_manual(self):
+    def test_fatal_shared_and_regressed_errors_are_dispatched_and_lone_errors_skipped(self):
         fatal = dict(id="42", shortId="APP-42", status="unresolved", level="fatal",
                      userCount=1, title="Fatal hang", lastSeen=sync.CUTOFF)
-        error = dict(fatal, id="43", shortId="APP-43", level="error", userCount=3)
+        shared = dict(fatal, id="43", shortId="APP-43", level="error", userCount=2)
+        regressed = dict(fatal, id="44", shortId="APP-44", level="error", substatus="regressed")
+        lone = dict(fatal, id="45", shortId="APP-45", level="error", substatus="ongoing")
+        warning = dict(fatal, id="46", shortId="APP-46", level="warning", userCount=9)
 
         def request(url, token):
             query = parse_qs(urlparse(url).query)["query"][0]
             if query == "is:unresolved environment:production":
-                return [error], {}
+                return [shared, regressed, lone, warning], {}
             self.assertEqual(query, "is:unresolved environment:testflight level:fatal")
             return [fatal, fatal], {}
 
@@ -568,10 +571,11 @@ class Reconcile(unittest.TestCase):
         with patch.object(sync, "request", request), patch.object(sync.configparser.ConfigParser, "read", read_config):
             for item in sync.sentry(existing):
                 sync.reconcile(item, existing, True)
-        self.assertEqual(len(calls), 2)
         self.assertEqual({call[call.index("--external-ref") + 1]: call[call.index("--labels") + 1]
                           for call in calls}, {"sentry:example-org:42": "app,sentry,dispatch",
-                                              "sentry:example-org:43": "app,sentry"})
+                                              "sentry:example-org:43": "app,sentry,dispatch",
+                                              "sentry:example-org:44": "app,sentry,dispatch"})
+        self.assertEqual(len(calls), 3)
 
     def test_sentry_text_reaches_the_bead_only_as_quoted_data(self):
         # Anyone with the app's public DSN writes Sentry titles.

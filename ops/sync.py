@@ -131,8 +131,12 @@ def sentry(existing):
         level, users = issue.get("level"), int(issue.get("userCount") or 0)
         status = issue["status"]
         active = status == "unresolved"
-        if ref not in existing and (not active or (issue.get("lastSeen") or "")[:10] < CUTOFF
-                                    or not (level == "fatal" or level == "error" and users >= 3)):
+        # Agents take fatal issues, errors reaching a second user, and any error
+        # that came back after a fix. A one-user error that never regressed stays
+        # unowned: dispatch spends Codex credits on each bead.
+        actionable = active and (level == "fatal" or level == "error" and (
+            users >= 2 or issue.get("substatus") == "regressed"))
+        if ref not in existing and (not actionable or (issue.get("lastSeen") or "")[:10] < CUTOFF):
             continue
         issue_id = issue["id"]
         short_id = issue.get("shortId") or ""
@@ -146,7 +150,7 @@ def sentry(existing):
                           f"https://{SENTRY_ORG}.sentry.io/issues/{issue_id}/", details,
                           "the affected build and flow are identified and recovery is verified.",
                           [status, issue.get("substatus"), level, users, int(issue.get("count") or 0) // 5],
-                          dispatch=active and level == "fatal")
+                          dispatch=actionable)
 
 
 def betterstack(existing):
