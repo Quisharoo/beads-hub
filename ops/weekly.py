@@ -121,7 +121,8 @@ def outcomes(repo, prs, commits, bugs):
 
 def collect(start):
     repos = json.loads(CONFIG.read_text())["pr_repos"]
-    labels = json.loads(CONFIG.with_name("policy.json").read_text())["dispatch_labels"]
+    policy = CONFIG.with_name("policy.json")
+    labels = json.loads(policy.read_text()).get("dispatch_labels", []) if policy.exists() else []
     events, bugs = hub(start)
     return dict(**dispatch(events, labels, start),
                 repos={repo: outcomes(repo, *github(repo, start), bugs) for repo in repos})

@@ -57,6 +57,18 @@ class Evidence(unittest.TestCase):
             self.assertEqual(path.read_text().splitlines(), [
                 '{"week": "2026-11-23"}', '{"week": "2026-11-30"}', '{"week": "2026-12-07"}'])
 
+    def test_optional_dispatch_policy_preserves_merge_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(weekly, "CONFIG", Path(tmp) / "ops.json"):
+            weekly.CONFIG.write_text('{"pr_repos":["o/r"]}')
+            with patch.object(weekly, "hub", return_value=([], [])), patch.object(
+                    weekly, "github", return_value=([pr(1)], [])):
+                for policy in [None, '{"require_acceptance":true}']:
+                    if policy:
+                        weekly.CONFIG.with_name("policy.json").write_text(policy)
+                    row = weekly.collect(START)
+                    self.assertIsNone(row["median_dispatch_seconds"])
+                    self.assertEqual(row["repos"]["o/r"]["merged"], 1)
+
     def test_incomplete_search_fails_closed(self):
         with patch.object(weekly, "command", return_value=[
                 {"data": {"search": {"nodes": [], "issueCount": 1}}}]):
