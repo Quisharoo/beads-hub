@@ -48,8 +48,7 @@ const assets = [
   'beads-attribution.py',
   'beads-read.py',
   'beads-agent-setup.js',
-  'beads-task-hook',
-  'beads-close-merged'
+  'beads-task-hook'
 ];
 
 const releaseFiles = [

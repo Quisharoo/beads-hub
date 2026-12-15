@@ -78,9 +78,11 @@ active dependencies. Automation sends JSON and its bearer to
 - `beads-task-hook start` claims the task in `BEADS_TASK` when a session starts,
   for example `BEADS_TASK=hub-abc codex "<prompt>"`. Register it as a
   `SessionStart` hook. It never blocks or fails the session.
-- `beads-close-merged [--dry-run]` closes open tasks whose linked pull requests
-  have all merged. Link one with `bdh update <id> --set-metadata pr=123`, plus
-  `repo` or `BEADS_DEFAULT_PR_REPO`. Run it from one always-on machine.
+- For merge-only acceptance, link with
+  `bdh update <id> --set-metadata pr=123 --set-metadata repo=owner/project`. The
+  hub checks every linked PR (comma-separated numbers) in an allowed repository.
+  Omitted repos use the workflow repository. Use `verify_pr` instead if a
+  follow-up check must run after merge.
 
 ## Caller attribution
 

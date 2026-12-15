@@ -15,18 +15,39 @@ safe to run on main without inputs. For example:
 
 Install `ops/run-latest.sh` as `~/.local/bin/beads-run-latest` and run
 `ops/install-dispatch.sh` in the permanent checkout. Switch launchd only when
-the previous job is idle. The launcher fetches the dispatcher from hub main.
-Install `scripts/beads-close-merged` on one timer host. The synced repositories
-in the hub's ops.json must include repositories that use CI or verification
-waits.
+the previous job is idle. The launcher fetches the dispatcher from hub main. The
+hub's ops-sync timer owns merge retirement, CI and verification waits. Include
+their repositories in `pr_repos` in ops.json. The workflow repository is the
+default for older merge links. Disable the previous client merge timer when
+switching over. Keep its saved configuration for rollback.
 
 The supervisor holds a process lock, claims the current revision, fetches the
 remote default branch and uses a separate worktree for each task. The worker can
 edit and test locally. Its network is disabled. The supervisor handles the
-reported paths, PR, workflow, gate and Beads operations. A host action becomes a
-linked recovery task. Approval stays in the decision inbox.
+reported paths, PR, workflow, gate and Beads operations. Only decisions that
+require the owner go to the inbox.
 
-- Only explicit merge-only reports use metadata.pr. The closer checks all linked
+- For work requiring a host, private media or measurements, add `needs:host`,
+  `needs:media` or `needs:metrics` at intake. These labels restrict execution
+  and never grant access. The checkout worker skips unknown needs too. If a
+  worker discovers missing access, it reports `blocked` with `needs` set to
+  `host`, `media` or `metrics`. An authorized operator can find the original
+  item with `bdh ready --label needs:host` (or its equivalent), claim it and
+  remove the need only after resolving it. No extra task or owner gate is
+  needed.
+- Host health and stalled deployment observations go directly to ops. A held
+  release already has its own incident or decision. The health monitor checks
+  disk, health and backup freshness together. It leaves assigned, blocked and
+  separately recovering work alone.
+- Before spending an attempt on a stuck PR, dispatch checks whether it has
+  already merged or closed. A worker's verified report on a monitored PR or CI
+  job waits for ops-sync (`awaiting_source`). Fresh failure releases the wait
+  without refunding retries. Missing evidence leaves the task open. A green PR
+  requires all required results. Merge alone cannot prove deployment.
+- Publication uses a conventional single-line subject. If a hook or push fails,
+  inspect the linked recovery, preserved worktree and remote before retrying.
+
+- Only explicit merge-only reports use metadata.pr. Ops-sync checks all linked
   PRs and skips blocked or assigned work.
 - verify_pr and dispatch_run suppress dispatch until ops-sync sees the PR settle
   or the run complete. A closed unmerged PR goes back for repair.

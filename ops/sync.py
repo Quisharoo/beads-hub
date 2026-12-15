@@ -265,15 +265,17 @@ def required_checks(repo):
     return names
 
 
+def check_results(pr, required):
+    return {name: (check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
+            for check in pr["statusCheckRollup"]
+            if (name := check.get("name") or check.get("context")) in required}
+
+
 def stuck_reasons(pr, required, now):
     """Why an open PR cannot merge without someone acting, or [] while it is healthy or in motion."""
     if pr["isDraft"]:
         return []
-    checks = {}
-    for check in pr["statusCheckRollup"]:
-        name = check.get("name") or check.get("context")
-        if name in required:
-            checks[name] = (check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
+    checks = check_results(pr, required)
     reasons = []
     if pr["mergeable"] == "CONFLICTING":
         reasons.append("merge conflict with main")
@@ -306,7 +308,10 @@ def pulls(repo, existing):
             details = (f"Branch {pr['headRefName']}, last updated {pr['updatedAt']}. "
                        f"Blocked by: {'; '.join(reasons)}.")
             yield observation(ref, title, "stuck", pr["url"], details, done, reasons)
-        elif ref in tracked and pr["mergeable"] == "MERGEABLE":
+        elif (ref in tracked and pr["mergeable"] == "MERGEABLE" and not pr["isDraft"]
+              and pr["reviewDecision"] != "CHANGES_REQUESTED" and required
+              and all(check_results(pr, required).get(name) in {"SUCCESS", "SKIPPED", "NEUTRAL"}
+                      for name in required)):
             yield observation(ref, title, "unstuck", pr["url"], "Nothing blocks the PR now.", done)
     for ref in tracked - {prefix + str(pr["number"]) for pr in prs}:
         pr = command("gh", "pr", "view", ref.rsplit(":", 1)[-1], "-R", repo, "--json", "state,url,title")
@@ -521,7 +526,7 @@ def host_health(config, existing, now):
         yield observation(ref, f"Restore {config['host']} health and backup freshness",
                           "active" if failures else "recovered", done,
                           "\n".join("> " + failure for failure in failures) or "All checks passed.",
-                          done, dispatch=True)
+                          done)
 
 
 def hub_deploy_lag(existing, now):
@@ -540,7 +545,9 @@ def hub_deploy_lag(existing, now):
                                   "the deployed marker matches beads-hub main.")
         return
     # autodeploy files its own incident while it runs; this watches for it not running.
-    if any((HOME / "services/beads-hub").glob("autodeploy.incident.*")):
+    held = HOME / "services/beads-hub/autodeploy.held"
+    if (held.exists() and held.read_text().strip() == tip) or any(
+            (HOME / "services/beads-hub").glob("autodeploy.incident.*")):
         return
     ref = f"beads-hub:deploy-lag:{tip}"
     if ref in existing:
@@ -614,7 +621,7 @@ def reconcile(item, existing, apply):
     if bead and monitor:
         # A manual close during an outage must not suppress the next poll.
         if state == "recovered":
-            if bead["status"] != "closed":
+            if bead["status"] == "open" and not bead.get("assignee"):
                 print(f"close {bead['id']}: {ref} ({state})")
                 if apply:
                     command("bdh", "close", bead["id"], "--if-revision", str(bead["revision"]),
@@ -622,11 +629,11 @@ def reconcile(item, existing, apply):
             return
         # The gateway forbids clearing another holder. Use a linked recurrence
         # below when dispatch needs a fresh, unassigned task.
-        if bead["status"] == "closed" and not (dispatch and bead.get("assignee")):
+        if bead["status"] == "closed" and not bead.get("assignee"):
             print(f"reopen {bead['id']}: {ref}")
             if apply:
                 command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
-                        "--status", "open", *(("--add-label", "dispatch") if dispatch else ()),
+                        "--status", "open", *(("--add-label", "needs:host") if ref.startswith("vps-health:") else ()),
                         "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
             return
     if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith(("github:", "testflight:", "beads-hub:deploy-lag:")):
@@ -638,13 +645,24 @@ def reconcile(item, existing, apply):
             if apply:
                 command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
                         "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
-        if bead.get("assignee"):
-            print(f"{bead['id']}: cleared; {bead['assignee']} holds it and closes it")
+                current = command("bdh", "show", bead["id"], "--json")[0]
+                if (current.get("metadata") or {}) != meta or current.get("external_ref") != bead.get("external_ref"):
+                    return
+                bead = current
+        if bead["status"] != "open" or bead.get("assignee"):
+            print(f"{bead['id']}: cleared; leave blocked or held work alone")
             return
         print(f"close {bead['id']}: {ref} ({state})")
         if apply:
-            command("bdh", "close", bead["id"], "--reason",
+            command("bdh", "close", bead["id"], "--if-revision", str(bead["revision"]), "--reason",
                     safe(f"ops-sync: {state}. {details.split(chr(10), 1)[0]}", 255), "--json")
+        return
+    if (bead and meta.get("awaiting_source") and not meta.get("recovery") and state in {"failed", "stuck"}
+            and bead["status"] == "open" and not bead.get("assignee")):
+        if apply:
+            command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
+                    "--unset-metadata", "awaiting_source", "--append-notes",
+                    f"Source still {state}. {details}", "--json")
         return
     if noted and not (monitor and bead["status"] == "closed"):
         return
@@ -674,7 +692,9 @@ def reconcile(item, existing, apply):
         area = {"vps-health": "ops", "sentry": "app", "github": "ci", "testflight": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
         label = ("github-pr" if ":pr:" in ref else "github-actions") if source == "github" else source
         if source == "beads-hub":
-            label = "ci-review"
+            label = "beads-hub"
+        if source in {"vps-health", "beads-hub"}:
+            label += ",needs:host"
         if source == "github":
             # A stuck PR's author session is usually gone, so ops-dispatch takes it, in the PR's repo.
             label += f",repo:{ref.split(':')[1].rsplit('/', 1)[-1]}"
@@ -713,26 +733,40 @@ def source_index(rows):
 
 
 def resume_wait(row, repos, apply):
-    """Merge-only tasks belong to beads-close-merged. Wake on terminal evidence or actionable PR failure."""
-    if row.get("status") != "open" or row.get("assignee") or row.get("issue_type") == "gate":
+    """Close merge-only waits or wake dispatch for verification and repair."""
+    if row.get("status") != "open" or row.get("assignee") not in (None, "") or row.get("issue_type") == "gate":
+        return
+    ident = row.get("id")
+    if not isinstance(ident, str) or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", ident):
         return
     meta = row.get("metadata") or {}
-    repo = meta.get("repo")
-    if repo not in repos or meta.get("recovery"):
+    if not isinstance(meta, dict) or meta.get("recovery") is not None:
         return
-    keys = [k for k in ("dispatch_run", "verify_pr", "pr") if meta.get(k)]
+    keys = [k for k in ("dispatch_run", "verify_pr", "pr") if meta.get(k) is not None]
     if len(keys) != 1:
         return
     key, number = keys[0], str(meta[keys[0]])
-    if not re.fullmatch("[1-9][0-9]*", number):
+    repo = meta.get("repo")
+    if repo is None and key == "pr":
+        repo = REPO
+    if (not isinstance(repo, str) or repo not in repos or
+            not re.fullmatch("[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*", repo)):
         return
-    if apply and "revision" not in row:
-        current = command("bdh", "show", row["id"], "--json")[0]
-        if current.get("metadata") != meta:
+    numbers = number.split(",") if key == "pr" else [number]
+    if not all(re.fullmatch("[1-9][0-9]*", n) for n in numbers):
+        return
+
+    # List usually omits revisions. Bind the decision to the same eligible
+    # wait, then let --if-revision guard changes during the GitHub reads.
+    if apply and row.get("revision") in (None, ""):
+        rows = command("bdh", "show", ident, "--json")
+        if len(rows) != 1 or rows[0].get("id") != ident or rows[0].get("metadata") != meta:
             return
-        if not current.get("revision"):
-            raise ValueError("Missing revision")
-        return resume_wait(current, repos, apply)
+        if rows[0].get("revision") in (None, ""):
+            return
+        return resume_wait(rows[0], repos, apply)
+    if apply and not re.fullmatch("-?[0-9]+", str(row.get("revision"))):
+        return
     progress = []
     if key == "dispatch_run":
         run = command("gh", "run", "view", number, "-R", repo, "--json", "status,conclusion")
@@ -742,9 +776,19 @@ def resume_wait(row, repos, apply):
             progress = ["--set-metadata", "dispatch_attempts=0", "--set-metadata", "last_success="+number]
         evidence = f"https://github.com/{repo}/actions/runs/{number} completed: {run['conclusion']}"
     else:
-        pr = command("gh", "pr", "view", number, "-R", repo, "--json",
-                     "state,isDraft,updatedAt,mergeable,reviewDecision,statusCheckRollup")
-        state = pr["state"]
+        fields = "state" if len(numbers) > 1 else "state,isDraft,updatedAt,mergeable,reviewDecision,statusCheckRollup"
+        for linked in numbers:
+            pr = command("gh", "pr", "view", "-R", repo, "--json", fields, "--", linked)
+            state = pr["state"]
+            if len(numbers) > 1 and state != "MERGED":
+                return  # A single repair cannot replace the other linked PRs.
+        if state == "MERGED" and key == "pr":
+            reason = f"Linked PRs merged: {number} ({repo})"
+            print(f"close {ident}: {reason}")
+            if apply:
+                command("bdh", "close", "--if-revision", str(row["revision"]),
+                        "--reason", reason, "--", ident, parse=False)
+            return
         if state == "OPEN" and meta.get("dispatch_owner") == "supervisor":
             reasons = stuck_reasons(pr, required_checks(repo), datetime.now(timezone.utc))
             if not reasons:
