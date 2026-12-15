@@ -186,6 +186,8 @@ test(
     const deferred = run({ FAKE_STATUS: '75' });
     assert.equal(deferred.status, 0);
     assert.match(deferred.stdout, /Deferred/);
+    // The first deferral has no marker to read yet, and that is not an error.
+    assert.doesNotMatch(deferred.stderr, /No such file/);
     assert.equal(log(), `deploy deploy ${sha}\n`);
     assert.equal(run().status, 0);
     assert.equal(log(), `deploy deploy ${sha}\n`);

@@ -164,7 +164,8 @@ case $status in
         land_hook "$consumer" || echo "Could not open the hook PR in $consumer; the next run retries."
       done < "$verify/stale-hooks"
     fi
-    read -r dsha since filed < "$deferred" 2>/dev/null || :
+    # Braces, so 2>/dev/null also covers the redirect when no marker exists yet.
+    { read -r dsha since filed < "$deferred"; } 2>/dev/null || :
     if [[ ${dsha:-} != "$sha" ]]; then since=$(date +%s) filed=; fi
     if [[ -z ${filed:-} ]] && (( $(date +%s) - since >= defer_limit )); then
       incident deferred "Hub auto-deploy of $short deferred for over $((defer_limit / 60)) minutes" \
