@@ -41,7 +41,7 @@ def wait_metadata(repo, kind, number):
     if not re.fullmatch("[1-9][0-9]*", str(number)):
         raise ValueError("Invalid GitHub identifier")
     key = {"merge": "pr", "verify": "verify_pr", "run": "dispatch_run"}[kind]
-    return {"repo": repo, key: str(number), "dispatch_attempts": 0}
+    return {"repo": repo, key: str(number), "dispatch_attempts": 0, "dispatch_owner": "supervisor"}
 
 
 @contextlib.contextmanager
@@ -151,15 +151,51 @@ def repository(row, default):
     return default.split("/")[0] + "/" + name
 
 
-def checkout(repo, ident):
+def repair_target(row, repo):
+    ref = (row.get("external_ref") or "").split(":recurrence:", 1)[0]
+    match = re.fullmatch("github:" + re.escape(repo) + r":pr:([1-9][0-9]*)", ref)
+    if not match:
+        if "github-pr" in row.get("labels", []):
+            raise ValueError("Missing linked PR")
+        return None
+    number = match[1]
+    pr = json.loads(
+        call(
+            "gh",
+            "pr",
+            "view",
+            number,
+            "-R",
+            repo,
+            "--json",
+            "state,author,headRefName,headRefOid,isCrossRepository,baseRefName",
+        )
+    )
+    if pr["state"] != "OPEN":
+        return None
+    branch = pr["headRefName"]
+    if (
+        pr["isCrossRepository"]
+        or pr["author"]["login"] != repo.split("/")[0]
+        or branch in ("main", "master", pr["baseRefName"])
+        or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", branch)
+    ):
+        raise ValueError("Outside repair scope")
+    return number, branch, pr["headRefOid"]
+
+
+def checkout(repo, ident, target=None):
     source = HOME / "code" / repo.split("/")[1]
     remote = call("git", "remote", "get-url", "--push", "origin", cwd=source).removesuffix(".git")
     if remote not in ("https://github.com/" + repo, "git@github.com:" + repo):
         raise ValueError("Unexpected repository")
     root = HOME / "code" / ".dispatch" / repo.split("/")[1] / ident
     root.parent.mkdir(parents=True, exist_ok=True)
-    call("git", "fetch", "-q", "origin", "HEAD", cwd=source)
+    ref = "refs/pull/" + target[0] + "/head" if target else "HEAD"
+    call("git", "fetch", "-q", "origin", ref, cwd=source)
     sha = call("git", "rev-parse", "FETCH_HEAD", cwd=source)
+    if target and sha != target[2]:
+        raise ValueError("PR moved before checkout")
     if root.exists():
         if call("git", "rev-parse", "--show-toplevel", cwd=root) != str(root):
             raise ValueError("Unexpected worktree")
@@ -181,7 +217,7 @@ def publish(row, repo, root, sha, report):
             or not f
             or Path(f).is_absolute()
             or ".." in Path(f).parts
-            or not (root / f).resolve().is_relative_to(root)
+            or not (root / f).resolve().is_relative_to(root.resolve())
             or (root / f).is_dir()
             or any(part.lower() == ".git" or part.startswith(".env") for part in Path(f).parts)
             for f in files
@@ -191,7 +227,8 @@ def publish(row, repo, root, sha, report):
     if call("git", "rev-parse", "HEAD", cwd=root) != sha:
         raise ValueError("Checkout moved")
     title = f"{row['id']} {row['title'][:140]}"
-    branch = "dispatch/" + row["id"] + "-" + sha[:10]
+    target = row.get("repair")
+    branch = target[1] if target else "dispatch/" + row["id"] + "-" + sha[:10]
     call("git", "--literal-pathspecs", "add", "--", *files, cwd=root)
     if set(call("git", "diff", "--cached", "--name-only", cwd=root).splitlines()) != set(files):
         raise ValueError("Staged changes differ from report")
@@ -199,7 +236,11 @@ def publish(row, repo, root, sha, report):
     if call("git", "status", "--porcelain", "--untracked-files=all", cwd=root).count("\n") + 1 != len(files):
         raise ValueError("Unreported changes")
     call("git", "commit", "-m", title, cwd=root)
+    if target and repair_target(row, repo) != target:
+        raise ValueError("Stale PR repair")
     call("git", "push", "origin", "HEAD:refs/heads/" + branch, cwd=root)
+    if target:
+        return target[0]
     url = call(
         "gh",
         "pr",
@@ -281,6 +322,8 @@ def finish(row, repo, root, sha, report, workflow=None):
         number = url.rsplit("/", 1)[1]
         action = "run"
     elif action == "publish":
+        if "github-pr" in row.get("labels", []) and not row.get("repair"):
+            return recover(row, "Original PR closed before publication")
         number = publish(row, repo, root, sha, report)
         action = "merge" if report.get("merge_only") is True else "verify"
     elif action in ("run", "verify"):
@@ -315,15 +358,30 @@ def finish(row, repo, root, sha, report, workflow=None):
 def dispatch(row, default, workflows=None):
     ident = row["id"]
     os.environ.update(BEADS_CALLER="dispatch", BEADS_CALLER_SESSION=uuid.uuid4().hex)
-    call("bdh", "update", ident, "--claim", "--if-revision", str(row["revision"]))
+    # Native claim is already a CAS. It rejects --if-revision and --if-status.
+    claimed = board("update", ident, "--claim")[0]
     try:
-        holder = board("show", ident)[0]["assignee"]
+        holder = claimed["assignee"]
+        current = board("show", ident)[0]
+        if current.get("assignee") != holder or current["status"] != "in_progress":
+            return
+        if not eligible(dict(current, status="open", assignee=None)) or current.get("labels") != row.get(
+            "labels"
+        ):
+            return
+        row = current
         attempts = int((row.get("metadata") or {}).get("dispatch_attempts", 0))
         if attempts >= LIMIT:
             return recover(row, f"Dispatch exhausted {attempts} attempts. Check {ident}.log")
         call("bdh", "update", ident, "--set-metadata", "dispatch_attempts=" + str(attempts + 1))
         repo = repository(row, default)
-        root, sha = checkout(repo, ident)
+        target = repair_target(row, repo)
+        if target:
+            row["repair"] = target
+            row["notes"] = (
+                row.get("notes") or ""
+            ) + f"\nCheckout is PR {target[0]} head. publish updates this PR."
+        root, sha = checkout(repo, ident, target)
         with (LOG / "dispatch.log").open("a") as log:
 
             def event(state):

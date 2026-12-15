@@ -108,11 +108,16 @@ class Lifecycle(unittest.TestCase):
     def test_attempt_cap_is_persistent(self):
         with (
             patch.object(d, "call"),
-            patch.object(d, "board", return_value=[task()]),
+            patch.object(
+                d,
+                "board",
+                return_value=[dict(task(dispatch_attempts=2), assignee="pro", status="in_progress")],
+            ) as board,
             patch.object(d, "recover") as recovery,
             patch.object(d, "work") as worker,
         ):
             d.dispatch(task(dispatch_attempts=2), "org/app")
+            self.assertEqual(board.call_args_list[0].args, ("update", "hub-43", "--claim"))
             recovery.assert_called_once()
             worker.assert_not_called()
 
@@ -214,3 +219,37 @@ class Lifecycle(unittest.TestCase):
                 d.call("sh", str(Path(__file__).with_name("run-latest.sh")), str(clone), "job.sh", "arg"),
                 "current arg",
             )
+
+    def test_source_cannot_close_pending_or_resumed_verification(self):
+        ref = "github:org/app:pr:7"
+        for meta in (dict(verify_pr="7"), dict(dispatch_owner="supervisor")):
+            row = task(**meta)
+            with patch.object(sync, "command", return_value=[row]) as cmd:
+                sync.reconcile(
+                    sync.observation(ref, "task", "merged", "url", "facts", "done"), {ref: row}, True
+                )
+                self.assertEqual(cmd.call_count, 1)
+
+    def test_repair_existing_branch(self):
+        row = dict(task(), external_ref="github:org/app:pr:7")
+        pr = dict(
+            state="OPEN",
+            author=dict(login="org"),
+            headRefName="fix/helper",
+            headRefOid="abc",
+            baseRefName="main",
+            isCrossRepository=False,
+        )
+        with patch.object(d, "call", return_value=json.dumps(pr)):
+            row["repair"] = d.repair_target(row, "org/app")
+        self.assertEqual(row["repair"], ("7", "fix/helper", "abc"))
+        for bad in (dict(isCrossRepository=True), dict(headRefName="main"), dict(author=dict(login="other"))):
+            with (
+                patch.object(d, "call", return_value=json.dumps(dict(pr, **bad))),
+                self.assertRaises(ValueError),
+            ):
+                d.repair_target(row, "org/app")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "call") as cmd:
+            cmd.side_effect = ["abc", "", "helper.py", "", "M helper.py", "", json.dumps(pr), ""]
+            self.assertEqual(d.publish(row, "org/app", Path(tmp), "abc", dict(files=["helper.py"])), "7")
+            self.assertEqual(cmd.call_args.args, ("git", "push", "origin", "HEAD:refs/heads/fix/helper"))
