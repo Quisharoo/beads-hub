@@ -184,8 +184,9 @@ if [[ $mode == deploy && -f $config/enroll.json ]]; then
     exit 1
   }
   "$release/node" "$release/scripts/beads-agent-setup.js" print-cloud-hook > "$stage/expected-hook"
-  # Stale consumers are listed with the expected hook so auto-deploy can land it.
-  rm -f -- "$root/stale-hooks" "$root/expected-hook"
+  # The previous auto-deployer still reads the shared paths during rollout.
+  report=${BEADS_HOOK_REPORT:-$root}
+  rm -f -- "$report/stale-hooks" "$report/expected-hook"
   stale=()
   while IFS= read -r consumer || [[ -n $consumer ]]; do
     [[ $consumer =~ ^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || {
@@ -200,8 +201,8 @@ if [[ $mode == deploy && -f $config/enroll.json ]]; then
     }
   done < "$consumers"
   if (( ${#stale[@]} )); then
-    install -m 600 "$stage/expected-hook" "$root/expected-hook"
-    printf '%s\n' "${stale[@]}" > "$root/stale-hooks"
+    install -m 600 "$stage/expected-hook" "$report/expected-hook"
+    printf '%s\n' "${stale[@]}" > "$report/stale-hooks"
     exit 75
   fi
 fi
