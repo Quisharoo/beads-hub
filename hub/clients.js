@@ -58,7 +58,7 @@ export async function recordClient(
 export async function clientsBehind(directory, current) {
   const all = await seen(directory);
   /** @type {string[]} */
-  let actors = [];
+  let actors;
   try {
     actors = Object.keys(
       JSON.parse(await readFile(join(directory, 'cli.json'), 'utf8'))
