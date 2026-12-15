@@ -2,55 +2,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { notifications } from './admin.js';
 import { enrollment, listenPrivate } from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
-
-test('alerts are opt-in, generic, bounded and independent of provider failures', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'alerts-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  let time = 0;
-  /** @type {{url:string,options?:RequestInit}[]} */
-  const calls = [];
-  const alerts = notifications(
-    dir,
-    'https://hub.example.test:10000/admin',
-    async (url, options) => {
-      calls.push({ url: String(url), options });
-      if (calls.length > 1) throw new Error('offline');
-      return new Response('ok');
-    },
-    () => time
-  );
-  await alerts.notify();
-  assert.equal(calls.length, 0);
-  await alerts.enable();
-  await assert.rejects(alerts.enable());
-  assert.equal((await stat(join(dir, 'ntfy-topic'))).mode & 0o777, 0o600);
-  await Promise.all([alerts.notify(), alerts.notify()]);
-  assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /^https:\/\/ntfy\.sh\/[a-f0-9]{48}$/);
-  assert.equal(calls[0].options?.redirect, 'error');
-  assert.equal(calls[0].options?.body, 'Approval waiting');
-  assert.deepEqual(calls[0].options?.headers, {
-    Cache: 'no',
-    Click: 'https://hub.example.test:10000/admin'
-  });
-  const panel = await alerts.panel();
-  const link = calls[0].url.replace('https:', 'ntfy:');
-  assert(panel.includes(`href="${link}">Subscribe on this phone</a>`));
-  assert.match(panel, /<svg .*<path /);
-  assert(!panel.includes('https://'));
-  time = 60000;
-  await alerts.notify();
-  assert.equal(calls.length, 2);
-  assert.match(await alerts.panel(), /Delivery failed/);
-});
 
 test('owner can deny pending requests and revoke only the reviewed registry version', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'admin-'));
@@ -102,7 +60,7 @@ test('owner can deny pending requests and revoke only the reviewed registry vers
   }
   assert.equal((await fetch(base + '/admin')).status, 404);
   assert.equal((await visit('', 'stranger')).status, 403);
-  assert.equal((await visit('action=enable', 'owner', 'null')).status, 403);
+  assert.equal((await visit('action=deny', 'owner', 'null')).status, 403);
   const digest = randomBytes(32).toString('hex');
   const link = await (
     await fetch(base + '/enroll', { method: 'POST', body: digest })

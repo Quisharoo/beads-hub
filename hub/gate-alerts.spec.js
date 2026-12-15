@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -9,62 +9,37 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gateAlerts } from './gate-alerts.js';
 
-test('one generic alert per newly opened human gate, retried until accepted', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'gates-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  await writeFile(join(directory, 'gateway-token'), 'token\n');
-  /** @type {{id:string,status:string,await_type:string}[]} */
-  let items = [];
-  let ntfy = 200;
-  /** @type {unknown[]} */
-  const pushed = [];
-  const run = () =>
-    gateAlerts({
-      directory,
-      seenFile: join(directory, 'seen.json'),
-      adminUrl: 'https://hub.example.test:10000/admin',
-      send: async (url, options) => {
-        if (!String(url).startsWith('https://ntfy.sh/'))
-          return Response.json({ has_more: false, items });
-        pushed.push(options?.body);
-        return new Response('', { status: ntfy });
-      }
-    });
-  const gate = { id: 'hub-a', status: 'open', await_type: 'human' };
-
-  items = [gate, { id: 'hub-ci', status: 'open', await_type: 'gh:run' }];
-  assert.equal(await run(), 0, 'alerts off');
-  await writeFile(join(directory, 'ntfy-topic'), 'a'.repeat(48));
-  ntfy = 500;
-  await assert.rejects(run(), /ntfy refused/);
-  ntfy = 200;
-  assert.equal(await run(), 1, 'a failed push is retried');
-  assert.equal(await run(), 0, 'no repeat while it stays open');
-  items = [];
-  assert.equal(await run(), 0, 'resolving sends nothing');
-  assert.deepEqual(pushed, ['Decision waiting', 'Decision waiting']);
-});
-
-test('runs when started through a release symlink', async (t) => {
+test('release symlink reports missing inbox config once before contacting core', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'gates-link-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await symlink(
     fileURLToPath(new URL('.', import.meta.url)),
     join(directory, 'current')
   );
-  const run = spawnSync(
-    process.execPath,
-    [join(directory, 'current', 'gate-alerts.js')],
-    { env: {}, encoding: 'utf8' }
-  );
-  assert.match(run.stderr, /Set BEADS_EXPECTED_HOST/);
+  for (const configured of [false, true]) {
+    if (configured) {
+      const config = join(directory, '.config/beads-hub');
+      await mkdir(config, { recursive: true });
+      await writeFile(
+        join(config, 'inbox-app.env'),
+        'INBOX_APP_ID=42\nINBOX_REPO=owner/inbox\n'
+      );
+    }
+    const run = spawnSync(
+      process.execPath,
+      [join(directory, 'current', 'gate-alerts.js')],
+      { env: { HOME: directory }, encoding: 'utf8' }
+    );
+    assert.equal(run.status, 0);
+    assert.equal(run.stderr.trim().split('\n').length, 1);
+    assert.match(run.stderr, /Decision inbox.*inbox-app.env.*inbox-app.pem/);
+  }
 });
 
 test('with the inbox set up, each gate becomes one assigned issue and closing it answers the gate', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'gates-inbox-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await writeFile(join(directory, 'gateway-token'), 'token\n');
-  await writeFile(join(directory, 'ntfy-topic'), 'a'.repeat(48));
   await writeFile(
     join(directory, 'inbox-app.env'),
     'INBOX_APP_ID=42\nINBOX_REPO=owner/inbox\n'
@@ -85,17 +60,16 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   const run = () =>
     gateAlerts({
       directory,
-      seenFile: join(directory, 'seen.json'),
-      adminUrl: 'https://hub.example.test:10000/admin',
+      inboxFile: join(directory, 'inbox.json'),
       resolve: async (id, reason) => {
         resolved.push([id, reason]);
       },
       send: async (url, options) => {
         const u = String(url);
         const method = options?.method ?? 'GET';
-        if (u.startsWith('https://ntfy.sh/')) throw new Error('ntfy used');
-        if (!u.startsWith('https://api.github.com/'))
+        if (u.startsWith('http://127.0.0.1:18131/'))
           return Response.json({ has_more: false, items });
+        assert.ok(u.startsWith('https://api.github.com/'));
         const path = u.slice('https://api.github.com'.length);
         calls.push(method + ' ' + path);
         if (path === '/repos/owner/inbox/installation') {

@@ -11,8 +11,7 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
 - Closing the issue without a comment accepts the recommendation. A comment is
   the answer. Either resolves the gate, appends the decision to the blocked
   beads and labels them `dispatch`, so work resumes with no further message.
-- Agents never ask the owner in chat about work that outlives the session. ntfy
-  is only the fallback when the inbox isn't configured.
+- Agents never ask the owner in chat about work that outlives the session.
 
 ## Why
 
@@ -38,3 +37,8 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
 
 - A decision sat unseen for over a day, or the owner asks an agent "how's it
   going?" to learn something the inbox should have said.
+
+## History
+
+- 2026-12-15 (hub-segw.26) Removed the phone alert fallback at the owner’s
+  request. Missing inbox configuration now logs an error.

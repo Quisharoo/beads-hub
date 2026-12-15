@@ -49,7 +49,7 @@ test('lists registered machines whose last reported client is not the hub’s (h
 });
 
 test('the admin page lists machines behind, escaped', async () => {
-  /** @param {Parameters<typeof administration>[6]} behind */
+  /** @param {Parameters<typeof administration>[5]} behind */
   async function page(behind) {
     let body = '';
     const res = {
@@ -64,7 +64,6 @@ test('the admin page lists machines behind, escaped', async () => {
     await administration(
       '/nonexistent',
       {},
-      /** @type {any} */ ({ panel: async () => '' }),
       () => [],
       () => false,
       async () => [],
