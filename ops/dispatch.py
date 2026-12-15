@@ -35,7 +35,8 @@ EXTERNAL_SOURCES = {"sentry", "betterstack"}
 
 
 def external_input(row):
-    return bool(EXTERNAL_SOURCES.intersection(row.get("labels") or []))
+    source = (row.get("external_ref") or "").partition(":")[0]
+    return source in EXTERNAL_SOURCES or bool(EXTERNAL_SOURCES.intersection(row.get("labels") or []))
 
 
 def review_gate(ident, repo, number):
@@ -187,7 +188,7 @@ def repository(row, default):
     return default.split("/")[0] + "/" + name
 
 
-def repair_target(row, repo):
+def repair_target(row, repo, *, before_push=False):
     ref = (row.get("external_ref") or "").split(":recurrence:", 1)[0]
     match = re.fullmatch("github:" + re.escape(repo) + r":pr:([1-9][0-9]*)", ref)
     repair = (row.get("metadata") or {}).get("repair_pr")
@@ -217,18 +218,12 @@ def repair_target(row, repo):
             raise ValueError("Missing linked PR")
         return None
     number = match[1]
-    pr = json.loads(
-        call(
-            "gh",
-            "pr",
-            "view",
-            number,
-            "-R",
-            repo,
-            "--json",
-            "state,author,headRefName,headRefOid,isCrossRepository,baseRefName",
-        )
-    )
+
+    def view():
+        fields = "state,author,headRefName,headRefOid,isCrossRepository,baseRefName,isDraft"
+        return json.loads(call("gh", "pr", "view", number, "-R", repo, "--json", fields))
+
+    pr = view()
     if pr["state"] != "OPEN":
         # Only the original stuck-PR observation has this exit condition.
         # A separate verification/repair can still be needed after a merge.
@@ -243,7 +238,17 @@ def repair_target(row, repo):
         or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", branch)
     ):
         raise ValueError("Outside repair scope")
-    return number, branch, pr["headRefOid"]
+    target = number, branch, pr["headRefOid"]
+    if before_push:
+        if target != row["repair"]:
+            raise ValueError("Stale PR repair")
+        # A failed check can return a previously approved draft for repair.
+        # The owner's review covered only the old head.
+        if external_input(row) and not pr["isDraft"]:
+            call("gh", "pr", "ready", number, "--undo", "-R", repo)
+            if view() != dict(pr, isDraft=True):
+                raise ValueError("Could not confirm unchanged repair target in draft")
+    return target
 
 
 def checkout(repo, ident, target=None):
@@ -318,7 +323,7 @@ def publish(row, repo, root, sha, report):
     if call("git", "status", "--porcelain", "--untracked-files=all", cwd=root).count("\n") + 1 != len(files):
         raise ValueError("Unreported changes")
     call("git", "commit", "-m", title, cwd=root)
-    if target and repair_target(row, repo) != target:
+    if target and repair_target(row, repo, before_push=True) is None:
         raise ValueError("Stale PR repair")
     call("git", "push", "origin", "HEAD:refs/heads/" + branch, cwd=root)
     if target:

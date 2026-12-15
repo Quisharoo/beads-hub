@@ -88,6 +88,11 @@ class Publication(unittest.TestCase):
                 dispatch.publish(row, "org/app", self.root, self.sha, self.report)
                 self.assertEqual(self.request.read_text().splitlines()[-1], "--draft")
 
+    def test_external_reference_without_source_label_still_opens_draft(self):
+        row = dict(self.row, labels=["dispatch"], external_ref="betterstack:monitor:8:recurrence:2")
+        dispatch.publish(row, "org/app", self.root, self.sha, self.report)
+        self.assertIn("--draft", self.request.read_text().splitlines())
+
     def test_internal_source_opens_ready_pr(self):
         row = dict(self.row, labels=["ci", "github-actions", "dispatch"])
         dispatch.publish(row, "org/app", self.root, self.sha, self.report)

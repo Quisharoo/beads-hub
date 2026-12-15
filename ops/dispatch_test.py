@@ -245,6 +245,40 @@ class Lifecycle(unittest.TestCase):
                 )
                 self.assertEqual(cmd.call_count, 1)
 
+    def test_external_repair_requires_confirmed_draft_before_push(self):
+        target = ("7", "fix/helper", "abc")
+        row = dict(task(repo="org/app", repair_pr="7"), labels=["dispatch", "sentry"], repair=target)
+        pr = dict(state="OPEN", author=dict(login="org"), headRefName=target[1], headRefOid=target[2],
+                  baseRefName="main", isCrossRepository=False, isDraft=False)
+        for changes, allowed in (({}, False), (dict(isDraft=True, headRefOid="def"), False), (dict(isDraft=True), True)):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp:
+                views = iter([pr, dict(pr, **changes)])
+                events = []
+
+                def command(*args, **kwargs):
+                    if args[:2] == ("git", "rev-parse"):
+                        return "abc"
+                    if "--name-only" in args:
+                        return "helper.py"
+                    if args[:3] == ("gh", "pr", "view"):
+                        self.assertIn("isDraft", args[-1])
+                        events.append("view")
+                        return json.dumps(next(views))
+                    if args == ("gh", "pr", "ready", "7", "--undo", "-R", "org/app"):
+                        events.append("draft")
+                    if args[:2] == ("git", "push"):
+                        events.append("push")
+                    return ""
+
+                with patch.object(d, "call", side_effect=command):
+                    args = row, "org/app", Path(tmp), "abc", dict(files=["helper.py"])
+                    if allowed:
+                        self.assertEqual(d.publish(*args), "7")
+                    else:
+                        with self.assertRaises(ValueError):
+                            d.publish(*args)
+                self.assertEqual(events, ["view", "draft", "view"] + (["push"] if allowed else []))
+
     def test_repair_existing_branch(self):
         row = dict(task(), external_ref="github:org/app:pr:7")
         pr = dict(
