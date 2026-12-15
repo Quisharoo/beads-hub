@@ -153,6 +153,6 @@ install -m 644 "$scripts/beads-agent-setup.js" "$bin/beads-agent-setup.mjs"
 install -m 644 "$scripts/beads-attribution.py" "$bin/beads-attribution.py"
 install -m 644 "$scripts/beads-read.py" "$bin/beads-read.py"
 install -m 755 "$stage/bdh" "$bin/bdh"
-install -m 755 "$scripts/beads-task-hook" "$scripts/beads-close-merged" "$bin/"
+install -m 755 "$scripts/beads-task-hook" "$bin/"
 "$bin/bdh" self-check
 printf 'Installed %s/bdh as %s\n' "$bin" "$name"

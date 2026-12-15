@@ -58,7 +58,7 @@ class Lifecycle(unittest.TestCase):
     @patch.object(sync, "required_checks", return_value={"codex-review"})
     def test_pr_handoff(self, required):
         for kind, state, resume in [
-            ("merge", "MERGED", False),
+            ("merge", "MERGED", True),
             ("merge", "OPEN", False),
             ("merge", "CLOSED", True),
             ("verify", "MERGED", True),

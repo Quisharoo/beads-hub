@@ -1,0 +1,110 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import dispatch
+
+
+class PublicationSubject(unittest.TestCase):
+    def test_normalizes_task_titles(self):
+        for title, expected in [
+            ("Fix the helper.", "Fix the helper"),
+            ("  API\r\n\tRETRY\x00now. . ", "API RETRY now"),
+            ("feat(ui): Test…", "feat(ui): Test…"),
+            ("\n . .  ", ""),
+        ]:
+            with self.subTest(title=title):
+                row = dict(id="hub-43.1", title=title)
+                self.assertEqual(
+                    dispatch.publication_subject(row), f"chore: dispatch hub-43.1 {expected}".rstrip()
+                )
+
+    def test_header_budget_in_utf16_units(self):
+        prefix = "chore: dispatch hub-43 "
+        room = 100 - len(prefix)
+        for title, expected in [
+            ("x" * room + "extra", "x" * room),
+            ("x" * (room - 2) + ". more", "x" * (room - 2)),
+            ("x" * (room - 2) + "🙂more", "x" * (room - 2) + "🙂"),
+            ("x" * (room - 1) + "🙂more", "x" * (room - 1)),
+            ("🙂" * 100, "🙂" * (room // 2)),
+        ]:
+            with self.subTest(title=title):
+                subject = dispatch.publication_subject(dict(id="hub-43", title=title))
+                self.assertEqual(subject, prefix + expected)
+
+    def test_never_truncates_task_id(self):
+        row = dict(id="hub-" + "a" * 100, title="Fix the helper")
+        with self.assertRaisesRegex(ValueError, "Task ID"):
+            dispatch.publication_subject(row)
+
+
+class Publication(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        self.root = home / "checkout"
+        self.origin = home / "origin.git"
+        self.request = home / "request"
+        env = dict(
+            HOME=str(home),
+            PATH=f"{home}:{os.environ['PATH']}",
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_ALLOW_PROTOCOL="file",
+        )
+        environment = patch.dict(os.environ, env, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+        gh = home / "gh"
+        gh.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/request"\necho https://github.com/org/app/pull/42\n'
+        )
+        gh.chmod(0o755)
+        dispatch.call("git", "init", "-q", "--bare", str(self.origin))
+        dispatch.call("git", "init", "-q", str(self.root))
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.com")
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("commit", "-q", "--allow-empty", "-m", "chore: initial")
+        self.sha = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "--detach", self.sha)
+        (self.root / "example.txt").write_text("new content\n")
+        self.row = dict(id="hub-43", title="Fix the helper.")
+        self.report = dict(files=["example.txt"], summary="Verified the helper")
+
+    def git(self, *args):
+        return dispatch.call("git", *args, cwd=self.root)
+
+    def test_pushes_commit_and_opens_pr(self):
+        number = dispatch.publish(self.row, "org/app", self.root, self.sha, self.report)
+        self.assertEqual(number, "42")
+        branch = "dispatch/hub-43-" + self.sha[:10]
+        subject = "chore: dispatch hub-43 Fix the helper"
+        self.assertEqual(self.git("log", "-1", "--format=%B"), subject)
+        self.assertEqual(self.git("rev-parse", "HEAD^"), self.sha)
+        pushed = dispatch.call("git", "rev-parse", branch, cwd=self.origin)
+        self.assertEqual(pushed, self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.git("show", "HEAD:example.txt"), "new content")
+        self.assertEqual(
+            self.request.read_text().splitlines(),
+            ["pr", "create", "-R", "org/app", "--head", branch, "--title", subject,
+             "--body", self.report["summary"]],
+        )
+
+    def test_rejected_commit_preserves_staged_work_without_publishing(self):
+        hook = self.root / ".git/hooks/commit-msg"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            dispatch.publish(self.row, "org/app", self.root, self.sha, self.report)
+        self.assertEqual(failure.exception.cmd[:2], ("git", "commit"))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.sha)
+        self.assertEqual(self.git("show", ":example.txt"), "new content")
+        self.assertEqual(self.git("status", "--porcelain"), "A  example.txt")
+        self.assertEqual(dispatch.call("git", "for-each-ref", cwd=self.origin), "")
+        self.assertFalse(self.request.exists())

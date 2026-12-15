@@ -23,7 +23,7 @@ if [[ $mode == --dry-run ]]; then
   echo "Verify bd archive, disable bd usage metrics, reuse or request owner approval, connect and test one ready read."
   echo "$config/{enrolling.token,<machine>.gateway.token} and temporary staging directory"
   echo "$client/{.beads,.git} and bd user metrics preference"
-  echo "$bin/{bdh,bd-hub,beads-agent-setup.mjs,beads-attribution.py,beads-read.py,beads-task-hook,beads-close-merged}"
+  echo "$bin/{bdh,bd-hub,beads-agent-setup.mjs,beads-attribution.py,beads-read.py,beads-task-hook}"
 fi
 missing=
 for tool in curl python3 node tar; do

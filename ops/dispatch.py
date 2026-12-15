@@ -29,11 +29,17 @@ def board(*args):
 
 def eligible(row):
     meta = row.get("metadata") or {}
+    # This worker has only a local checkout. Leave specialist work ready
+    # for its operator, even if an old task also has a dispatch label.
+    labels = row.get("labels") or []
     return (
-        row.get("status") == "open"
+        not any(label.startswith("needs:") and label != "needs:repo" for label in labels)
+        and "vps-health" not in labels
+        and not (row.get("external_ref") or "").startswith(("vps-health:", "beads-hub:deploy-lag:"))
+        and row.get("status") == "open"
         and not row.get("assignee")
         and row.get("issue_type") != "gate"
-        and not any(meta.get(k) for k in ("pr", "verify_pr", "dispatch_run", "recovery"))
+        and not any(meta.get(k) for k in ("pr", "verify_pr", "dispatch_run", "recovery", "awaiting_source"))
     )
 
 
@@ -81,6 +87,7 @@ not_reproduced (valid negative bug check), blocked (including host work), or gat
 For gate include "gate" with kind task, what, when_where, steps (list), done_when, or kind decision
 with authority (money, permission, voice, taste, irreversible_risk), question, why, you_do (steps
 or "nothing, just decide"), options (list of label and outcome with exactly one recommended:true).
+For missing technical access use blocked with "needs":"host", "metrics" or "media".
 Only escalate owner actions. Keep technical evidence in details (list).
 For publish set "merge_only":true ONLY if merge itself completes all acceptance criteria;
 otherwise the supervisor resumes verification after merge. For verified follow-up use
@@ -197,6 +204,10 @@ def repair_target(row, repo):
         )
     )
     if pr["state"] != "OPEN":
+        # Only the original stuck-PR observation has this exit condition.
+        # A separate verification/repair can still be needed after a merge.
+        if pr["state"] in ("CLOSED", "MERGED") and not repair and not (row.get("metadata") or {}).get("dispatch_owner"):
+            row["settled"] = True
         return None
     branch = pr["headRefName"]
     if (
@@ -240,6 +251,18 @@ def checkout(repo, ident, target=None):
     return root, sha
 
 
+def publication_subject(row):
+    prefix = f"chore: dispatch {row['id']}"
+    # Commitlint measures the whole header in JavaScript UTF-16 code units.
+    remaining = 100 * 2 - len(prefix.encode("utf-16-le"))
+    if remaining < 0:
+        raise ValueError("Task ID exceeds commit header limit")
+    title = re.sub(r"[\s\x00\ufeff]+", " ", row["title"]).strip()
+    # Drop a partial surrogate pair at the cutoff, then trim any exposed period.
+    suffix = (" " + title).encode("utf-16-le")[:remaining].decode("utf-16-le", errors="ignore")
+    return prefix + suffix.rstrip(" .")
+
+
 def publish(row, repo, root, sha, report):
     files = report["files"]
     if (
@@ -259,7 +282,7 @@ def publish(row, repo, root, sha, report):
         raise ValueError("Invalid publication paths")
     if call("git", "rev-parse", "HEAD", cwd=root) != sha:
         raise ValueError("Checkout moved")
-    title = f"{row['id']} {row['title'][:140]}"
+    title = publication_subject(row)
     target = row.get("repair")
     branch = target[1] if target else "dispatch/" + row["id"] + "-" + sha[:10]
     call("git", "--literal-pathspecs", "add", "--", *files, cwd=root)
@@ -329,6 +352,12 @@ def recover(row, reason):
     )
 
 
+def observed(row):
+    ref = row.get("external_ref") or ""
+    return (ref.startswith("github:") and ":late:" not in ref
+            and bool({"github-actions", "github-pr"}.intersection(row.get("labels") or [])))
+
+
 def finish(row, repo, root, sha, report, workflow=None):
     ident = row["id"]
     action = report["action"]
@@ -337,6 +366,10 @@ def finish(row, repo, root, sha, report, workflow=None):
         raise ValueError("Evidence required")
     if action != "publish" and action != "blocked" and call("git", "status", "--porcelain", cwd=root):
         return recover(row, "Unpublished changes: " + note)
+    if action == "blocked" and report.get("needs") in ("host", "metrics", "media"):
+        # Route the original task once. The publisher preserves any dirty tree.
+        return call("bdh", "update", ident, "--add-label", "ops", "--add-label",
+                    "needs:" + report["needs"], "--append-notes", note)
     if action == "gate":
         call(
             "bdh", "gate", "create", "--type=human", "--blocks", ident, "--reason", json.dumps(report["gate"])
@@ -357,8 +390,17 @@ def finish(row, repo, root, sha, report, workflow=None):
     elif action == "publish":
         if "github-pr" in row.get("labels", []) and not row.get("repair") and not row.get("late_diff"):
             return recover(row, "Original PR closed before publication")
-        number = publish(row, repo, root, sha, report)
-        action = "merge" if report.get("merge_only") is True else "verify"
+        try:
+            number = publish(row, repo, root, sha, report)
+        except (ValueError, subprocess.SubprocessError, OSError) as exc:
+            # Do not expose command arguments or replay a possibly successful push.
+            step = type(exc).__name__
+            if isinstance(exc, subprocess.CalledProcessError) and isinstance(exc.cmd, (list, tuple)):
+                step = " ".join(exc.cmd[:2]) + f" exited {exc.returncode}"
+            report["action"] = "blocked"
+            return recover(row, f"Publication stopped at {step}. Inspect {root} and remote branch/PR "
+                                f"before retrying. Check hooks and staged files. {note}")
+        action = "merge" if report.get("merge_only") is True and not observed(row) else "verify"
     elif action in ("run", "verify"):
         number = report["number"]
         wait_metadata(repo, action, number)
@@ -373,6 +415,10 @@ def finish(row, repo, root, sha, report, workflow=None):
             "status" if action == "run" else "state",
         )
     elif action == "verified" or (action == "not_reproduced" and row.get("issue_type") == "bug"):
+        if observed(row):
+            # The next independent observation decides: retire, wait or retry.
+            return call("bdh", "update", ident, "--set-metadata", "awaiting_source=true",
+                        "--unset-metadata", "dispatch_owner", "--append-notes", f"{action} at {sha}: {note}")
         return call("bdh", "close", ident, "--reason", f"{action} at {sha}: {note}")
     else:
         raise ValueError("Unknown handoff")
@@ -406,15 +452,26 @@ def dispatch(row, default, workflows=None):
         attempts = int((row.get("metadata") or {}).get("dispatch_attempts", 0))
         if attempts >= LIMIT:
             return recover(row, f"Dispatch exhausted {attempts} attempts. Check {ident}.log")
+        try:
+            repo = repository(row, default)
+            target = repair_target(row, repo)
+        except (ValueError, KeyError, subprocess.SubprocessError, OSError):
+            # Preserve the retry bound even when a provider fails before checkout.
+            call("bdh", "update", ident, "--set-metadata", "dispatch_attempts=" + str(attempts + 1),
+                 "--append-notes", "Dispatch could not verify the repository or PR repair target.")
+            raise
+        if row.get("settled") and observed(row):
+            return  # sync.pulls will confirm and retire it without a model turn.
         call("bdh", "update", ident, "--set-metadata", "dispatch_attempts=" + str(attempts + 1))
-        repo = repository(row, default)
-        target = repair_target(row, repo)
         if target:
             row["repair"] = target
             row["notes"] = (
                 row.get("notes") or ""
             ) + f"\nCheckout is PR {target[0]} head. publish updates this PR."
-        root, sha = checkout(repo, ident, target)
+        try:
+            root, sha = checkout(repo, ident, target)
+        except ValueError as exc:
+            return recover(row, f"{exc}. Inspect the preserved checkout before resuming {ident}.")
         with (LOG / "dispatch.log").open("a") as log:
 
             def event(state):
