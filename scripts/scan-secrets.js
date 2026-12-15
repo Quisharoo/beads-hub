@@ -1,27 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { isIPv4 } from 'node:net';
 import process from 'node:process';
-
-/** @type {Array<[string, RegExp]>} */
-const RULES = [
-  ['tailnet DNS name', /\b(?:[a-z\d-]+\.)+ts\.net\b/i],
-  ['GitHub owner ID', /\bBEADS_GITHUB_OWNER_ID\s*=\s*['"]?\d+/],
-  ['private key', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
-  [
-    'provider token',
-    /\b(?:gh[pousr]_[a-z\d]{30,}|github_pat_[a-z\d_]{22,}|xox[baprs]-[a-z\d-]{10,}|sk-(?:proj-)?[a-z\d_-]{24,})\b/i
-  ],
-  ['raw 32-byte secret', /^\s*[a-f\d]{64}\s*$/i]
-];
+import { FIX, violation } from './secret-rules.js';
 
 const PRIVATE_CONFIG =
   /(?:^|\/)(?:deploy\.env|hub\.env|core-tokens|cli\.json|gateway-token|github-client-secret|oauth-signing-key|[^/]+\.(?:token|secret))$/;
-const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
-const LOCAL_ADDRESSES = new Set(['127.0.0.1', '0.0.0.0']);
-const CREDENTIAL_ASSIGNMENT =
-  /^\s*(?:export\s+)?(?:[A-Z\d_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|SIGNING_KEY|CLIENT_ID))\s*=\s*['"]?([^'"\s#]+)/;
-const PLACEHOLDER = /^(?:REPLACE[_-]|YOUR[_-]|<|\$)/i;
 
 const root = execFileSync('git', ['rev-parse', '--show-toplevel'], {
   encoding: 'utf8'
@@ -57,17 +40,7 @@ for (const path of new Set(paths)) {
 
   const lines = content.toString('utf8').split('\n');
   for (const [index, line] of lines.entries()) {
-    const assignment = line.match(CREDENTIAL_ASSIGNMENT);
-    const rule =
-      RULES.find(([, pattern]) => pattern.test(line))?.[0] ??
-      ([...line.matchAll(IPV4)].some(
-        ([value]) => isIPv4(value) && !LOCAL_ADDRESSES.has(value)
-      )
-        ? 'IPv4 address'
-        : undefined) ??
-      (assignment && !PLACEHOLDER.test(assignment[1])
-        ? 'credential assignment'
-        : undefined);
+    const rule = violation(line);
     if (rule) {
       console.error(`${path}:${index + 1}: ${rule}`);
       violations++;
@@ -75,6 +48,7 @@ for (const path of new Set(paths)) {
   }
 }
 if (violations) {
+  console.error(FIX);
   process.exitCode = 1;
 } else {
   console.log('Secret and host identifier scan passed.');

@@ -9,8 +9,11 @@
   under `hub/`.
 - Keep the core Beads and Dolt listeners on loopback. Preserve per-client
   permissions and attribution at the gateways and keep public ingress opt-in.
-- Keep credentials and host-specific identifiers in operator-owned
-  configuration. Use placeholders in repository examples.
+- Keep credentials, addresses (IPs, tailnet names) and home directory paths in
+  operator-owned configuration. Use placeholders in repository examples.
+  `scripts/secret-rules.js` owns the list. It checks tracked files and, on every
+  PR, the title, body and commit messages. Machine nicknames such as hel are
+  fine.
 - Use ECMAScript modules and JSDoc types for JavaScript. Test gateway and
   release behavior with Node's test runner.
 - Run `npm run setup` and `npm run all` before handoff. The aggregate check
