@@ -605,8 +605,8 @@ def reconcile(item, existing, apply):
     matches = re.findall(r"\[ops-sync ([a-f0-9]{16}) (\w+)\]",
                          (bead or {}).get("description", "") + "\n" + ((bead or {}).get("notes") or ""))
     noted = bool(matches) and (matches[-1][0] == marker or state in CLEARED and matches[-1][1] in CLEARED)
-    if bead and ref.startswith(("betterstack:", "vps-health:")):
-        # Keep the latest historical recurrence as the permanent monitor bead.
+    monitor = ref.startswith(("betterstack:", "vps-health:"))
+    if bead and monitor:
         # A manual close during an outage must not suppress the next poll.
         if state == "recovered":
             if bead["status"] != "closed":
@@ -615,11 +615,13 @@ def reconcile(item, existing, apply):
                     command("bdh", "close", bead["id"], "--if-revision", str(bead["revision"]),
                             "--reason", safe(f"Monitor recovered. {details}", 255), "--json")
             return
-        if bead["status"] == "closed":
+        # The gateway forbids clearing another holder. Use a linked recurrence
+        # below when dispatch needs a fresh, unassigned task.
+        if bead["status"] == "closed" and not (dispatch and bead.get("assignee")):
             print(f"reopen {bead['id']}: {ref}")
             if apply:
                 command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
-                        "--status", "open", *(("--assignee", "", "--add-label", "dispatch") if dispatch else ()),
+                        "--status", "open", *(("--add-label", "dispatch") if dispatch else ()),
                         "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
             return
     if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith(("github:", "beads-hub:deploy-lag:")):
@@ -637,7 +639,7 @@ def reconcile(item, existing, apply):
             command("bdh", "close", bead["id"], "--reason",
                     safe(f"ops-sync: {state}. {details.split(chr(10), 1)[0]}", 255), "--json")
         return
-    if noted:
+    if noted and not (monitor and bead["status"] == "closed"):
         return
     if bead and bead["status"] == "closed":
         if state not in CLEARED | {"resolved", "ignored"}:
@@ -647,7 +649,7 @@ def reconcile(item, existing, apply):
                 if datetime.fromisoformat(run_updated.replace("Z", "+00:00")) <= datetime.fromisoformat(
                         bead["closed_at"].replace("Z", "+00:00")):
                     return
-            elif not matches or matches[-1][1] not in CLEARED | {"resolved", "ignored"}:
+            elif not monitor and (not matches or matches[-1][1] not in CLEARED | {"resolved", "ignored"}):
                 return
             # Keep a closed task closed. A confirmed recurrence gets a linked reference.
             ref = f"{ref}:recurrence:{bead['id']}:{marker}"
