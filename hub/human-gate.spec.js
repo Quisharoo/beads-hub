@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parseGate, renderGate } from './human-gate.js';
+import { resolveWithBdh } from './inbox.js';
+import { refusal } from './policy.js';
+
+const task = {
+  kind: 'task',
+  what: 'Sign in.',
+  when_where: 'On your laptop, about 2 minutes',
+  steps: ['Open Settings.', 'Choose Sign in.'],
+  done_when: 'Your name appears.'
+};
+const decision = {
+  kind: 'decision',
+  authority: 'money',
+  question: 'Renew?',
+  why: 'Access ends tomorrow.',
+  you_do: 'nothing, just decide',
+  options: [
+    { label: 'Stop', outcome: 'Access ends.', recommended: true },
+    { label: 'Renew', outcome: 'We pay €10.' }
+  ]
+};
+
+/** @param {unknown} ask */
+const issue = (ask) => ({
+  issue_type: 'gate',
+  await_type: 'human',
+  description: 'Ad-hoc gate blocking hub-x\n\nReason: ' + JSON.stringify(ask)
+});
+/** @param {unknown} ask */
+const reject = (ask) =>
+  refusal({ require_acceptance: false }, 'issues.create', issue(ask)) ?? '';
+
+test('every required field is named, even with optional acceptance policy off', () => {
+  for (const ask of [task, decision]) {
+    assert.equal(reject(ask), '');
+    for (const key of Object.keys(ask)) {
+      assert.ok(reject({ ...ask, [key]: undefined }).includes(key), key);
+    }
+    assert.match(reject({ ...ask, on_close: 'ignore' }), /on_close/);
+  }
+  assert.match(
+    reject({ ...decision, authority: 'sequencing' }),
+    /Decide ordering.*task/
+  );
+  assert.match(reject({ ...decision, question: 'Read hub-abc?' }), /question/);
+  assert.match(
+    reject({
+      ...decision,
+      options: decision.options.map((c) => ({ ...c, outcome: '' }))
+    }),
+    /outcome/
+  );
+  for (const recommended of [true, false])
+    assert.match(
+      reject({
+        ...decision,
+        options: decision.options.map((c) => ({ ...c, recommended }))
+      }),
+      /exactly one/
+    );
+  assert.match(reject({ ...task, options: decision.options }), /options/);
+  assert.match(reject({ ...task, steps: [' '] }), /steps/);
+  const bad = issue('free text');
+  assert.match(
+    refusal({ require_acceptance: true }, 'issues.batchCreate', {
+      items: [bad]
+    }) ?? '',
+    /kind|object/i
+  );
+  assert.match(
+    refusal({ require_acceptance: true }, 'issues.batchApply', {
+      items: [{ create: bad }]
+    }) ?? '',
+    /kind|object/i
+  );
+});
+
+test('phone templates put the action first and evidence last', () => {
+  for (const input of [task, decision]) {
+    const ask = parseGate(
+      issue({ ...input, details: ['hub-reference'] }).description
+    ).data;
+    assert.ok(ask);
+    const { title, body, answer } = renderGate('hub-x', ask);
+    assert.ok(body.startsWith(title));
+    assert.ok(
+      body.endsWith(
+        '### Details\n\nhub-reference\n\nWaiting work: `hub-x`\n\nBeads gate: `hub-x`'
+      )
+    );
+    if (ask.kind === 'task') {
+      assert.match(
+        body,
+        /laptop.*1\. Open Settings\.\n2\. Choose Sign in\..*Done when.*Your name appears.*Close when done/s
+      );
+      assert.doesNotMatch(body, /recommended|Options/);
+      assert.match(answer, /Verify.*Your name appears/);
+    } else {
+      assert.match(
+        body,
+        /Why.*Access ends tomorrow.*Just decide.*Stop \(recommended\).*Access ends.*Renew.*pay €10.*Close without commenting to choose “Stop”/s
+      );
+      assert.match(answer, /Stop.*Access ends/);
+    }
+  }
+});
+
+test('queue the verification before unblocking and leave the gate open on dispatch failure', async () => {
+  /** @type {string[][]} */
+  const calls = [];
+  const stdout = JSON.stringify([
+    {
+      dependents: [
+        { id: 'hub-work', dependency_type: 'blocks' },
+        { id: 'hub-other', dependency_type: 'related' }
+      ]
+    }
+  ]);
+  const reason = 'Verify in the system';
+  await resolveWithBdh('hub-g', reason, async (...args) => {
+    calls.push(args);
+    return { stdout };
+  });
+  assert.deepEqual(calls.slice(1), [
+    [
+      'update',
+      'hub-work',
+      '--add-label',
+      'dispatch',
+      '--append-notes',
+      'Inbox hub-g: ' + reason
+    ],
+    ['gate', 'resolve', 'hub-g', '--reason', reason]
+  ]);
+  await assert.rejects(
+    resolveWithBdh('hub-g', reason, async (...args) => {
+      if (args[0] === 'update') throw new Error('dispatch unavailable');
+      assert.equal(args[0], 'show');
+      return { stdout };
+    }),
+    /dispatch unavailable/
+  );
+});

@@ -8,7 +8,7 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
   `hub/inbox.js` opens one issue per open gate in the private `Quisharoo/inbox`
   repo, assigned to the owner, as the Quisharoo Agents app, so GitHub mobile
   pushes it.
-- Closing the issue without a comment accepts the recommendation. A comment is
+- Closing a decision without a comment accepts the recommendation. A comment is
   the answer. Either resolves the gate, appends the decision to the blocked
   beads and labels them `dispatch`, so work resumes with no further message.
 - Agents never ask the owner in chat about work that outlives the session.
@@ -23,7 +23,8 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
 
 ## Consequences
 
-- Each ask must carry a recommendation, since silence accepts it.
+- Each decision carries one recommendation. A task carries steps and a
+  completion check. Closing a task queues an agent to verify the result.
 - The app's private key lives only on hel (`~/.config/beads-hub/inbox-app.pem`,
   mode 600).
 

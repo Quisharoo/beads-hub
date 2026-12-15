@@ -96,7 +96,8 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
         if (method === 'POST') {
           const body = JSON.parse(String(options?.body));
           assert.deepEqual(body.assignees, ['owner']);
-          assert.match(body.title, /^approval: deploy/);
+          if (issues.length < 3) assert.match(body.title, /^approval: deploy/);
+          else assert.match(body.body, /Close when done/);
           assert.match(body.body, /Beads gate: `hub-g\d`/);
           issues.push({ state: 'open', comments: [] });
           return Response.json({ number: issues.length });
@@ -151,4 +152,22 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   await run();
   assert.equal(issues[2].state, 'closed');
   assert.equal(resolved.length, 2);
+  items = [
+    {
+      ...gate,
+      id: 'hub-g4',
+      description: JSON.stringify({
+        kind: 'task',
+        what: 'Sign in.',
+        when_where: 'Laptop, 2 minutes',
+        steps: ['Open Settings.'],
+        done_when: 'Name appears.'
+      })
+    }
+  ];
+  await run();
+  issues[3].state = 'closed';
+  issues[3].comments.push({ body: 'Finished', user: { type: 'User' } });
+  await run();
+  assert.match(resolved[2][1], /Verify in the system.*Name appears.*Finished/);
 });

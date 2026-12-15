@@ -629,10 +629,12 @@ Put `inbox-app.env` (`INBOX_APP_ID`, `INBOX_REPO=owner/repo`, optional
 `INBOX_ASSIGNEE`) and the GitHub App's `inbox-app.pem` (mode 600) in the
 configuration directory. The App needs issues read/write on that repo. Each open
 human gate then becomes one issue assigned to the owner, opened by the App so
-GitHub notifies them. Closing the issue with no comment accepts the
-recommendation; a comment before closing is the answer. Either resolves the gate
-through this host's `bdh`. A gate resolved in Beads closes its issue. Tokens are
-minted per run, scoped to the inbox repo and issues.
+GitHub notifies them. Pass
+[task or decision JSON](../hub/conventions.md.example) as the reason. Closing a
+task queues verification. Closing a decision accepts the recommended option
+unless the owner comments first. Either resolves the gate through this host's
+`bdh`. A gate resolved in Beads closes its issue. Tokens are minted per run,
+scoped to the inbox repo and issues.
 
 `beads-hub-gate-alerts.timer` syncs open gates every 20 seconds. Without inbox
 configuration it logs the required files and sends nothing. Check

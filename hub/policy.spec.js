@@ -58,7 +58,7 @@ test('acceptance is required on every create envelope when enabled', () => {
     undefined
   );
   assert.equal(
-    refusal(on, 'issues.create', { title: 'g', await_type: 'human' }),
+    refusal(on, 'issues.create', { title: 'g', await_type: 'timer' }),
     undefined
   );
   // bd set-state records each change as a closed event bead under its subject.

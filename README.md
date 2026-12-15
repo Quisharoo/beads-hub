@@ -20,7 +20,7 @@ the checkout at a local database. See the [client guide](docs/client.md).
 - The CLI gateway [rejects attempts to release another session's claim](hub/cli.spec.js).
 - The tools gateway [attributes claims and comments to the registered client](hub/gateway.spec.js).
 - With `require_acceptance` enabled, the hub [rejects new tasks without acceptance criteria](hub/policy.spec.js).
-- The [decision inbox](hub/gate-alerts.spec.js) opens one GitHub issue per human gate. Closing it without a comment accepts the recommendation.
+- The [decision inbox](hub/gate-alerts.spec.js) opens one GitHub issue per human gate. Closing reports a task done for verification or, on a decision without a comment, accepts the recommendation.
 
 The [runbook](docs/beads-hub.md) covers ports, deploys, backups and recovery.
 

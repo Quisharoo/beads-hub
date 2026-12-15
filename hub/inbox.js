@@ -1,12 +1,13 @@
 // Decision inbox: each open human gate becomes a GitHub issue assigned to the
 // owner, opened by a GitHub App so the owner is notified. Closing the issue
-// answers the gate: no comment accepts the recommendation, a comment answers it.
+// reports task completion or answers a decision.
 import { execFile } from 'node:child_process';
 import { createSign } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { parseGate, renderGate } from './human-gate.js';
 
 const api = 'https://api.github.com';
 const accepted =
@@ -14,6 +15,7 @@ const accepted =
 
 /**
  * Read the inbox configuration, or null when the inbox is not set up.
+ *
  * @param {string} directory
  */
 export async function inboxConfig(directory) {
@@ -118,12 +120,16 @@ async function github(send, method, path, auth, body) {
 
 /**
  * Resolve a gate through the hub client, as this host's identity.
+ *
  * @param {string} id
  * @param {string} reason
+ * @param {(...args:string[])=>Promise<{stdout:string}>} [run]
  */
-async function resolveWithBdh(id, reason) {
-  const run = (/** @type {string[]} */ ...args) =>
-    promisify(execFile)('bdh', args, { timeout: 30000 });
+export async function resolveWithBdh(
+  id,
+  reason,
+  run = (...args) => promisify(execFile)('bdh', args, { timeout: 30000 })
+) {
   // The waiting work may have lost its session: hand it to ops-dispatch with the answer.
   const { stdout } = await run('show', id, '--json', '--include-dependents');
   const shown = JSON.parse(stdout);
@@ -131,7 +137,7 @@ async function resolveWithBdh(id, reason) {
     .array(z.object({ id: z.string(), dependency_type: z.string() }))
     .parse((Array.isArray(shown) ? shown[0] : shown).dependents ?? [])
     .filter((d) => d.dependency_type === 'blocks');
-  await run('gate', 'resolve', id, '--reason', reason);
+  // Queue while still blocked so a failed update is retried next sync.
   for (const bead of blocked)
     await run(
       'update',
@@ -139,12 +145,14 @@ async function resolveWithBdh(id, reason) {
       '--add-label',
       'dispatch',
       '--append-notes',
-      `Decision ${id}: ${reason}`
+      `Inbox ${id}: ${reason}`
     );
+  await run('gate', 'resolve', id, '--reason', reason);
 }
 
 /**
  * The ask: the gate's reason, without the core's "Ad-hoc gate blocking" header.
+ *
  * @param {string} [description]
  */
 export function askOf(description) {
@@ -155,6 +163,7 @@ export function askOf(description) {
 
 /**
  * Sync open human gates with inbox issues. Returns [opened, answered].
+ *
  * @param {object} options
  * @param {NonNullable<Awaited<ReturnType<typeof inboxConfig>>>} options.config
  * @param {{id:string,description?:string}[]} options.open - Open human gates.
@@ -190,15 +199,26 @@ export async function syncInbox({
   const path = `/repos/${config.owner}/${config.repo}/issues`;
   let opened = 0;
   let answered = 0;
+  const asks = new Map(
+    open.map((gate) => [gate.id, parseGate(gate.description).data])
+  );
   for (const gate of fresh) {
-    const ask = askOf(gate.description);
+    const typed = asks.get(gate.id);
+    // Keep pre-upgrade gates readable until their owners answer them.
+    const legacy = typed ? '' : askOf(gate.description);
+    const { title, body } = typed
+      ? renderGate(gate.id, typed)
+      : {
+          title: legacy.split('\n')[0].slice(0, 120),
+          body:
+            legacy +
+            `\n\n---\nClose this issue with no comment to accept the recommendation. ` +
+            `To answer differently, comment first, then close. Beads gate: \`${gate.id}\`.`
+        };
     const issue = z.object({ number: z.number() }).parse(
       await github(send, 'POST', path, auth, {
-        title: ask.split('\n')[0].slice(0, 120),
-        body:
-          ask +
-          `\n\n---\nClose this issue with no comment to accept the recommendation. ` +
-          `To answer differently, comment first, then close. Beads gate: \`${gate.id}\`.`,
+        title,
+        body,
         assignees: [config.assignee]
       })
     );
@@ -235,7 +255,15 @@ export async function syncInbox({
         .filter((c) => c.user.type !== 'Bot')
         .at(-1)
         ?.body.trim();
-      await resolve(id, answer ? 'Owner answered: ' + answer : accepted);
+      const ask = asks.get(id);
+      const fallback = ask ? renderGate(id, ask).answer : accepted;
+      const comment = answer ? 'Owner answered: ' + answer : '';
+      await resolve(
+        id,
+        ask?.kind === 'task'
+          ? [fallback, comment].filter(Boolean).join(' ')
+          : comment || fallback
+      );
       answered++;
     } else continue;
     delete issues[id];
