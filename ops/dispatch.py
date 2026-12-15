@@ -192,13 +192,21 @@ def checkout(repo, ident, target=None):
     root = HOME / "code" / ".dispatch" / repo.split("/")[1] / ident
     root.parent.mkdir(parents=True, exist_ok=True)
     ref = "refs/pull/" + target[0] + "/head" if target else "HEAD"
-    call("git", "fetch", "-q", "origin", ref, cwd=source)
-    sha = call("git", "rev-parse", "FETCH_HEAD", cwd=source)
+    # Do not race another fetch in the operator's checkout.
+    fetched = "refs/dispatch/" + ident
+    call("git", "fetch", "-q", "origin", "+" + ref + ":" + fetched, cwd=source)
+    sha = call("git", "rev-parse", fetched, cwd=source)
+    call("git", "update-ref", "-d", fetched, sha, cwd=source)
     if target and sha != target[2]:
         raise ValueError("PR moved before checkout")
     if root.exists():
         if call("git", "rev-parse", "--show-toplevel", cwd=root) != str(root):
             raise ValueError("Unexpected worktree")
+        old = call("git", "rev-parse", "HEAD", cwd=root)
+        if old != sha and call(
+            "git", "log", "-1", "--format=%H", sha + ".." + old, "--not", "--remotes", cwd=root
+        ):
+            raise ValueError("Preserved unpublished commit")
         if call("git", "status", "--porcelain", cwd=root):
             raise ValueError("Preserved dirty checkout")
         call("git", "switch", "--detach", sha, cwd=root)
