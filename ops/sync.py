@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import urllib.request
 import sys
 import tempfile
 from urllib.parse import urlencode
@@ -29,7 +30,7 @@ CONFIG = Path(os.environ.get("OPS_CONFIG") or HOME / ".config/beads-hub/ops.json
 
 def configure(config):
     """Set the watched repos, projects and workflows from ops.json."""
-    global XCODE_CLOUD, REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
+    global HEARTBEAT_URL, XCODE_CLOUD, REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
     REPO = config["workflow_repo"]
     WORKFLOWS = tuple(config["workflows"])
     # Workflows that share one file and differ by run title (e.g. Coach eval modes).
@@ -47,6 +48,9 @@ def configure(config):
     # Scheduled Xcode Cloud workflows to watch: {workflow id: name}. GitHub never
     # sees these runs, so without this a failed nightly reaches nobody.
     XCODE_CLOUD = config.get("xcode_cloud", {})
+    # Better Stack heartbeat pinged after a clean --apply run. A run that keeps
+    # failing, or a timer that stops, then raises one incident (hub-eyt26).
+    HEARTBEAT_URL = config.get("heartbeat_url")
     SENTRY_ORG = config["sentry"]["org"]
     SENTRY_PROJECT = config["sentry"]["project"]
     SENTRY_SEARCHES = tuple(config["sentry"]["searches"])
@@ -899,7 +903,20 @@ def main():
             except Exception as error:
                 errors += 1
                 print(f"{repo} auto-merge: {type(error).__name__}: {error}", file=sys.stderr)
-        return bool(errors)
+        return finish(errors, args.apply)
+
+
+def finish(errors, apply):
+    """Exit status for the run. Only a clean applied run pings the heartbeat, so
+    failures reach the owner once, through Better Stack, not as a failed unit
+    every 10 minutes that nobody reads."""
+    if not errors and apply and HEARTBEAT_URL:
+        try:
+            urllib.request.urlopen(HEARTBEAT_URL, timeout=10).close()
+        except OSError as error:
+            # A missed ping is the signal, so Better Stack being down never fails the run.
+            print(f"Heartbeat ping failed: {type(error).__name__}", file=sys.stderr)
+    return bool(errors)
 
 
 if __name__ == "__main__":

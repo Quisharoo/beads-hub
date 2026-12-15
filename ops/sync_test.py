@@ -660,5 +660,41 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(kinds, [("bdh", "close")])
 
 
+class Heartbeat(unittest.TestCase):
+    """hub-eyt26: a failed run reached nobody. Only a clean applied run pings
+    Better Stack, so repeated failures raise one incident there."""
+
+    URL = "https://heartbeat.example/ops-sync"
+
+    def finish(self, errors, apply, url=URL, ping=None):
+        with patch.object(sync, "HEARTBEAT_URL", url), \
+             patch("urllib.request.urlopen", side_effect=ping) as urlopen:
+            return sync.finish(errors, apply), urlopen
+
+    def test_a_clean_applied_run_pings(self):
+        failed, urlopen = self.finish(0, True)
+        self.assertFalse(failed)
+        urlopen.assert_called_once_with(self.URL, timeout=10)
+
+    def test_a_run_with_errors_does_not_ping(self):
+        failed, urlopen = self.finish(1, True)
+        self.assertTrue(failed)
+        urlopen.assert_not_called()
+
+    def test_a_dry_run_or_an_unconfigured_host_does_not_ping(self):
+        for apply, url in ((False, self.URL), (True, None)):
+            failed, urlopen = self.finish(0, apply, url=url)
+            self.assertFalse(failed)
+            urlopen.assert_not_called()
+
+    def test_better_stack_being_down_does_not_fail_the_run(self):
+        failed, urlopen = self.finish(0, True, ping=OSError("unreachable"))
+        self.assertFalse(failed)
+        urlopen.assert_called_once()
+
+    def test_the_example_config_does_not_ping(self):
+        self.assertIsNone(json.loads(Path(sync.__file__).with_name("ops.json.example").read_text()).get("heartbeat_url"))
+
+
 if __name__ == "__main__":
     unittest.main()

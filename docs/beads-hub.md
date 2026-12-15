@@ -658,6 +658,15 @@ also require the same origin. Keep port 10000 off Funnel.
    entry, tick the confirmation and press **Revoke**. The next request must
    authenticate again. After concurrent registry changes, refresh and recheck.
 
+## When ops-sync itself fails
+
+Set `heartbeat_url` in `~/.config/beads-hub/ops.json` to a Better Stack
+heartbeat URL (period 10 minutes, grace 20). Only an applied run with no errors
+pings it. A failure the next run doesn't fix, or a stopped timer, raises one
+Better Stack incident, and the next clean run resolves it. A missed ping is the
+signal, so the run doesn't fail when Better Stack is unreachable. Read the cause
+with `journalctl --user -u beads-hub-ops-sync`.
+
 ## Host and backup incidents
 
 Enable the optional `host_health` section of `~/.config/beads-hub/ops.json`
