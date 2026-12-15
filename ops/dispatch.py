@@ -41,7 +41,7 @@ def wait_metadata(repo, kind, number):
     if not re.fullmatch("[1-9][0-9]*", str(number)):
         raise ValueError("Invalid GitHub identifier")
     key = {"merge": "pr", "verify": "verify_pr", "run": "dispatch_run"}[kind]
-    return {"repo": repo, key: str(number), "dispatch_attempts": 0, "dispatch_owner": "supervisor"}
+    return {"repo": repo, key: str(number), "dispatch_owner": "supervisor"}
 
 
 @contextlib.contextmanager
@@ -93,6 +93,7 @@ def worker_args(root, result):
         ":minimal": "read",
         ":workspace_roots": {".": "write", ".git": "read", ".codex": "deny", ".agents": "read"},
         "/opt/homebrew": "read",
+        "/System/Library/OpenSSL": "read",
         "/Applications/Xcode.app": "read",
         "/usr/bin/ssh": "deny",
         "/usr/bin/sudo": "deny",
@@ -130,6 +131,8 @@ def work(row, repo, root, sha):
     with tempfile.TemporaryDirectory() as temp, (LOG / (row["id"] + ".log")).open("a") as log:
         output = Path(temp) / "report"
         env = {k: os.environ[k] for k in ("HOME", "PATH", "USER", "LANG", "TMPDIR") if k in os.environ}
+        if node := shutil.which("node"):
+            env["PATH"] = str(Path(node).resolve().parent) + os.pathsep + env["PATH"]
         subprocess.run(
             worker_args(root, output),
             env=env,
@@ -154,6 +157,9 @@ def repository(row, default):
 def repair_target(row, repo):
     ref = (row.get("external_ref") or "").split(":recurrence:", 1)[0]
     match = re.fullmatch("github:" + re.escape(repo) + r":pr:([1-9][0-9]*)", ref)
+    repair = (row.get("metadata") or {}).get("repair_pr")
+    if repair and (row.get("metadata") or {}).get("repo") == repo:
+        match = re.fullmatch(r"([1-9][0-9]*)", str(repair))
     if not match:
         if "github-pr" in row.get("labels", []):
             raise ValueError("Missing linked PR")
@@ -357,7 +363,7 @@ def finish(row, repo, root, sha, report, workflow=None):
         "update",
         ident,
         "--metadata",
-        json.dumps(meta),
+        json.dumps(dict(meta, repair_pr=None)),
         "--append-notes",
         f"{repo} {action} {number}: {note}",
     )

@@ -253,3 +253,18 @@ class Lifecycle(unittest.TestCase):
             cmd.side_effect = ["abc", "", "helper.py", "", "M helper.py", "", json.dumps(pr), ""]
             self.assertEqual(d.publish(row, "org/app", Path(tmp), "abc", dict(files=["helper.py"])), "7")
             self.assertEqual(cmd.call_args.args, ("git", "push", "origin", "HEAD:refs/heads/fix/helper"))
+
+    def test_failed_wait_keeps_budget_and_review_failure_wakes_repair(self):
+        for kind, answer in [
+            ("run", dict(status="completed", conclusion="failure")),
+            ("verify", dict(state="OPEN", statusCheckRollup=[dict(context="codex-review", state="FAILURE")])),
+        ]:
+            meta = d.wait_metadata("org/app", kind, 7)
+            self.assertNotIn("dispatch_attempts", meta)
+            with patch.object(sync, "command", return_value=answer) as cmd:
+                sync.resume_wait(task(**meta, dispatch_attempts=2), ["org/app"], True)
+                args = cmd.call_args.args
+                self.assertIn("dispatch", args)
+                self.assertNotIn("dispatch_attempts=0", args)
+                if kind == "verify":
+                    self.assertIn("repair_pr=7", args)

@@ -711,7 +711,7 @@ def source_index(rows):
 
 
 def resume_wait(row, repos, apply):
-    """Merge-only tasks belong to beads-close-merged. Wake only on terminal evidence."""
+    """Merge-only tasks belong to beads-close-merged. Wake on terminal evidence or actionable PR failure."""
     if row.get("status") != "open" or row.get("assignee") or row.get("issue_type") == "gate":
         return
     meta = row.get("metadata") or {}
@@ -731,20 +731,35 @@ def resume_wait(row, repos, apply):
         if not current.get("revision"):
             raise ValueError("Missing revision")
         return resume_wait(current, repos, apply)
+    progress = []
     if key == "dispatch_run":
         run = command("gh", "run", "view", number, "-R", repo, "--json", "status,conclusion")
         if run["status"] != "completed" or not run["conclusion"]:
             return
+        if run["conclusion"] == "success" and str(meta.get("last_success")) != number:
+            progress = ["--set-metadata", "dispatch_attempts=0", "--set-metadata", "last_success="+number]
         evidence = f"https://github.com/{repo}/actions/runs/{number} completed: {run['conclusion']}"
     else:
-        state = command("gh", "pr", "view", number, "-R", repo, "--json", "state")["state"]
-        if state != "CLOSED" and not (state == "MERGED" and key == "verify_pr"):
+        pr = command("gh", "pr", "view", number, "-R", repo, "--json",
+                     "state,mergeable,reviewDecision,statusCheckRollup")
+        state = pr["state"]
+        if state == "OPEN" and meta.get("dispatch_owner") == "supervisor":
+            failed = [check.get("name") or check.get("context") for check in pr.get("statusCheckRollup", [])
+                      if (check.get("conclusion") or check.get("state") or "").upper() in PR_FAILED]
+            if not (failed or pr.get("mergeable") == "CONFLICTING" or pr.get("reviewDecision") == "CHANGES_REQUESTED"):
+                return
+            state = "blocked: " + safe([pr.get("mergeable"), pr.get("reviewDecision"), failed])
+            progress = ["--set-metadata", "repair_pr="+number]
+        elif state == "MERGED" and key == "verify_pr":
+            if str(meta.get("last_merge")) != number:
+                progress = ["--set-metadata", "dispatch_attempts=0", "--set-metadata", "last_merge="+number]
+        elif state != "CLOSED":
             return
         evidence = f"https://github.com/{repo}/pull/{number} {state}. Verify acceptance or repair."
     print(row["id"], evidence)
     if apply:
         command("bdh", "update", row["id"], "--if-revision", str(row["revision"]),
-                "--unset-metadata", key, "--set-metadata", "dispatch_owner=supervisor",
+                "--unset-metadata", key, *progress, "--set-metadata", "dispatch_owner=supervisor",
                 "--add-label", "dispatch", "--append-notes", evidence,
                 parse=False)
 
