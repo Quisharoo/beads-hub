@@ -1,0 +1,15 @@
+[Unit]
+Description=Record weekly unattended merge and dispatch evidence
+ConditionPathExists=%h/.config/beads-hub/ops.json
+Requires=beads-hub-dolt.service
+After=beads-hub-dolt.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/state/beads-hub/workspace
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+Environment=BD_NO_HOOKS=1
+ExecStart=/usr/bin/python3 %h/services/beads-hub/current/ops/weekly.py
+TimeoutStartSec=10min
+Slice=beads-hub.slice
+UMask=0077
