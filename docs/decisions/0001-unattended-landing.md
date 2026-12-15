@@ -16,7 +16,9 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   bead with the log; a deploy deferred over an hour files one too.
 - Unattended work runs headless through ops-dispatch (labels `dispatch`,
   `ci-review`, `github-actions`), highest priority first, two tries per bead, in
-  the bead's `repo:` checkout.
+  the bead's `repo:` checkout. The [dispatcher](../dispatch.md) owns the claim.
+  It hands waits to ops-sync, which returns verification to the queue. The merge
+  closer handles only work explicitly marked complete at merge.
 - Sensitive changes keep any review the repo's own rules require (onemore: one
   Codex review for auth, sync formats, schema, credentials).
 
