@@ -32,6 +32,15 @@ class Routing(unittest.TestCase):
             checkout.assert_not_called()
             self.assertEqual([x.args[:2] for x in call.call_args_list], [("gh", "pr"), ("bdh", "unclaim")])
 
+    def test_failed_preflight_cannot_loop_forever(self):
+        held = dict(task(dispatch_attempts=1), status="in_progress", assignee="worker")
+        with patch.object(d, "board", return_value=[held]), patch.object(d, "call") as call, \
+                patch.object(d, "repair_target", side_effect=ValueError("not safe")), \
+                self.assertRaises(ValueError):
+            d.dispatch(task(), "org/app")
+        self.assertIn("dispatch_attempts=2", call.call_args_list[0].args)
+        self.assertEqual(call.call_args.args[1], "unclaim")
+
     def test_worker_report_needs_independent_observation(self):
         ref = "github:org/app:nightly:job"
         row = dict(task(), labels=["github-actions"], external_ref=ref)

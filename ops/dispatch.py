@@ -449,13 +449,19 @@ def dispatch(row, default, workflows=None):
         ):
             return
         row = current
-        repo = repository(row, default)
-        target = repair_target(row, repo)
-        if row.get("settled") and observed(row):
-            return  # sync.pulls will confirm and retire it without a model turn.
         attempts = int((row.get("metadata") or {}).get("dispatch_attempts", 0))
         if attempts >= LIMIT:
             return recover(row, f"Dispatch exhausted {attempts} attempts. Check {ident}.log")
+        try:
+            repo = repository(row, default)
+            target = repair_target(row, repo)
+        except (ValueError, KeyError, subprocess.SubprocessError, OSError):
+            # Preserve the retry bound even when a provider fails before checkout.
+            call("bdh", "update", ident, "--set-metadata", "dispatch_attempts=" + str(attempts + 1),
+                 "--append-notes", "Dispatch could not verify the repository or PR repair target.")
+            raise
+        if row.get("settled") and observed(row):
+            return  # sync.pulls will confirm and retire it without a model turn.
         call("bdh", "update", ident, "--set-metadata", "dispatch_attempts=" + str(attempts + 1))
         if target:
             row["repair"] = target
