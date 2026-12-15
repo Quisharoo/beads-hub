@@ -29,7 +29,7 @@ CONFIG = Path(os.environ.get("OPS_CONFIG") or HOME / ".config/beads-hub/ops.json
 
 def configure(config):
     """Set the watched repos, projects and workflows from ops.json."""
-    global REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
+    global XCODE_CLOUD, REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
     REPO = config["workflow_repo"]
     WORKFLOWS = tuple(config["workflows"])
     # Workflows that share one file and differ by run title (e.g. Coach eval modes).
@@ -44,12 +44,15 @@ def configure(config):
     REVIEWED_REPOS = tuple(config.get("reviewed_repos", ()))
     # PR authors Codex never reviews (Dependabot): their status passes, saying so.
     REVIEW_EXEMPT = tuple(config.get("review_exempt_authors", ()))
+    # Scheduled Xcode Cloud workflows to watch: {workflow id: name}. GitHub never
+    # sees these runs, so without this a failed nightly reaches nobody.
+    XCODE_CLOUD = config.get("xcode_cloud", {})
     SENTRY_ORG = config["sentry"]["org"]
     SENTRY_PROJECT = config["sentry"]["project"]
     SENTRY_SEARCHES = tuple(config["sentry"]["searches"])
 
 
-SOURCES = ("vps-health:", "sentry:", "betterstack:", "github:", "testflight:", "beads-hub:deploy-lag:")
+SOURCES = ("vps-health:", "sentry:", "betterstack:", "github:", "testflight:", "xcodecloud:", "beads-hub:deploy-lag:")
 FAILURES = {"failure", "timed_out", "startup_failure", "action_required"}
 # A PR nobody has touched for this long is stuck, not still being worked on.
 PR_QUIET = timedelta(minutes=20)
@@ -603,6 +606,38 @@ def testflight(existing):
                           "the exact candidate reaches IN_BETA_TESTING in App Store Connect.")
 
 
+def xcode_cloud(existing):
+    """The latest finished scheduled run of each watched Xcode Cloud workflow.
+    A cancelled run counts as a failure: nine in a row went unnoticed once."""
+    for workflow_id, name in XCODE_CLOUD.items():
+        ref = f"xcodecloud:{workflow_id}"
+        runs = command("asc", "xcode-cloud", "build-runs", "--workflow-id", workflow_id,
+                       "--sort", "-number", "--limit", "10")["data"]
+        run = next((r["attributes"] for r in runs if r["attributes"]["executionProgress"] == "COMPLETE"
+                    and r["attributes"].get("startReason") == "SCHEDULE"), None)
+        if not run:
+            continue
+        status = run.get("completionStatus")
+        finished = run.get("finishedDate") or run["createdDate"]
+        if status == "SUCCEEDED":
+            if ref not in existing:
+                continue
+            state, outcome = "recovered", "Scheduled run passed."
+        elif status in {"FAILED", "ERRORED", "CANCELED"}:
+            if ref not in existing and finished[:10] < CUTOFF:
+                continue
+            state, outcome = "failed", f"Scheduled run {status.lower()}."
+        else:
+            continue
+        commit = (run.get("sourceCommit") or {})
+        details = (f"{outcome} Run #{run['number']} on main at {commit.get('commitSha', 'unknown')}, "
+                   f"finished {finished}. Read it with: asc xcode-cloud doctor --run-id <id from "
+                   f"asc xcode-cloud build-runs --workflow-id {workflow_id} --sort -number --limit 1>.")
+        yield observation(ref, f"Xcode Cloud {name}: scheduled run {status.lower()}", state,
+                          commit.get("webUrl") or "https://appstoreconnect.apple.com/", details,
+                          "the cause is assessed and the next scheduled run succeeds.", run_updated=finished)
+
+
 def reconcile(item, existing, apply):
     ref, title, state, details, fingerprint, done, dispatch, run_updated = item
     bead = existing.get(ref)
@@ -636,7 +671,7 @@ def reconcile(item, existing, apply):
                         "--status", "open", *(("--add-label", "needs:host") if ref.startswith("vps-health:") else ()),
                         "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
             return
-    if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith(("github:", "testflight:", "beads-hub:deploy-lag:")):
+    if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith(("github:", "testflight:", "xcodecloud:", "beads-hub:deploy-lag:")):
         # CI, PR and TestFlight beads clear themselves: the cleared state is their
         # acceptance. Sentry stays manual, since a resolved issue is not a verified fix.
         # Whoever holds the claim closes a claimed one.
@@ -689,7 +724,7 @@ def reconcile(item, existing, apply):
                 "--append-notes", note, "--json")
     else:
         source = ref.split(":", 1)[0]
-        area = {"vps-health": "ops", "sentry": "app", "github": "ci", "testflight": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
+        area = {"vps-health": "ops", "sentry": "app", "github": "ci", "testflight": "ci", "xcodecloud": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
         label = ("github-pr" if ":pr:" in ref else "github-actions") if source == "github" else source
         if source == "beads-hub":
             label = "beads-hub"
@@ -838,6 +873,7 @@ def main():
                               *((workflow, lambda workflow=workflow: github(workflow, existing))
                                 for workflow in WORKFLOWS),
                               ("TestFlight", lambda: testflight(existing)),
+                              ("Xcode Cloud", lambda: xcode_cloud(existing)),
                               *((f"{repo} PRs", lambda repo=repo: pulls(repo, existing))
                                 for repo in PR_REPOS),
                               *((f"{repo} late pushes", lambda repo=repo: late_pushes(repo, existing))

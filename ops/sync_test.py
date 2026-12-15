@@ -172,6 +172,40 @@ class NightlyEvidence(unittest.TestCase):
                          "Verify outcomes: only a failure after closure needs a new incident")
 
 
+class XcodeCloud(unittest.TestCase):
+    REF = "xcodecloud:00000000-0000-0000-0000-000000000000"
+
+    def runs(self, *runs):
+        data = [{"attributes": dict({"number": 1, "executionProgress": "COMPLETE", "startReason": "SCHEDULE",
+                                     "createdDate": "2026-12-14T02:00:00Z", "finishedDate": "2026-12-14T02:20:00Z",
+                                     "sourceCommit": {"commitSha": "abc"}}, **run)} for run in runs]
+        return patch.object(sync, "command", return_value={"data": data})
+
+    def observe(self, existing, *runs):
+        with self.runs(*runs):
+            return list(sync.xcode_cloud(existing))
+
+    def test_cancelled_failed_and_errored_scheduled_runs_are_failures(self):
+        for status in ("CANCELED", "FAILED", "ERRORED"):
+            (item,) = self.observe({}, {"completionStatus": status})
+            self.assertEqual((item[0], item[2]), (self.REF, "failed"),
+                             "Verify Xcode Cloud: a bad nightly must reach Beads, whatever Apple calls it")
+
+    def test_green_run_is_silent_until_a_bead_exists_then_recovers_it(self):
+        self.assertEqual(self.observe({}, {"completionStatus": "SUCCEEDED"}), [])
+        (item,) = self.observe({self.REF: {"id": "b"}}, {"completionStatus": "SUCCEEDED"})
+        self.assertEqual(item[2], "recovered")
+
+    def test_running_and_manual_runs_are_not_nightly_evidence(self):
+        self.assertEqual(self.observe({}, {"completionStatus": "FAILED", "executionProgress": "RUNNING"},
+                                      {"completionStatus": "FAILED", "startReason": "MANUAL"}), [])
+
+    def test_latest_scheduled_run_decides(self):
+        (item,) = self.observe({self.REF: {"id": "b"}}, {"completionStatus": "SUCCEEDED", "number": 2},
+                               {"completionStatus": "FAILED", "number": 1})
+        self.assertEqual(item[2], "recovered")
+
+
 class StuckReasons(unittest.TestCase):
     def reasons(self, **changes):
         return sync.stuck_reasons(pr(**changes), REQUIRED, NOW)
