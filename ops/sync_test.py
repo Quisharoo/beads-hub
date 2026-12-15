@@ -479,9 +479,28 @@ class Reconcile(unittest.TestCase):
             bead.update(status="closed", assignee="old")
             metrics.write_text('2026-12-14T10:55:00Z,90,90,1,2,3,ok,""\n')
             poll()
-            self.assertIn("vps-health=stale", calls[-1][-2])
+            recurrence = calls[-1]
+            self.assertEqual(recurrence[1], "create", "Preserve the previous holder and dispatch a linked incident")
+            self.assertNotIn("--assignee", recurrence)
+            self.assertEqual(recurrence[recurrence.index("--labels") + 1], "ops,vps-health,dispatch")
+            ref = recurrence[recurrence.index("--external-ref") + 1]
+            self.assertTrue(ref.startswith(bead["external_ref"] + ":recurrence:hub-1:"))
+            description = recurrence[recurrence.index("-d") + 1]
+            self.assertIn("vps-health=stale", description)
+            prior = bead.copy()
+            bead.update(id="hub-2", status="open", assignee="", description=description, external_ref=ref)
+            existing, conflicts = sync.source_index([prior, bead])
+            self.assertFalse(conflicts)
+            poll()
+            self.assertEqual(len(calls), 6, "Only one dispatch per active host incident")
+            bead.update(status="closed")
+            poll()
+            self.assertEqual(calls[-1][:3], ("bdh", "update", "hub-2"))
             self.assertIn("--add-label", calls[-1])
-            self.assertIn("--assignee", calls[-1])
+            self.assertNotIn("--assignee", calls[-1])
+            bead.update(assignee="another-holder")
+            poll()
+            self.assertEqual(calls[-1][1], "create", "Manual closure cannot suppress an unchanged outage")
 
     def test_testflight_fatal_is_dispatched_once_and_production_error_stays_manual(self):
         fatal = dict(id="42", shortId="APP-42", status="unresolved", level="fatal",
