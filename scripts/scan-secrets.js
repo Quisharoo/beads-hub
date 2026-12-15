@@ -3,17 +3,13 @@ import { readFileSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
 import process from 'node:process';
 
+// Quisharoo/.github's standard owns the generic rules for every public repo
+// (tailnet names and addresses, private keys, provider tokens, raw secrets and
+// the owner's identifiers), on files, history and PR text. This adds only what
+// is specific to the hub: its private config files, its owner-ID setting, any
+// non-local IPv4 address, and credential assignments.
 /** @type {Array<[string, RegExp]>} */
-const RULES = [
-  ['tailnet DNS name', /\b(?:[a-z\d-]+\.)+ts\.net\b/i],
-  ['GitHub owner ID', /\bBEADS_GITHUB_OWNER_ID\s*=\s*['"]?\d+/],
-  ['private key', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
-  [
-    'provider token',
-    /\b(?:gh[pousr]_[a-z\d]{30,}|github_pat_[a-z\d_]{22,}|xox[baprs]-[a-z\d-]{10,}|sk-(?:proj-)?[a-z\d_-]{24,})\b/i
-  ],
-  ['raw 32-byte secret', /^\s*[a-f\d]{64}\s*$/i]
-];
+const RULES = [['GitHub owner ID', /\bBEADS_GITHUB_OWNER_ID\s*=\s*['"]?\d+/]];
 
 const PRIVATE_CONFIG =
   /(?:^|\/)(?:deploy\.env|hub\.env|core-tokens|cli\.json|gateway-token|github-client-secret|oauth-signing-key|[^/]+\.(?:token|secret))$/;
