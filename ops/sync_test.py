@@ -430,6 +430,59 @@ class Reconcile(unittest.TestCase):
         return dict({"id": "hub-1", "status": "open", "revision": 3, "assignee": "",
                      "description": "[ops-sync 0123456789abcdef stuck]", "notes": ""}, **changes)
 
+    def test_host_health_single_dispatch_through_partial_and_full_recovery(self):
+        config = json.loads(Path(__file__).with_name("ops.json.example").read_text())["host_health"]
+        calls = []
+        bead = self.bead()
+        sync.command = lambda *args: [bead] if args[1] == "show" else calls.append(args) or bead
+        with tempfile.TemporaryDirectory() as root, patch.object(sync.os, "statvfs") as disk, \
+                patch.object(subprocess, "run") as read:
+            metrics = Path(root) / "metrics.csv"
+            config["metrics"] = str(metrics)
+            disk.return_value.f_blocks = 100
+            disk.return_value.f_bavail = disk.return_value.f_bfree = 10
+            read.return_value.stdout = "2026-12-13T10:00:00+00:00 archive.tar.gz"
+            metrics.write_text('2026-12-14T11:55:00Z,90,90,1,2,3,ok,""\n')
+            existing = {}
+
+            def poll():
+                for item in sync.host_health(config, existing, NOW):
+                    sync.reconcile(item, existing, True)
+
+            poll()
+            self.assertEqual(calls, [])
+            disk.return_value.f_bavail = disk.return_value.f_bfree = 9
+            poll()
+            create, = calls
+            self.assertEqual(create[1], "create")
+            self.assertEqual(create[create.index("--labels") + 1], "ops,vps-health,dispatch")
+            bead.update(description=create[create.index("-d") + 1], external_ref=create[create.index("--external-ref") + 1])
+            self.assertIn("disk=91%", bead["description"])
+            existing, _ = sync.source_index([bead])
+            poll()
+            self.assertEqual(len(calls), 1)
+            disk.return_value.f_bavail = disk.return_value.f_bfree = 10
+            metrics.write_text('2026-12-14T11:55:00Z,90,90,1,2,3,failed,"trace-mirror=stale;coach-backup=insufficient-space"\n')
+            poll()
+            self.assertIn("coach-backup=insufficient-space", calls[-1][-2])
+            metrics.write_text('2026-12-14T11:55:00Z,90,90,1,2,3,ok,""\n')
+            read.return_value.stdout = "2026-12-13T09:59:59Z archive.tar.gz"
+            poll()
+            self.assertIn("older than 26h", calls[-1][-2])
+            read.side_effect = subprocess.TimeoutExpired("ssh", 20)
+            poll()
+            self.assertIn("unreadable", calls[-1][-2])
+            read.side_effect = None
+            read.return_value.stdout = NOW.isoformat()
+            poll()
+            self.assertEqual([call[1] for call in calls], ["create", "update", "update", "update", "close"])
+            bead.update(status="closed", assignee="old")
+            metrics.write_text('2026-12-14T10:55:00Z,90,90,1,2,3,ok,""\n')
+            poll()
+            self.assertIn("vps-health=stale", calls[-1][-2])
+            self.assertIn("--add-label", calls[-1])
+            self.assertIn("--assignee", calls[-1])
+
     def test_testflight_fatal_is_dispatched_once_and_production_error_stays_manual(self):
         fatal = dict(id="42", shortId="APP-42", status="unresolved", level="fatal",
                      userCount=1, title="Fatal hang", lastSeen=sync.CUTOFF)
