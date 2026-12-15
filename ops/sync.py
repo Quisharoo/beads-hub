@@ -6,6 +6,8 @@ Which repos, projects and workflows are watched is operator configuration
 (ops.json, see ops.json.example), not code: this file owns the mechanism."""
 import argparse
 import configparser
+import csv
+import math
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -47,7 +49,7 @@ def configure(config):
     SENTRY_SEARCHES = tuple(config["sentry"]["searches"])
 
 
-SOURCES = ("sentry:", "betterstack:", "github:", "testflight:", "beads-hub:deploy-lag:")
+SOURCES = ("vps-health:", "sentry:", "betterstack:", "github:", "testflight:", "beads-hub:deploy-lag:")
 FAILURES = {"failure", "timed_out", "startup_failure", "action_required"}
 # A PR nobody has touched for this long is stuck, not still being worked on.
 PR_QUIET = timedelta(minutes=20)
@@ -479,6 +481,49 @@ def arm(repo, number):
     return None
 
 
+def host_health(config, existing, now):
+    """One local incident, including an independently read offsite backup marker."""
+    if not config:
+        return
+    ref = "vps-health:" + config["host"]
+    failures = []
+    fs = os.statvfs("/")
+    used = fs.f_blocks - fs.f_bfree
+    percent = math.ceil(100 * used / (used + fs.f_bavail))
+    if percent > 90:
+        failures.append(f"root disk={percent}%")
+
+    try:
+        row = Path(config["metrics"]).expanduser().read_text().splitlines()[-1]
+        stamp, _, _, _, _, _, status, checks = next(csv.reader([row]))
+        age = now - datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if not timedelta(minutes=-5) <= age <= timedelta(minutes=45):
+            failures.append("vps-health=stale")
+        if status != "ok":
+            failures.append("vps-health failed: " + safe(checks or status, 1500))
+    except (OSError, ValueError, TypeError, IndexError, csv.Error):
+        failures.append("vps-health=unreadable")
+
+    try:
+        result = subprocess.run(config["read_last_success"], timeout=20, check=True,
+                                capture_output=True, text=True)
+        stamp = datetime.fromisoformat(result.stdout.split()[0].replace("Z", "+00:00"))
+        age = now - stamp
+        if age > timedelta(hours=26):
+            failures.append(f"NAS LAST_SUCCESS older than 26h ({stamp.isoformat()})")
+        elif age < timedelta(minutes=-5):
+            failures.append("NAS LAST_SUCCESS in future")
+    except (OSError, ValueError, TypeError, IndexError, subprocess.SubprocessError):
+        failures.append("NAS LAST_SUCCESS=unreadable")
+
+    if failures or ref in existing:
+        done = "Verify fresh green vps-health, root disk at most 90%, and NAS LAST_SUCCESS within 26h."
+        yield observation(ref, f"Restore {config['host']} health and backup freshness",
+                          "active" if failures else "recovered", done,
+                          "\n".join("> " + failure for failure in failures) or "All checks passed.",
+                          done, dispatch=True)
+
+
 def hub_deploy_lag(existing, now):
     deployed = (HOME / "services/beads-hub/deployed").read_text().strip()
     if not re.fullmatch(r"[0-9a-f]{40}", deployed):
@@ -560,7 +605,7 @@ def reconcile(item, existing, apply):
     matches = re.findall(r"\[ops-sync ([a-f0-9]{16}) (\w+)\]",
                          (bead or {}).get("description", "") + "\n" + ((bead or {}).get("notes") or ""))
     noted = bool(matches) and (matches[-1][0] == marker or state in CLEARED and matches[-1][1] in CLEARED)
-    if bead and ref.startswith("betterstack:"):
+    if bead and ref.startswith(("betterstack:", "vps-health:")):
         # Keep the latest historical recurrence as the permanent monitor bead.
         # A manual close during an outage must not suppress the next poll.
         if state == "recovered":
@@ -568,13 +613,14 @@ def reconcile(item, existing, apply):
                 print(f"close {bead['id']}: {ref} ({state})")
                 if apply:
                     command("bdh", "close", bead["id"], "--if-revision", str(bead["revision"]),
-                            "--reason", safe(f"Better Stack recovered. {details}", 255), "--json")
+                            "--reason", safe(f"Monitor recovered. {details}", 255), "--json")
             return
         if bead["status"] == "closed":
             print(f"reopen {bead['id']}: {ref}")
             if apply:
                 command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
-                        "--status", "open", "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
+                        "--status", "open", *(("--assignee", "", "--add-label", "dispatch") if dispatch else ()),
+                        "--append-notes", f"[ops-sync {marker} {state}]\n{details}", "--json")
             return
     if bead and bead["status"] != "closed" and state in CLEARED and ref.startswith(("github:", "beads-hub:deploy-lag:")):
         # CI and PR beads clear themselves; whoever holds the claim closes a claimed one.
@@ -616,7 +662,7 @@ def reconcile(item, existing, apply):
                 "--append-notes", note, "--json")
     else:
         source = ref.split(":", 1)[0]
-        area = {"sentry": "app", "github": "ci", "testflight": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
+        area = {"vps-health": "ops", "sentry": "app", "github": "ci", "testflight": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
         label = ("github-pr" if ":pr:" in ref else "github-actions") if source == "github" else source
         if source == "beads-hub":
             label = "ci-review"
@@ -664,14 +710,16 @@ def main():
     if not CONFIG.exists():
         print(f"ops-sync is not configured: write {CONFIG} (see ops/ops.json.example)", file=sys.stderr)
         return 0
-    configure(json.loads(CONFIG.read_text()))
+    config = json.loads(CONFIG.read_text())
+    configure(config)
     with Path(os.environ.get("OPS_SYNC_LOCK") or Path(__file__).with_name("sync.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         existing, conflicts = source_index(command("bdh", "list", "--all", "--limit", "0", "--json"))
         errors = len(conflicts)
         for key in sorted(conflicts):
             print(f"Multiple active records for {key}, skipping only this condition", file=sys.stderr)
-        for name, collect in [("Hub deploy", lambda: hub_deploy_lag(existing, datetime.now(timezone.utc))),
+        for name, collect in [("Host health", lambda: host_health(config.get("host_health"), existing, datetime.now(timezone.utc))),
+                              ("Hub deploy", lambda: hub_deploy_lag(existing, datetime.now(timezone.utc))),
                               ("Sentry", lambda: sentry(existing)),
                               ("Better Stack", lambda: betterstack(existing)),
                               *((workflow, lambda workflow=workflow: github(workflow, existing))
