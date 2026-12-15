@@ -68,6 +68,20 @@ class Routing(unittest.TestCase):
             self.assertNotIn("secret", reason)
             self.assertEqual(report["action"], "blocked")
 
+    def test_external_source_publication_reaches_owner_inbox(self):
+        for labels, gated in ((["app", "sentry", "dispatch"], True), (["ci", "github-actions", "dispatch"], False)):
+            with self.subTest(labels=labels), patch.object(d, "publish", return_value="42"), \
+                    patch.object(d, "call", return_value="") as call:
+                d.finish(dict(task(), labels=labels), "org/app", "/tmp/work", "abc",
+                         dict(action="publish", summary="Fixed"))
+                gates = [c.args for c in call.call_args_list if c.args[:2] == ("bdh", "gate")]
+                self.assertEqual(len(gates), int(gated))
+                if gated:
+                    self.assertIn("hub-43", gates[0])
+                    gate = json.loads(gates[0][-1])
+                    self.assertEqual(gate["kind"], "task")
+                    self.assertIn("https://github.com/org/app/pull/42", gate["what"])
+
     def test_monitor_must_not_close_held_or_blocked_work(self):
         ref = "vps-health:host"
         for row in (dict(task(), assignee="other"), dict(task(), status="blocked"), task(recovery="manual")):

@@ -27,6 +27,32 @@ def board(*args):
     return json.loads(call("bdh", *args, "--json"))
 
 
+# Sources whose bead text outsiders can write: a Sentry event needs only the
+# app's public DSN, a Better Stack cause comes from a monitored endpoint. Work
+# dispatched from them opens a draft PR, which ops-sync never arms for
+# auto-merge, so the owner reads the diff before it lands.
+EXTERNAL_SOURCES = {"sentry", "betterstack"}
+
+
+def external_input(row):
+    return bool(EXTERNAL_SOURCES.intersection(row.get("labels") or []))
+
+
+def review_gate(ident, repo, number):
+    """Put a draft from external input in the owner's inbox: GitHub does not
+    notify the owner of PRs their own account opens."""
+    url = f"https://github.com/{repo}/pull/{number}"
+    gate = dict(
+        kind="task",
+        what=f"Review draft {url}. Dispatch wrote it from text outsiders can send, so it does not merge itself.",
+        when_where="GitHub, when convenient",
+        steps=["Read the diff for anything the bug does not need.",
+               "Mark it ready for review to let it merge itself, or close it."],
+        done_when="The PR is ready for review or closed.",
+    )
+    call("bdh", "gate", "create", "--type=human", "--blocks", ident, "--reason", json.dumps(gate))
+
+
 def eligible(row):
     meta = row.get("metadata") or {}
     # This worker has only a local checkout. Leave specialist work ready
@@ -309,6 +335,7 @@ def publish(row, repo, root, sha, report):
         title,
         "--body",
         report["summary"],
+        *(["--draft"] if external_input(row) else []),
         cwd=root,
     )
     return url.rsplit("/", 1)[1]
@@ -400,6 +427,8 @@ def finish(row, repo, root, sha, report, workflow=None):
             report["action"] = "blocked"
             return recover(row, f"Publication stopped at {step}. Inspect {root} and remote branch/PR "
                                 f"before retrying. Check hooks and staged files. {note}")
+        if external_input(row):
+            review_gate(ident, repo, number)
         action = "merge" if report.get("merge_only") is True and not observed(row) else "verify"
     elif action in ("run", "verify"):
         number = report["number"]

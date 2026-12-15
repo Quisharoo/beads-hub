@@ -21,6 +21,9 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   closer handles only work explicitly marked complete at merge.
 - Sensitive changes keep any review the repo's own rules require (onemore: one
   Codex review for auth, sync formats, schema, credentials).
+- Exception: work dispatched from text outsiders can write (Sentry, Better
+  Stack) opens a draft PR and an inbox task, so the owner reads it before it
+  lands. Stuck-PR beads keep a PR's title and branch fenced in the description.
 
 ## Why
 
@@ -59,3 +62,7 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 - 2026-12-14: Codex's verdict gates merging (beads-hub#98), after #96 merged
   with two open P1s; #98 itself merged with an open P1 because it gated only
   ops-sync's arming. It is now the required status `codex-review` (hub-rb6k4).
+- 2026-12-15: dispatched PRs from Sentry and Better Stack beads open as drafts.
+  A security review found a forged `fatal` Sentry event could brief an
+  unattended worker whose PR then merged itself, guarded only by the model's
+  judgement and Codex's review.

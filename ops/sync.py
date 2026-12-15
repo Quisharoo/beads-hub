@@ -313,11 +313,12 @@ def pulls(repo, existing):
     done = "the PR merges or closes, or nothing blocks it."
     for pr in prs:
         ref = prefix + str(pr["number"])
-        title = f"PR {repo.split('/')[-1]}#{pr['number']} stuck — {pr['title']}"
+        # Anyone can open a PR, so its title and branch are external text.
+        title = f"PR {repo.split('/')[-1]}#{pr['number']} stuck"
         reasons = stuck_reasons(pr, required, now)
         if reasons:
-            details = (f"Branch {pr['headRefName']}, last updated {pr['updatedAt']}. "
-                       f"Blocked by: {'; '.join(reasons)}.")
+            details = (f"Last updated {pr['updatedAt']}. Blocked by: {'; '.join(reasons)}."
+                       + quoted("GitHub", title=pr["title"], branch=pr["headRefName"]))
             yield observation(ref, title, "stuck", pr["url"], details, done, reasons)
         elif (ref in tracked and pr["mergeable"] == "MERGEABLE" and not pr["isDraft"]
               and pr["reviewDecision"] != "CHANGES_REQUESTED" and required
@@ -329,7 +330,8 @@ def pulls(repo, existing):
         state = pr["state"].lower()
         if state == "open":
             continue  # Beyond the listing limit; judge it once it is listed.
-        yield observation(ref, pr["title"], state, pr["url"], f"The PR is {state}.", done)
+        yield observation(ref, f"PR {repo.split('/')[-1]}#{ref.rsplit(':', 1)[-1]} {state}", state,
+                          pr["url"], f"The PR is {state}.", done)
 
 
 def missing_followup(checkout, base, tip, main):

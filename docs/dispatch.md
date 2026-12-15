@@ -46,6 +46,9 @@ require the owner go to the inbox.
   requires all required results. Merge alone cannot prove deployment.
 - Publication uses a conventional single-line subject. If a hook or push fails,
   inspect the linked recovery, preserved worktree and remote before retrying.
+- Work from a `sentry` or `betterstack` bead opens a draft PR plus an inbox
+  task: outsiders can write that text (a Sentry event needs only the app's
+  public DSN), so it never merges itself. Mark the draft ready, or close it.
 
 - Only explicit merge-only reports use metadata.pr. Ops-sync checks all linked
   PRs and skips blocked or assigned work.
