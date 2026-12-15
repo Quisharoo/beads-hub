@@ -137,8 +137,25 @@ def update_arguments(args, machine, actor):
             "--claim", *args[i:]]
 
 
+def cpu_seconds(field):
+    """Parse ps time: macOS M:SS.cc, Linux [D-]HH:MM:SS, or plain seconds."""
+    days, _, clock = field.rpartition("-")
+    total = 0.0
+    for part in clock.split(":"):
+        total = total * 60 + float(part)
+    return total + int(days or 0) * 86400
+
+
+def script_version():
+    try:
+        stat = os.stat(__file__)
+    except OSError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
 def tree_cpu(pid, snapshot):
-    """Compare opaque ps time fields (formats differ on macOS and Linux)."""
+    """CPU seconds by (PID, start time) for the holder and its descendants."""
     children = {}
     for process in snapshot.values():
         children.setdefault(process.parent, []).append(process.pid)
@@ -149,9 +166,16 @@ def tree_cpu(pid, snapshot):
         if current == os.getpid() or current in times:
             continue  # Never count the worker or its own subprocesses.
         process = snapshot[current]
-        times[current] = (process.started, process.cpu)
+        times[(current, process.started)] = cpu_seconds(process.cpu or "0")
         pending.extend(children.get(current, ()))
     return times
+
+
+def activity(previous, current):
+    """CPU seconds used between samples, or None when processes came or went."""
+    if previous is None or previous.keys() != current.keys():
+        return None
+    return sum(max(0.0, current[key] - previous[key]) for key in current)
 
 
 def heartbeat(binary, inherited_lock, pid, started, bead):
@@ -159,9 +183,21 @@ def heartbeat(binary, inherited_lock, pid, started, bead):
     # exits, even if the foreground claim command has already returned.
     os.set_inheritable(inherited_lock, False)
     idle_seconds = int(os.environ.get("BEADS_HUB_IDLE_SECONDS", 2 * 60 * 60))
+    # Idle agent trees still tick: about 1 CPU second per 2 hours on an idle
+    # Claude Code session, against 20 or more while working (hub-eaas7).
+    budget = float(os.environ.get("BEADS_HUB_IDLE_CPU_SECONDS", 5))
     next_beat = last_change = time.monotonic()
     previous = None
+    used = 0.0
+    version = script_version()
     while os.fstat(inherited_lock).st_nlink:
+        current_version = script_version()
+        if version and current_version and current_version != version:
+            # A long-lived worker would otherwise run the old rules until its
+            # holder exits. Keep the PID and lock; the idle window restarts.
+            os.set_inheritable(inherited_lock, True)
+            os.execv(sys.executable, [sys.executable, __file__, "--heartbeat-worker", binary,
+                                      str(inherited_lock), str(pid), started, bead])
         now = time.monotonic()
         # Check the holder frequently, but scan the tree only at renewal or expiry.
         sample = now >= next_beat or now - last_change >= idle_seconds
@@ -174,8 +210,11 @@ def heartbeat(binary, inherited_lock, pid, started, bead):
             return
         if sample:
             current_cpu = tree_cpu(pid, snapshot)
-            if current_cpu != previous:
-                previous = current_cpu
+            delta = activity(previous, current_cpu)
+            previous = current_cpu
+            used = used + delta if delta is not None else budget
+            if used >= budget:
+                used = 0.0
                 last_change = now
             if now - last_change >= idle_seconds:
                 return

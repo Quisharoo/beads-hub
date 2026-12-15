@@ -1,18 +1,21 @@
 # 0004 Claims follow activity, for any agent
 
 Status: Accepted 2026-12-14 (hub-jsx3.14, hub-segw.13, hub-segw.25,
-beads-hub#59, #79)
+beads-hub#59, #79); CPU budget and worker upgrade 2026-12-15 (hub-eaas7)
 
 ## Decision
 
-- The heartbeat worker stops when the holder exits or its process tree shows no
-  CPU time change for `BEADS_HUB_IDLE_SECONDS` (default two hours). The lease
-  then expires and `bdh reclaim` returns the bead to the queue.
+- The heartbeat worker stops when the holder exits or its process tree uses less
+  than `BEADS_HUB_IDLE_CPU_SECONDS` of CPU (default 5) over
+  `BEADS_HUB_IDLE_SECONDS` (default two hours). The lease then expires and
+  `bdh reclaim` returns the bead to the queue.
 - Every executable follows the same rule. At renewal and at the idle deadline
-  the worker compares CPU times by PID and start time, excluding itself and its
-  descendants. A child appearing or disappearing changes the sample. Work
+  the worker sums CPU used by PID and start time, excluding itself and its
+  descendants. A child appearing or disappearing counts as activity. Work
   between samples can go unseen, and other sessions sharing a server process can
   keep a claim alive.
+- A running worker re-executes when its installed script changes, so new rules
+  reach existing claims. Its idle window restarts.
 - An agent can release its own claim with `bdh unclaim`.
 
 ## Why
@@ -22,6 +25,10 @@ beads-hub#59, #79)
   time.
 - Per-agent rules (Codex thread activity) left every other agent holding claims
   forever.
+- Any CPU change was too sensitive (hub-eaas7). On 2026-12-15, idle Claude Code
+  trees used about 0.01 CPU seconds a minute and kept 4 claims, 3 of them P1,
+  for 17 hours. A working session used about 1.5 a minute. Workers started
+  before hub-segw.25 also kept the old rule until their holder exited.
 
 ## Revisit if
 
