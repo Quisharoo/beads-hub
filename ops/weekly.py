@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from statistics import median
 
-from sync import CONFIG, HOME, command
+from sync import CONFIG, HOME, command, load_config
 
 WEEK = timedelta(days=7)
 STATE = HOME / ".local/state/beads-hub"
@@ -118,7 +118,7 @@ def outcomes(repo, prs, commits, bugs):
 
 
 def collect(start):
-    repos = json.loads(CONFIG.read_text())["pr_repos"]
+    repos = load_config(CONFIG)["pr_repos"]
     policy = CONFIG.with_name("policy.json")
     labels = json.loads(policy.read_text()).get("dispatch_labels", []) if policy.exists() else []
     events, bugs = hub(start)
