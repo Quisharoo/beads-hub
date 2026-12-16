@@ -10,6 +10,9 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   PR's head: pending until the review finishes, failing while a Codex thread is
   unresolved. GitHub enforces it on every merge path. No person reviews or
   presses merge.
+- A review carries over a rebase that leaves the PR's diff as reviewed. When the
+  diff changes after a review, ops-sync comments `@codex review` once for that
+  head, since Codex reviews by itself only when a PR opens (hub-15tj4).
 - Only repos with at least one required check are armed. A repo without one
   fails the org standard check instead (hub-segw.23).
 - beads-hub deploys itself from `main` every 5 minutes. A failed deploy files a
@@ -56,6 +59,10 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   review guidelines to P0/P1 rather than loosening the gate.
 
 ## History
+
+- 2026-12-16: ops-sync asks Codex to re-review a changed diff and carries the
+  review over diff-identical rebases, after three PRs sat green overnight
+  waiting on a review nobody requested (hub-15tj4).
 
 - 2026-12-14: replaced "agents review and land PRs" in the owner's agent
   instructions.

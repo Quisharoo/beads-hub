@@ -405,7 +405,18 @@ REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!) {
       comments(first: 1) { nodes { author { login } body } } } } } } }"""
 
 
-def review_blockers(repo, number, head):
+def pr_diff(repo, base, sha):
+    """The PR's full diff at `sha` against its merge base with `base`, or None
+    when GitHub cannot serve it. The raw diff keeps hunk positions, file modes
+    and blob hashes, so a moved, re-moded or binary change is a different change."""
+    try:
+        return command("gh", "api", "-H", "Accept: application/vnd.github.diff",
+                       f"repos/{repo}/compare/{base}...{sha}", parse=False)
+    except RuntimeError:
+        return None  # Too large or unavailable: an unseen difference must not pass.
+
+
+def review_blockers(repo, number, head, base="main"):
     """Why Codex's review of `head` keeps this PR from merging, or [] once it may."""
     comments = command("gh", "api", "--paginate", "--slurp",
                        f"repos/{repo}/issues/{number}/comments?per_page=100")
@@ -415,9 +426,13 @@ def review_blockers(repo, number, head):
     review = (states[-1].get("code_review") or {}) if states else {}
     if review.get("status") != "completed":
         return ["Codex review has not finished; it runs on open, or comment '@codex review'"]
-    if review.get("commit_sha") != head:
-        # A clear review of an earlier commit says nothing about what was pushed since.
-        return ["Codex review has not finished for the head commit; comment '@codex review'"]
+    reviewed = review.get("commit_sha")
+    if reviewed != head:
+        # A clear review of an earlier commit says nothing about a change pushed
+        # since, but a rebase that leaves the PR's diff as reviewed needs no new one.
+        before = pr_diff(repo, base, reviewed) if reviewed else None
+        if before is None or before != pr_diff(repo, base, head):
+            return [STALE_REVIEW]
     owner, name = repo.split("/")
     data = command("gh", "api", "graphql", "-f", f"query={REVIEW_THREADS}", "-F", f"owner={owner}",
                    "-F", f"name={name}", "-F", f"number={number}")
@@ -434,13 +449,28 @@ def review_blockers(repo, number, head):
 
 
 REVIEW_CHECK = "codex-review"
+STALE_REVIEW = "Codex reviewed an earlier diff; ops-sync asked it to review the head"
+# Marks ops-sync's own review request, so each head is asked about once.
+REVIEW_REQUEST = "<!-- ops-sync:review-request {sha} -->"
+
+
+def request_review(repo, number, head):
+    """Ask Codex to review `head`, once: it reviews by itself only when a PR opens."""
+    marker = REVIEW_REQUEST.format(sha=head)
+    comments = command("gh", "api", "--paginate", "--slurp",
+                       f"repos/{repo}/issues/{number}/comments?per_page=100")
+    if any(marker in (comment.get("body") or "") for page in comments for comment in page):
+        return
+    print(f"{repo}#{number}: asking Codex to review {head[:9]}")
+    command("gh", "api", "-X", "POST", f"repos/{repo}/issues/{number}/comments",
+            "-f", f"body=@codex review\n\n{marker}")
 
 
 def review_status(repo, apply):
     """Post Codex's verdict on every open PR's head as the required status
     REVIEW_CHECK, so GitHub enforces it on every merge path (one owner)."""
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200",
-                  "--json", "number,headRefOid,author")
+                  "--json", "number,headRefOid,baseRefName,author")
     # One status per commit: PRs sharing a head get the worst verdict among them.
     verdicts = {}
     for pr in prs:
@@ -448,8 +478,11 @@ def review_status(repo, apply):
         if author in REVIEW_EXEMPT:
             verdict = ("success", f"{author}: Codex does not review this author")
         else:
-            blockers = review_blockers(repo, pr["number"], sha)
-            pending = blockers and blockers[0].startswith("Codex review has not finished")
+            blockers = review_blockers(repo, pr["number"], sha, pr.get("baseRefName") or "main")
+            if blockers == [STALE_REVIEW] and apply:
+                request_review(repo, pr["number"], sha)
+            pending = blockers and (blockers[0] == STALE_REVIEW
+                                    or blockers[0].startswith("Codex review has not finished"))
             verdict = (("pending" if pending else "failure") if blockers else "success",
                        f"#{pr['number']}: {blockers[0]}" if blockers else "Codex review finished with no open threads")
         verdicts.setdefault(sha, []).append((pr["number"], verdict))

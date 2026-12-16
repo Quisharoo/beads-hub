@@ -366,7 +366,7 @@ class AutoMerge(unittest.TestCase):
         self.assertEqual((enabled, hub.writes), ([7], []))
 
     def gh(self, prs, review="completed", threads=(), required=("validation", "codex-review"), more=False,
-           posted=(), reviewed="abc"):
+           posted=(), reviewed="abc", diffs=None, asked=()):
         """A fake gh: required checks, open PRs, Codex's summary and threads, commit statuses."""
         seen, writes = [], []
         state = '<!-- codex-review-state:v1 {"code_review":{"status":"%s","commit_sha":"%s"}} -->' % (review, reviewed)
@@ -377,6 +377,12 @@ class AutoMerge(unittest.TestCase):
             if "-X" in args:
                 writes.append(dict(arg.split("=", 1) for arg in args if "=" in arg and not arg.startswith("repos/")))
                 return {}
+            if "/compare/" in path:
+                diff = (diffs or {}).get(path.rsplit("...", 1)[1])
+                if diff is None:
+                    raise RuntimeError("gh api exited 1")
+                self.assertIn("Accept: application/vnd.github.diff", args)
+                return diff
             if path.endswith("rules/branches/main"):
                 return [{"type": "required_status_checks", "parameters": {"required_status_checks":
                          [{"context": name} for name in required]}}]
@@ -387,7 +393,8 @@ class AutoMerge(unittest.TestCase):
             if "/statuses" in path:
                 return list(posted)
             if "comments" in path:
-                return [[{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": state}]] if review else [[]]
+                mine = [{"user": {"login": "Quisharoo"}, "body": sync.REVIEW_REQUEST.format(sha=sha)} for sha in asked]
+                return [([{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": state}] if review else []) + mine]
             if path == "graphql":
                 return {"data": {"repository": {"pullRequest": {"reviewThreads": {
                     "pageInfo": {"hasNextPage": more}, "nodes": [
@@ -440,11 +447,43 @@ class AutoMerge(unittest.TestCase):
 
     def test_a_clear_review_of_an_earlier_commit_does_not_pass_the_head(self):
         # beads-hub#100 review (P1): a push after the review must not ride on it.
-        pr = {"number": 7, "headRefOid": "new", "author": {"login": "Quisharoo"}}
-        seen, writes, armed, arm = self.gh([pr], reviewed="old")
+        # hub-15tj4: Codex reviews by itself only on open, so ops-sync asks, once per head.
+        pr = {"number": 7, "headRefOid": "new", "baseRefName": "main", "author": {"login": "Quisharoo"}}
+        changed = {"old": self.patch("a.js", "+one"), "new": self.patch("a.js", "+two")}
+        for diffs in (changed, {"new": changed["new"]}, None):  # changed, or the old diff is unreadable
+            seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=diffs)
+            sync.review_status("o/r", True)
+            asks = [w for w in writes if "body" in w]
+            self.assertEqual(len(asks), 1, diffs)
+            self.assertTrue(asks[0]["body"].startswith("@codex review"))
+            self.assertIn(sync.REVIEW_REQUEST.format(sha="new"), asks[0]["body"])
+            self.assertEqual([w["state"] for w in writes if "state" in w], ["pending"])
+        seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=changed, asked=("new",))
         sync.review_status("o/r", True)
-        self.assertEqual(writes[0]["state"], "pending")
-        self.assertIn("@codex review", writes[0]["description"])
+        self.assertEqual([w for w in writes if "body" in w], [], "asked again for the same head")
+        seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=changed)
+        sync.review_status("o/r", False)
+        self.assertEqual(writes, [], "a dry run asked")
+
+    def test_a_rebase_that_keeps_the_reviewed_diff_keeps_the_review(self):
+        # hub-15tj4: a rebase that leaves the PR's diff as reviewed needs no new review.
+        pr = {"number": 7, "headRefOid": "new", "baseRefName": "main", "author": {"login": "Quisharoo"}}
+        reviewed = self.patch("a.js", "+one", at=3)
+        for head, expected in [
+                (reviewed, "success"),
+                # beads-hub#133 review: the same lines in another place are a new change,
+                (self.patch("a.js", "+one", at=40), "pending"),
+                # and so is a mode change the hunks don't show.
+                (reviewed.replace("index 1..2 100644", "index 1..2 100755"), "pending"),
+                (None, "pending")]:  # GitHub cannot serve the head's diff
+            seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs={"old": reviewed, "new": head})
+            sync.review_status("o/r", True)
+            self.assertEqual([w["state"] for w in writes if "state" in w], [expected], head)
+
+    @staticmethod
+    def patch(name, line, at=1):
+        return (f"diff --git a/{name} b/{name}\nindex 1..2 100644\n--- a/{name}\n+++ b/{name}\n"
+                f"@@ -{at},2 +{at},3 @@ ctx\n ctx\n{line}\n")
 
     def test_prs_sharing_a_head_get_the_worst_verdict(self):
         # beads-hub#100 review: a clear PR must not overwrite another's failure on the same commit.
