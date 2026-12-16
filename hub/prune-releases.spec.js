@@ -14,6 +14,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('prune-releases.sh', import.meta.url));
+
+/** @param {number} n */
 const sha = (n) => n.toString(16).padStart(40, '0');
 
 test('keeps the newest prepared releases and every pinned one, deletes the rest', async (t) => {
