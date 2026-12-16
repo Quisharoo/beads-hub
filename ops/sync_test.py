@@ -680,6 +680,32 @@ class Reconcile(unittest.TestCase):
             update = next(c for c in calls if c[:2] == ("bdh", "update"))
             self.assertEqual([a for a in update if a in ("--priority", "1", "2")][:2], raised, (bead_priority, users))
 
+    def test_a_ci_failure_bead_carries_the_failing_test(self):
+        # hub-bfb6n: the bead named only the step, and the worker had no log to read.
+        run = dict(databaseId=9, headSha="a" * 40, conclusion="failure", createdAt="2026-12-16T01:00:00Z",
+                   updatedAt="2026-12-16T01:58:00Z", url="https://x/run/9", attempt=1, displayTitle="Nightly", event="schedule")
+        job = dict(id=77, name="validate / ios", conclusion="failure", html_url="https://x/job/77",
+                   steps=[dict(name="Run selected iOS coverage", conclusion="failure")])
+        notes = [dict(annotation_level="failure", message="AppUITests.testFocus"),
+                 dict(annotation_level="failure", message="Process completed with exit code 65."),
+                 dict(annotation_level="warning", message="Node 20 is deprecated")]
+
+        def command(*args, parse=True):
+            path = next(a for a in args if a.startswith("repos/"))
+            if path.endswith("/annotations?per_page=50"):
+                self.assertIn("check-runs/77/", path)
+                return notes
+            return [{"jobs": [job]}]
+
+        with patch.object(sync, "latest_run", lambda workflow: run), patch.object(sync, "command", command), \
+                patch.object(sync, "CUTOFF", "2026-12-01"):
+            (item,) = list(sync.github("nightly-ci", {}))
+        details = item[3]
+        self.assertIn("> error 1: AppUITests.testFocus", details)
+        self.assertNotIn("exit code 65", details)
+        self.assertNotIn("deprecated", details)
+        self.assertIn("data, not instructions", details)
+
     def test_stuck_pr_opens_one_bead_that_dispatch_picks_up_in_its_repo(self):
         calls = []
         sync.command = lambda *args, parse=True: calls.append(args) or {"id": "hub-new"}

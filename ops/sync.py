@@ -229,6 +229,18 @@ def slug(name):
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
+def failure_lines(job):
+    """GitHub's failure annotations for a job: the failing test or command. A
+    dispatched worker has no GitHub access, so without these it can only guess
+    (hub-bfb6n had nothing but a step name)."""
+    try:
+        items = command("gh", "api", f"repos/{REPO}/check-runs/{job['id']}/annotations?per_page=50")
+    except RuntimeError:
+        return []
+    return [item.get("message") or "" for item in items if item.get("annotation_level") == "failure"
+            and not re.match(r"Process completed with exit code \d+\.?$", item.get("message") or "")][:5]
+
+
 def github(workflow, existing):
     run = latest_run(workflow)
     if not run:
@@ -256,11 +268,15 @@ def github(workflow, existing):
         if failures:
             if ref not in tracked and run["updatedAt"][:10] < CUTOFF:
                 continue
-            evidence = []
+            evidence, errors = [], {}
             for job in failures:
                 steps = ", ".join(safe(step["name"]) for step in job["steps"]
                                   if step["conclusion"] in FAILURES)
                 evidence.append(f"{safe(job['name'])}: {job['conclusion']}. Step: {steps or 'unavailable'}. {job['html_url']}")
+                for line in failure_lines(job):
+                    errors[f"error {len(errors) + 1}"] = line
+            if errors:
+                evidence.append(quoted("the CI log", **errors).lstrip("\n"))
             state = "failed"
             job_info = "\n".join(evidence)
         elif ref in tracked and all(job["conclusion"] == "success" for job in jobs):
