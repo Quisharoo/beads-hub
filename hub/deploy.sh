@@ -473,4 +473,7 @@ start_jobs
 start_autodeploy
 printf '%s\n' "$sha" > "$stage/deployed"
 mv -Tf "$stage/deployed" "$root/deployed"
+# The active release and the one it replaced, plus the newest prepared ones.
+bash "${BASH_SOURCE[0]%/*}/prune-releases.sh" "$root" 10 "$sha" ${prior:+"$prior"} ||
+  echo 'Could not prune old releases; disk use will grow.' >&2
 printf 'Beads Hub release %s active\n' "$sha"
