@@ -24,6 +24,45 @@ test('a missing policy file enforces nothing', async (t) => {
   await assert.rejects(loadPolicy(join(directory, 'policy.json')));
 });
 
+test('every new work item names exactly one project when enabled', () => {
+  const policy = { require_acceptance: true, projects: ['repo:*', 'personal'] };
+  const item = (/** @type {string[]} */ labels) => ({
+    title: 't',
+    acceptance_criteria: 'done when',
+    labels
+  });
+  const ok = (/** @type {unknown} */ body, operation = 'issues.create') =>
+    refusal(policy, operation, body) === undefined;
+  assert.ok(ok(item(['app', 'repo:onemore'])));
+  assert.ok(ok(item(['personal'])));
+  for (const labels of [
+    [],
+    ['app'],
+    ['repo:'],
+    ['repo:a', 'repo:b'],
+    ['personal', 'repo:a']
+  ])
+    assert.match(
+      refusal(policy, 'issues.create', item(labels)) ?? '',
+      /Principle 9\. Name the project.*exactly one of repo:\*, personal.*-l app,repo:onemore/,
+      JSON.stringify(labels)
+    );
+  // Every create envelope, so a batch cannot carry one unlabelled item.
+  assert.ok(
+    !ok({ items: [item(['repo:a']), item(['app'])] }, 'issues.batchCreate')
+  );
+  assert.ok(!ok({ items: [{ create: item(['app']) }] }, 'issues.batchApply'));
+  // Gates and events are not work; an unset list enforces nothing.
+  assert.ok(ok({ title: 'g', issue_type: 'gate' }));
+  assert.ok(ok({ title: 'e', issue_type: 'event' }));
+  assert.equal(refusal(on, 'issues.create', item(['app'])), undefined);
+  // Acceptance is still checked first, with its own fix.
+  assert.match(
+    refusal(policy, 'issues.create', { title: 't', labels: ['repo:a'] }) ?? '',
+    /--acceptance/
+  );
+});
+
 test('acceptance is required on every create envelope when enabled', () => {
   const done = { title: 't', acceptance_criteria: 'done when' };
   const bare = { title: 't' };
@@ -116,6 +155,63 @@ test('the tools gateway refuses a create without acceptance before core', async 
   await assert.rejects(
     invokeTool(gateway, 'create', 'desk', { title: 'x' }),
     (error) => error instanceof ToolError && error.status === 503
+  );
+});
+
+test('every create interface can carry the project the policy requires', async (t) => {
+  // Codex review on #130: the tools create schema took no labels, so with
+  // projects on, MCP and HTTP automations could not create anything.
+  const directory = await mkdtemp(join(tmpdir(), 'policy-'));
+  /** @type {unknown[]} */
+  const bodies = [];
+  const core = createServer(async (request, response) => {
+    let text = '';
+    for await (const chunk of request) text += chunk;
+    bodies.push(JSON.parse(text));
+    response.setHeader('content-type', 'application/json');
+    response.end('{"id":"hub-1"}');
+  }).listen(0, '127.0.0.1');
+  t.after(async () => {
+    core.close();
+    await rm(directory, { force: true, recursive: true });
+  });
+  await once(core, 'listening');
+  const address = core.address();
+  assert(address && typeof address === 'object');
+  await writeFile(join(directory, 'token'), 'internal');
+  const policy = join(directory, 'policy.json');
+  await writeFile(
+    policy,
+    '{"require_acceptance":true,"projects":["repo:*","personal"]}'
+  );
+  const gateway = createGateway(
+    join(directory, 'token'),
+    'workspace',
+    address.port,
+    policy
+  );
+  const done = { title: 'x', acceptance_criteria: 'done when' };
+  await assert.rejects(
+    invokeTool(gateway, 'create', 'desk', done),
+    (error) =>
+      error instanceof ToolError &&
+      error.status === 400 &&
+      /Principle 9\. Name the project/.test(error.message)
+  );
+  assert.equal(bodies.length, 0);
+  assert.deepEqual(
+    await invokeTool(gateway, 'create', 'desk', {
+      ...done,
+      labels: ['app', 'repo:onemore']
+    }),
+    { id: 'hub-1' }
+  );
+  assert.deepEqual(/** @type {{labels?: string[]}} */ (bodies[0]).labels, [
+    'app',
+    'repo:onemore'
+  ]);
+  await assert.rejects(async () =>
+    invokeTool(gateway, 'create', 'desk', { ...done, labels: ['bad label'] })
   );
 });
 

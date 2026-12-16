@@ -475,6 +475,18 @@ Revisit if: acceptance criteria turn into filler ("done when done"), or refusals
 in the gateway log mostly hit quick notes rather than real work. Then narrow the
 rule (for example to bugs and P1/P2) instead of adding exceptions.
 
+Add `"projects": ["repo:*", "personal"]` to require every new work issue to
+carry exactly one project label: `repo:<name>`, or `personal` for the owner's
+own tasks. A trailing `*` matches any suffix. Each project then has its own
+queue (`bdh ready --label repo:onemore`), and the owner can see their own tasks
+with `bdh list --label personal`. The refusal names the labels and an example.
+ops-sync and auto-deploy label their incidents already; set `betterstack_repos`
+in `ops.json` (`{"heartbeat:<id>": "beads-hub"}`) for monitors outside the app.
+
+Revisit if: agents pick a project label at random to get past the refusal, or
+work that spans projects keeps being refused. Then link one bead per project
+rather than allowing several labels.
+
 ## Optional household board
 
 The tailnet gateway serves a second Beads database on a separate authenticated

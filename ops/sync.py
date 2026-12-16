@@ -25,12 +25,14 @@ from urllib.request import Request, urlopen
 HOME = Path.home()
 SENTRY = "https://sentry.io/api/0"
 BETTER = "https://uptime.betterstack.com/api/v6"
+# This repository: the hosts and the hub that ops-sync watches belong to it.
+HUB_REPO = "beads-hub"
 CONFIG = Path(os.environ.get("OPS_CONFIG") or HOME / ".config/beads-hub/ops.json")
 
 
 def configure(config):
     """Set the watched repos, projects and workflows from ops.json."""
-    global HEARTBEAT_URL, XCODE_CLOUD, REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
+    global HEARTBEAT_URL, APP_REPO, BETTERSTACK_REPOS, XCODE_CLOUD, REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
     REPO = config["workflow_repo"]
     WORKFLOWS = tuple(config["workflows"])
     # Workflows that share one file and differ by run title (e.g. Coach eval modes).
@@ -51,6 +53,9 @@ def configure(config):
     # Better Stack heartbeat pinged after a clean --apply run. A run that keeps
     # failing, or a timer that stops, then raises one incident (hub-eyt26).
     HEARTBEAT_URL = config.get("heartbeat_url")
+    # Project labels for the incidents ops-sync files (hub-wide policy.json projects).
+    APP_REPO = REPO.rsplit("/", 1)[-1]
+    BETTERSTACK_REPOS = config.get("betterstack_repos", {})
     SENTRY_ORG = config["sentry"]["org"]
     SENTRY_PROJECT = config["sentry"]["project"]
     SENTRY_SEARCHES = tuple(config["sentry"]["searches"])
@@ -738,9 +743,7 @@ def reconcile(item, existing, apply):
             label = "beads-hub"
         if source in {"vps-health", "beads-hub"}:
             label += ",needs:host"
-        if source == "github":
-            # A stuck PR's author session is usually gone, so ops-dispatch takes it, in the PR's repo.
-            label += f",repo:{ref.split(':')[1].rsplit('/', 1)[-1]}"
+        label += f",repo:{project(ref)}"
         if dispatch or ":pr:" in ref:
             label += ",dispatch"
         kind = "bug" if source == "sentry" else "task"
@@ -755,6 +758,21 @@ def reconcile(item, existing, apply):
                       "--acceptance", done, "--json")
         existing[ref.split(":recurrence:", 1)[0]] = new
         print(f"created {new['id']}")
+
+
+def project(ref):
+    """The repo a new incident belongs to, so it lands in that project's queue.
+    The hub refuses a bead without one (policy.json projects)."""
+    source, rest = ref.split(":", 1)
+    if source == "github":
+        # A stuck PR's author session is usually gone, so ops-dispatch takes it, in the PR's repo.
+        return rest.split(":", 1)[0].rsplit("/", 1)[-1]
+    if source in {"vps-health", "beads-hub"}:
+        return HUB_REPO  # the hosts and the hub's own deploys
+    if source == "betterstack":
+        # Monitors cover several projects; ops.json says which, by monitor:<id> or heartbeat:<id>.
+        return BETTERSTACK_REPOS.get(":".join(rest.split(":", 2)[:2]), APP_REPO)
+    return APP_REPO  # sentry, testflight, xcodecloud watch the app
 
 
 def source_index(rows):
