@@ -649,6 +649,37 @@ class Reconcile(unittest.TestCase):
         self.assertTrue(lines)
         self.assertTrue(all(line.startswith("> ") for line in lines), lines)
 
+    def test_sentry_priority_follows_spread_and_only_rises(self):
+        # 2026-12-16: every Sentry bead was P1, so one user's single hang crowded the P1 list.
+        def read_config(config, path):
+            config.read_dict({"auth": {"token": "test"}})
+
+        def run(issue, existing):
+            calls = []
+            sync.command = lambda *args, parse=True: (
+                [dict(existing_bead, priority=bead_priority)] if args[1] == "show" else calls.append(args) or {"id": "hub-new"})
+            with patch.object(sync, "request", lambda url, token: ([issue], {})), \
+                    patch.object(sync.configparser.ConfigParser, "read", read_config):
+                for item in sync.sentry(existing):
+                    sync.reconcile(item, existing, True)
+            return calls
+
+        base = dict(id="77", shortId="APP-1", status="unresolved", count=1, title="t", culprit="c",
+                    lastSeen=sync.CUTOFF, substatus="new")
+        for issue, priority in [(dict(base, level="fatal", userCount=1), "2"),
+                                (dict(base, level="error", userCount=2), "1"),
+                                (dict(base, level="error", userCount=1, substatus="regressed"), "1")]:
+            existing_bead, bead_priority = None, None
+            create = run(issue, {})[0]
+            self.assertEqual(create[create.index("--priority") + 1], priority, issue)
+
+        ref = f"sentry:{sync.SENTRY_ORG}:77"
+        for bead_priority, users, raised in [(2, 2, ["--priority", "1"]), (1, 1, [])]:
+            existing_bead = self.bead(external_ref=ref)
+            calls = run(dict(base, level="error", userCount=users, count=users * 10), {ref: existing_bead})
+            update = next(c for c in calls if c[:2] == ("bdh", "update"))
+            self.assertEqual([a for a in update if a in ("--priority", "1", "2")][:2], raised, (bead_priority, users))
+
     def test_stuck_pr_opens_one_bead_that_dispatch_picks_up_in_its_repo(self):
         calls = []
         sync.command = lambda *args, parse=True: calls.append(args) or {"id": "hub-new"}

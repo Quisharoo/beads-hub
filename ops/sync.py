@@ -96,9 +96,10 @@ def quoted(source, **fields):
             "app's public DSN or a monitored endpoint can write it):\n" + "\n".join(lines)) if lines else ""
 
 
-def observation(ref, title, state, link, details, done, fingerprint=None, *, dispatch=False, run_updated=None):
+def observation(ref, title, state, link, details, done, fingerprint=None, *, dispatch=False, run_updated=None,
+                priority=None):
     return (ref, safe(title, 160), state, f"{link}\n{details}",
-            fingerprint if fingerprint is not None else details, done, dispatch, run_updated)
+            fingerprint if fingerprint is not None else details, done, dispatch, run_updated, priority)
 
 
 def sentry_issues(token, search):
@@ -139,8 +140,8 @@ def sentry(existing):
         # Agents take fatal issues, errors reaching a second user, and any error
         # that came back after a fix. A one-user error that never regressed stays
         # unowned: dispatch spends Codex credits on each bead.
-        actionable = active and (level == "fatal" or level == "error" and (
-            users >= 2 or issue.get("substatus") == "regressed"))
+        spreading = users >= 2 or issue.get("substatus") == "regressed"
+        actionable = active and (level == "fatal" or level == "error" and spreading)
         if ref not in existing and (not actionable or (issue.get("lastSeen") or "")[:10] < CUTOFF):
             continue
         issue_id = issue["id"]
@@ -155,7 +156,10 @@ def sentry(existing):
                           f"https://{SENTRY_ORG}.sentry.io/issues/{issue_id}/", details,
                           "the affected build and flow are identified and recovery is verified.",
                           [status, issue.get("substatus"), level, users, int(issue.get("count") or 0) // 5],
-                          dispatch=actionable)
+                          dispatch=actionable,
+                          # P1 means users are hit now: a second user, or back after a fix.
+                          # One user's error or hang is still work, just not urgent (P2).
+                          priority="1" if active and spreading else "2")
 
 
 def betterstack(existing):
@@ -687,7 +691,7 @@ def xcode_cloud(existing):
 
 
 def reconcile(item, existing, apply):
-    ref, title, state, details, fingerprint, done, dispatch, run_updated = item
+    ref, title, state, details, fingerprint, done, dispatch, run_updated, urgency = item
     bead = existing.get(ref)
     if bead:
         bead = command("bdh", "show", bead["id"], "--json")[0]
@@ -768,8 +772,10 @@ def reconcile(item, existing, apply):
     if not apply:
         return
     if bead:
+        # A source that starts hitting more users raises its bead; nothing here lowers one.
+        raise_to = ["--priority", urgency] if urgency and int(urgency) < int(bead.get("priority", 9)) else []
         command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
-                "--append-notes", note, "--json")
+                "--append-notes", note, *raise_to, "--json")
     else:
         source = ref.split(":", 1)[0]
         area = {"vps-health": "ops", "sentry": "app", "github": "ci", "testflight": "ci", "xcodecloud": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
@@ -782,8 +788,8 @@ def reconcile(item, existing, apply):
         if dispatch or ":pr:" in ref:
             label += ",dispatch"
         kind = "bug" if source == "sentry" else "task"
-        # P1 when users are hit now (app errors, outages); P2 for red CI and release checks.
-        priority = "1" if source in {"sentry", "betterstack"} else "2"
+        # P1 when users are hit now (spreading app errors, outages); P2 for red CI and release checks.
+        priority = urgency or ("1" if source == "betterstack" else "2")
         if kind == "bug":
             # Native Beads create validation requires this section on a bug.
             link = details.split("\n", 1)[0]
