@@ -162,6 +162,36 @@ class Lifecycle(unittest.TestCase):
             recovery.assert_called_once()
             worker.assert_not_called()
 
+    def test_merged_pr_naming_the_bead_turns_the_run_into_verification(self):
+        # hub-v5lr: its fix merged as onemore#3291, recorded only in notes, and dispatch
+        # re-implemented it twice before opening a recovery task.
+        listed = json.dumps([dict(number=3291, title="fix: keep logging offline (hub-43)"),
+                             dict(number=3292, title="fix: follow-up (hub-43.1)"),
+                             dict(number=3293, title="chore: hub-430 cleanup")])
+        with patch.object(d, "call", return_value=listed) as cmd:
+            self.assertEqual(d.merged_prs_naming("org/app", "hub-43"), [3291])
+            self.assertIn('"hub-43" in:title', cmd.call_args.args)
+        current = dict(task(), assignee="pro", status="in_progress")
+        briefs = []
+
+        def work(row, repo, root, sha):
+            briefs.append(d.brief(row, repo, sha))
+            return dict(action="verified", summary="#3291 meets the acceptance criteria on main")
+
+        with (
+            patch.object(d, "call", side_effect=lambda *a, **k: listed if a[:3] == ("gh", "pr", "list") else ""),
+            patch.object(d, "board", return_value=[current]),
+            patch.object(d, "checkout", return_value=(Path("."), "abc")),
+            patch.object(d, "work", side_effect=work),
+            patch.object(d, "finish"),
+            patch.object(d, "changes", return_value="dirty"),
+            patch.object(d, "LOG", Path(tempfile.mkdtemp())),
+        ):
+            d.dispatch(task(), "org/app")
+        self.assertEqual(len(briefs), 1)
+        self.assertIn("Merged PR #3291 in org/app names this bead", briefs[0],
+                      "Tell the worker about a merged PR that names the bead, so it verifies instead of redoing it (hub-dvwqs).")
+
     def test_reject_unsafe_targets(self):
         for name in ("..", "../app", "a/b", "--help", ""):
             with self.assertRaises(ValueError):

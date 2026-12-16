@@ -55,6 +55,9 @@ require the owner go to the inbox.
 
 - Only explicit merge-only reports use metadata.pr. Ops-sync checks all linked
   PRs and skips blocked or assigned work.
+- A merged PR whose title names the bead, such as one a session opened and
+  recorded only in notes, goes into the worker's brief: the worker verifies it
+  on main and changes code only for what is still missing.
 - verify_pr and dispatch_run suppress dispatch until ops-sync sees the PR settle
   or the run complete. A closed unmerged PR goes back for repair.
 - Attempts survive restarts. Two unsuccessful attempts or an explicit blocker

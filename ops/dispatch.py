@@ -219,6 +219,20 @@ def work(row, repo, root, sha):
         return json.loads(output.read_text())
 
 
+def merged_prs_naming(repo, ident):
+    """Merged PRs whose title names this bead, newest first.
+
+    A session that lands a bead's fix often records the PR only in notes, which
+    leaves no metadata.pr; dispatch then re-implemented merged work until it
+    exhausted its attempts (hub-v5lr after onemore#3291)."""
+    rows = json.loads(call("gh", "pr", "list", "-R", repo, "--state", "merged", "--search",
+                           f'"{ident}" in:title', "--json", "number,title", "--limit", "5"))
+    # hub-v5lr must not match hub-v5lr.1 or hub-v5lrx.
+    named = re.compile(r"(?<![\w.-])" + re.escape(ident) + r"(?![\w-]|\.\w)")
+    return [int(pr["number"]) for pr in rows
+            if re.fullmatch("[1-9][0-9]*", str(pr.get("number"))) and named.search(pr.get("title") or "")]
+
+
 def repository(row, default):
     names = [s[5:] for s in row.get("labels", []) if s.startswith("repo:")]
     name = names[0] if names else default.split("/")[1]
@@ -558,6 +572,16 @@ def dispatch(row, default, workflows=None):
             raise
         if row.get("settled") and observed(row):
             return  # sync.pulls will confirm and retire it without a model turn.
+        try:
+            merged = merged_prs_naming(repo, ident)
+        except (ValueError, KeyError, TypeError, subprocess.SubprocessError, OSError):
+            merged = []  # Optional evidence: the worker still checks main.
+        if merged:
+            listed = ", ".join(f"#{n}" for n in merged)
+            row["notes"] = (row.get("notes") or "") + (
+                f"\nMerged PR {listed} in {repo} names this bead in its title. Check it on this checkout first: "
+                "if the acceptance criteria are met, report verified with that evidence; change code only for "
+                "what is still missing.")
         call("bdh", "update", ident, "--set-metadata", "dispatch_attempts=" + str(attempts + 1))
         if target:
             row["repair"] = target
