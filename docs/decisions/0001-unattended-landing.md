@@ -13,6 +13,10 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 - A review carries over a rebase that leaves the PR's diff as reviewed. When the
   diff changes after a review, ops-sync comments `@codex review` once for that
   head, since Codex reviews by itself only when a PR opens (hub-15tj4).
+- When Codex's review of the head (or its unchanged diff) finds nothing,
+  ops-sync resolves the open Codex threads raised on earlier commits: Codex did
+  not raise them again. A thread raised on the reviewed commit itself stays
+  open. Dispatch workers fix findings but cannot resolve threads (2026-12-16).
 - Only repos with at least one required check are armed. A repo without one
   fails the org standard check instead (hub-segw.23).
 - beads-hub deploys itself from `main` every 5 minutes. A failed deploy files a
@@ -79,3 +83,5 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   A security review found a forged `fatal` Sentry event could brief an
   unattended worker whose PR then merged itself, guarded only by the model's
   judgement and Codex's review.
+- 2026-12-16: a clean re-review resolves the Codex threads it did not raise
+  again, after beads-hub#137 and #139 sat red with their P1s fixed.

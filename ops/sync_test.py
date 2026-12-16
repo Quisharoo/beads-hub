@@ -403,7 +403,7 @@ class AutoMerge(unittest.TestCase):
         self.assertEqual((enabled, hub.writes), ([7], []))
 
     def gh(self, prs, review="completed", threads=(), required=("validation", "codex-review"), more=False,
-           posted=(), reviewed="abc", diffs=None, asked=(), scope=None, files=None):
+           posted=(), reviewed="abc", diffs=None, asked=(), scope=None, files=None, receipts=()):
         """A fake gh: required checks, open PRs, Codex's summary and threads, commit statuses."""
         seen, writes = [], []
         state = '<!-- codex-review-state:v1 {"code_review":{"status":"%s","commit_sha":"%s"}} -->' % (review, reviewed)
@@ -412,6 +412,9 @@ class AutoMerge(unittest.TestCase):
             seen.append(args)
             path = next((arg for arg in args if arg.startswith("repos/") or arg == "graphql"), "") if args[:2] == ("gh", "api") else ""
             if "-X" in args:
+                if path == "graphql":
+                    writes.append({"resolved": next(a[3:] for a in args if a.startswith("id="))})
+                    return {}
                 writes.append(dict(arg.split("=", 1) for arg in args if "=" in arg and not arg.startswith("repos/")))
                 return {}
             if "/contents/.github/codex-review.json" in path:
@@ -441,12 +444,17 @@ class AutoMerge(unittest.TestCase):
                 return list(posted)
             if "comments" in path:
                 mine = [{"user": {"login": "Quisharoo"}, "body": sync.REVIEW_REQUEST.format(sha=sha)} for sha in asked]
-                return [([{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": state}] if review else []) + mine]
+                receipt = ("<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. Nice!\n\n"
+                           "**Reviewed commit:** `%s`")
+                clean = [{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": receipt % sha} for sha in receipts]
+                return [([{"user": {"login": "chatgpt-codex-connector[bot]"}, "body": state}] if review else []) + mine + clean]
             if path == "graphql":
                 return {"data": {"repository": {"pullRequest": {"reviewThreads": {
                     "pageInfo": {"hasNextPage": more}, "nodes": [
-                    {"isResolved": resolved, "comments": {"nodes": [{"author": {"login": author}, "body": "x"}]}}
-                    for author, resolved in threads]}}}}}
+                    {"id": f"T{n}", "isResolved": thread[1], "comments": {"nodes": [{
+                        "author": {"login": thread[0]}, "body": "x",
+                        "originalCommit": {"oid": thread[2]} if len(thread) > 2 else None}]}}
+                    for n, thread in enumerate(threads)]}}}}}
             raise AssertionError(args)
         armed = []
         sync.command = command
@@ -491,6 +499,24 @@ class AutoMerge(unittest.TestCase):
             sync.review_status("o/r", True)
             self.assertEqual([(w["state"], w["context"]) for w in writes], [(expected, "codex-review")],
                              (review, threads, more))
+
+    def test_a_clean_re_review_resolves_the_findings_it_did_not_raise_again(self):
+        # beads-hub#139: a worker fixed the P1 but cannot resolve threads, so the gate stayed red.
+        pr = {"number": 7, "headRefOid": "abcdef1234", "author": {"login": "Quisharoo"}}
+        old, new = (sync.CODEX, False, "0ld0ld0ld0"), (sync.CODEX, False, "abcdef1234")
+        for threads, receipts, apply, state, resolved in [
+                ([old], ["abcdef1234"], True, "success", ["T0"]),
+                ([old], ["abcdef1234"], False, "failure", []),    # a dry run resolves nothing
+                ([old], [], True, "failure", []),                 # no clean receipt for the head
+                ([old], ["0ld0ld0ld0"], True, "failure", []),     # clean only on an earlier commit
+                ([new], ["abcdef1234"], True, "failure", []),     # raised on the reviewed commit itself
+                ([(sync.CODEX, False)], ["abcdef1234"], True, "failure", []),  # commit unknown
+                ([old, new], ["abcdef1234"], True, "failure", ["T0"])]:
+            _, writes, _, _ = self.gh([pr], threads=threads, reviewed="abcdef1234", receipts=receipts)
+            sync.review_status("o/r", apply)
+            self.assertEqual([w["resolved"] for w in writes if "resolved" in w], resolved, (threads, receipts))
+            if apply:
+                self.assertEqual([w["state"] for w in writes if "state" in w], [state], (threads, receipts))
 
     def test_a_clear_review_of_an_earlier_commit_does_not_pass_the_head(self):
         # beads-hub#100 review (P1): a push after the review must not ride on it.

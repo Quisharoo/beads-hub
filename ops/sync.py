@@ -358,7 +358,7 @@ def open_findings(repo, number):
     if page["pageInfo"]["hasNextPage"]:
         return None
     # Any open Codex thread blocks: matching its severity badge would fail open.
-    return [first for thread in page["nodes"] if not thread["isResolved"]
+    return [dict(first, thread=thread.get("id")) for thread in page["nodes"] if not thread["isResolved"]
             for first in thread["comments"]["nodes"][:1]
             if (first.get("author") or {}).get("login", "").startswith(CODEX)]
 
@@ -483,8 +483,11 @@ def late_pushes(repo, existing):
 CODEX = "chatgpt-codex-connector"
 REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved
-      comments(first: 1) { nodes { author { login } body } } } } } } }"""
+    reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { id isResolved
+      comments(first: 1) { nodes { author { login } body originalCommit { oid } } } } } } } }"""
+RESOLVE_THREAD = """mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"""
+# Codex's receipt for a review that raised nothing, naming the commit it reviewed.
+CLEAN_RECEIPT = re.compile(r"codex-review-receipt:v1.*?Didn't find any major issues.*?\*\*Reviewed commit:\*\* `([0-9a-f]{7,40})`", re.S)
 
 
 def pr_diff(repo, base, sha):
@@ -498,7 +501,7 @@ def pr_diff(repo, base, sha):
         return None  # Too large or unavailable: an unseen difference must not pass.
 
 
-def review_blockers(repo, number, head, base="main"):
+def review_blockers(repo, number, head, base="main", apply=False):
     """Why Codex's review of `head` keeps this PR from merging, or [] once it may."""
     comments = command("gh", "api", "--paginate", "--slurp",
                        f"repos/{repo}/issues/{number}/comments?per_page=100")
@@ -515,14 +518,29 @@ def review_blockers(repo, number, head, base="main"):
         before = pr_diff(repo, base, reviewed) if reviewed else None
         if before is None or before != pr_diff(repo, base, head):
             return [STALE_REVIEW]
-    return thread_blockers(repo, number)
+    clean = any(reviewed.startswith(prefix) for page in comments for comment in page
+                if (comment.get("user") or {}).get("login", "").startswith(CODEX)
+                for prefix in CLEAN_RECEIPT.findall(comment.get("body") or ""))
+    return thread_blockers(repo, number, settled=reviewed if clean else None, apply=apply)
 
 
-def thread_blockers(repo, number):
-    """Existing Codex findings block even when a new review is optional."""
+def thread_blockers(repo, number, settled=None, apply=False):
+    """Existing Codex findings block even when a new review is optional. When
+    Codex reviewed `settled` (the head's diff) and raised nothing, a thread it
+    opened on an earlier commit is one it did not raise again: ops-sync resolves
+    it, since dispatch workers fix findings but cannot resolve threads."""
     findings = open_findings(repo, number)
     if findings is None:
         return ["over 100 review threads; ops-sync cannot see them all, so a person lands this PR"]
+    if settled:
+        earlier = [f for f in findings if f.get("thread") and ((f.get("originalCommit") or {}).get("oid") or settled) != settled]
+        for finding in earlier:
+            print(f"{repo}#{number}: resolving a Codex thread its clean review of {settled[:9]} did not raise again")
+            if apply:
+                command("gh", "api", "graphql", "-X", "POST", "-f", f"query={RESOLVE_THREAD}",
+                        "-f", f"id={finding['thread']}")
+        if apply or not earlier:
+            findings = [f for f in findings if f not in earlier]
     return ([f"{len(findings)} unresolved Codex finding(s): fix each and resolve its thread"]
             if findings else [])
 
@@ -601,7 +619,7 @@ def review_status(repo, apply):
             verdict = ("success", f"{author}: Codex does not review this author")
         else:
             required = needs_review(repo, pr.get("baseRefOid"), sha, scopes)
-            blockers = (review_blockers(repo, pr["number"], sha, base) if required
+            blockers = (review_blockers(repo, pr["number"], sha, base, apply) if required
                         else thread_blockers(repo, pr["number"]))
             clear = ("Codex review finished with no open threads" if required
                      else f"#{pr['number']}: changes no path listed in {REVIEW_SCOPE}")
