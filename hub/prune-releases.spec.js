@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  utimes,
+  writeFile
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -21,12 +28,21 @@ test('keeps the newest prepared releases and every pinned one, deletes the rest'
   }
   await mkdir(join(root, 'releases', '.stage.abc'));
 
-  const run = spawnSync('bash', [SCRIPT, root, '3', sha(14), 'releases/' + sha(2)]);
+  const run = spawnSync('bash', [
+    SCRIPT,
+    root,
+    '3',
+    sha(14),
+    'releases/' + sha(2)
+  ]);
   assert.equal(run.status, 0, run.stderr.toString());
 
   const left = (await readdir(join(root, 'releases'))).sort();
   // Active 14 and prior 2 are pinned; the three newest prepared are 12, 11, 10.
-  assert.deepEqual(left, ['.stage.abc', sha(2), sha(10), sha(11), sha(12), sha(14)].sort());
+  assert.deepEqual(
+    left,
+    ['.stage.abc', sha(2), sha(10), sha(11), sha(12), sha(14)].sort()
+  );
 });
 
 test('refuses a keep count that would delete every rollback target', () => {
