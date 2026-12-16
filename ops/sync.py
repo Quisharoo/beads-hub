@@ -10,6 +10,7 @@ import csv
 import math
 from datetime import datetime, timedelta, timezone
 import fcntl
+from fnmatch import fnmatchcase
 import hashlib
 import os
 import json
@@ -470,19 +471,56 @@ def request_review(repo, number, head):
             "-f", f"body=@codex review\n\n{marker}")
 
 
+REVIEW_SCOPE = ".github/codex-review.json"
+
+
+def review_scope(repo, base, cache):
+    """The repo's own list of paths whose changes need Codex, read from the base
+    branch so a PR cannot narrow its own review. None means every change does:
+    a repo without the file, or one whose file cannot be read or parsed."""
+    if (repo, base) not in cache:
+        try:
+            raw = command("gh", "api", "-H", "Accept: application/vnd.github.raw",
+                          f"repos/{repo}/contents/{REVIEW_SCOPE}?ref={base}", parse=False)
+            paths = json.loads(raw)["paths"]
+            cache[repo, base] = [str(path).lower() for path in paths] if isinstance(paths, list) else None
+        except (RuntimeError, ValueError, KeyError, TypeError):
+            cache[repo, base] = None
+    return cache[repo, base]
+
+
+def needs_review(repo, number, base, cache):
+    """Whether this PR touches a path its repo says needs Codex. Unknown counts as yes."""
+    scope = review_scope(repo, base, cache)
+    if scope is None:
+        return True
+    try:
+        pages = command("gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files?per_page=100")
+    except RuntimeError:
+        return True
+    files = [item for page in pages for item in page]
+    if not files or len(files) >= 3000:  # GitHub lists at most 3000 files.
+        return True
+    names = {item[key].lower() for item in files for key in ("filename", "previous_filename") if item.get(key)}
+    return any(fnmatchcase(name, pattern) for name in names for pattern in scope)
+
+
 def review_status(repo, apply):
     """Post Codex's verdict on every open PR's head as the required status
     REVIEW_CHECK, so GitHub enforces it on every merge path (one owner)."""
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200",
                   "--json", "number,headRefOid,baseRefName,author")
     # One status per commit: PRs sharing a head get the worst verdict among them.
-    verdicts = {}
+    verdicts, scopes = {}, {}
     for pr in prs:
         sha, author = pr["headRefOid"], (pr.get("author") or {}).get("login", "")
+        base = pr.get("baseRefName") or "main"
         if author in REVIEW_EXEMPT:
             verdict = ("success", f"{author}: Codex does not review this author")
+        elif not needs_review(repo, pr["number"], base, scopes):
+            verdict = ("success", f"#{pr['number']}: changes no path listed in {REVIEW_SCOPE}")
         else:
-            blockers = review_blockers(repo, pr["number"], sha, pr.get("baseRefName") or "main")
+            blockers = review_blockers(repo, pr["number"], sha, base)
             if blockers == [STALE_REVIEW] and apply:
                 request_review(repo, pr["number"], sha)
             pending = blockers and (blockers[0] == STALE_REVIEW
