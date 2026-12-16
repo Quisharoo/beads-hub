@@ -51,3 +51,16 @@ test('refuses a keep count that would delete every rollback target', () => {
   const run = spawnSync('bash', [SCRIPT, '/nonexistent', '0']);
   assert.equal(run.status, 64);
 });
+
+test('a newline in a non-release name cannot prune outside releases', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'prune-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, sha(1)));
+  await mkdir(join(root, 'releases', 'other\n' + sha(1)), { recursive: true });
+  await mkdir(join(root, 'releases', sha(2)));
+
+  const run = spawnSync('bash', [SCRIPT, root, '1'], { cwd: root });
+  assert.equal(run.status, 0, run.stderr.toString());
+  assert.deepEqual((await readdir(root)).sort(), [sha(1), 'releases']);
+  assert.deepEqual(await readdir(join(root, 'releases')), ['other\n' + sha(1)]);
+});
