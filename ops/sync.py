@@ -10,6 +10,7 @@ import csv
 import math
 from datetime import datetime, timedelta, timezone
 import fcntl
+from fnmatch import fnmatchcase
 import hashlib
 import os
 import json
@@ -453,6 +454,11 @@ def review_blockers(repo, number, head, base="main"):
         before = pr_diff(repo, base, reviewed) if reviewed else None
         if before is None or before != pr_diff(repo, base, head):
             return [STALE_REVIEW]
+    return thread_blockers(repo, number)
+
+
+def thread_blockers(repo, number):
+    """Existing Codex findings block even when a new review is optional."""
     owner, name = repo.split("/")
     data = command("gh", "api", "graphql", "-f", f"query={REVIEW_THREADS}", "-F", f"owner={owner}",
                    "-F", f"name={name}", "-F", f"number={number}")
@@ -486,25 +492,72 @@ def request_review(repo, number, head):
             "-f", f"body=@codex review\n\n{marker}")
 
 
+REVIEW_SCOPE = ".github/codex-review.json"
+
+
+def review_scope(repo, base, cache):
+    """The repo's own list of paths whose changes need Codex, read from the base
+    branch so a PR cannot narrow its own review. None means every change does:
+    a repo without the file, or one whose file cannot be read or parsed."""
+    if (repo, base) not in cache:
+        try:
+            raw = command("gh", "api", "-H", "Accept: application/vnd.github.raw",
+                          f"repos/{repo}/contents/{REVIEW_SCOPE}?ref={base}", parse=False)
+            paths = json.loads(raw)["paths"]
+            valid = isinstance(paths, list) and paths and all(isinstance(path, str) and path.strip() for path in paths)
+            cache[repo, base] = [path.lower() for path in paths] if valid else None
+        except (RuntimeError, ValueError, KeyError, TypeError):
+            cache[repo, base] = None
+    return cache[repo, base]
+
+
+def needs_review(repo, base, head, cache):
+    """Read policy and changes at the exact commits whose verdict we post."""
+    if not base:
+        return True
+    scope = review_scope(repo, base, cache)
+    if scope is None:
+        return True
+    try:
+        # A PR's live file list can change after we read its head. Compare
+        # immutable commits instead, treating GitHub's file cap as incomplete.
+        comparison = command("gh", "api", f"repos/{repo}/compare/{base}...{head}")
+        files = comparison["files"]
+        if not files or len(files) >= 300:
+            return True
+        names = {item["filename"].lower() for item in files}
+        names.update(item["previous_filename"].lower() for item in files
+                     if "previous_filename" in item or item.get("status") == "renamed")
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        return True
+    return (REVIEW_SCOPE in names or "" in names
+            or any(fnmatchcase(name, pattern) for name in names for pattern in scope))
+
+
 def review_status(repo, apply):
     """Post Codex's verdict on every open PR's head as the required status
     REVIEW_CHECK, so GitHub enforces it on every merge path (one owner)."""
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200",
-                  "--json", "number,headRefOid,baseRefName,author")
+                  "--json", "number,headRefOid,baseRefName,baseRefOid,author")
     # One status per commit: PRs sharing a head get the worst verdict among them.
-    verdicts = {}
+    verdicts, scopes = {}, {}
     for pr in prs:
         sha, author = pr["headRefOid"], (pr.get("author") or {}).get("login", "")
+        base = pr.get("baseRefName") or "main"
         if author in REVIEW_EXEMPT:
             verdict = ("success", f"{author}: Codex does not review this author")
         else:
-            blockers = review_blockers(repo, pr["number"], sha, pr.get("baseRefName") or "main")
+            required = needs_review(repo, pr.get("baseRefOid"), sha, scopes)
+            blockers = (review_blockers(repo, pr["number"], sha, base) if required
+                        else thread_blockers(repo, pr["number"]))
+            clear = ("Codex review finished with no open threads" if required
+                     else f"#{pr['number']}: changes no path listed in {REVIEW_SCOPE}")
             if blockers == [STALE_REVIEW] and apply:
                 request_review(repo, pr["number"], sha)
             pending = blockers and (blockers[0] == STALE_REVIEW
                                     or blockers[0].startswith("Codex review has not finished"))
             verdict = (("pending" if pending else "failure") if blockers else "success",
-                       f"#{pr['number']}: {blockers[0]}" if blockers else "Codex review finished with no open threads")
+                       f"#{pr['number']}: {blockers[0]}" if blockers else clear)
         verdicts.setdefault(sha, []).append((pr["number"], verdict))
     rank = {"failure": 0, "pending": 1, "success": 2}
     for sha, items in verdicts.items():
