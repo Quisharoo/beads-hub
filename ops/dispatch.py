@@ -358,6 +358,15 @@ def publish(row, repo, root, sha, report):
     return url.rsplit("/", 1)[1]
 
 
+def project_label(row):
+    """The failed work's project, so its recovery lands in the same queue. The
+    hub refuses a bead without one once policy.json lists projects. Work with
+    no project label is the dispatcher's own to recover."""
+    labels = row.get("labels") or []
+    return next((label for label in labels if label.startswith("repo:") or label == "personal"),
+                "repo:beads-hub")
+
+
 def recover(row, reason):
     # No automatic recursive dispatch of the recovery itself.
     ident = row["id"]
@@ -373,7 +382,7 @@ def recover(row, reason):
             "-p",
             "2",
             "-l",
-            "ops",
+            "ops," + project_label(row),
             "--external-ref",
             ref,
             "--deps",
