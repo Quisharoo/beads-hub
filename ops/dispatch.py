@@ -70,6 +70,25 @@ def review_gate(ident, repo, number):
     return gate
 
 
+def recovery_gate(ident, title, reason):
+    """A P1 that dispatch could not finish goes to the owner's inbox: recovery
+    beads are never dispatched, so nothing else would pick it up."""
+    gate = dict(
+        kind="task",
+        what="Unblock an urgent bead that dispatch could not finish",
+        when_where="Any session with the bead's repo",
+        steps=[f"Read {ident} and its recovery note.",
+               "Finish the work in a session, or fix the blocker and clear its recovery metadata."],
+        done_when=f"{ident} is closed or back in the dispatch queue.",
+        details=[ident + ": " + " ".join(title.split())[:120], " ".join(reason.split())[:300]],
+    )
+    try:
+        call("bdh", "gate", "create", "--type=human", "--blocks", ident, "--reason", json.dumps(gate))
+    except subprocess.SubprocessError:
+        pass  # The recovery bead still records it.
+    return gate
+
+
 def eligible(row):
     meta = row.get("metadata") or {}
     # This worker has only a local checkout. Leave specialist work ready
@@ -394,7 +413,8 @@ def recover(row, reason):
             "create",
             "Recover dispatch for " + ident,
             "-p",
-            "2",
+            # The stuck work is as urgent as it was; a P1 fix stranded at P2 sat a day.
+            str(min(int(row.get("priority", 2)), 2)),
             "-l",
             "ops," + project_label(row),
             "--external-ref",
@@ -406,6 +426,8 @@ def recover(row, reason):
             "--acceptance",
             "Resolve blocker, verify existing output and resume or complete " + ident,
         )
+        if int(row.get("priority", 2)) <= 1:
+            recovery_gate(ident, row.get("title") or "", reason)
     call(
         "bdh",
         "update",
