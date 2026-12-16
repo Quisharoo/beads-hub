@@ -259,11 +259,17 @@ class Lifecycle(unittest.TestCase):
 
     def test_external_repair_requires_confirmed_draft_before_push(self):
         target = ("7", "fix/helper", "abc")
-        row = dict(task(repo="org/app", repair_pr="7"), labels=["dispatch", "sentry"], repair=target)
-        pr = dict(state="OPEN", author=dict(login="org"), headRefName=target[1], headRefOid=target[2],
-                  baseRefName="main", isCrossRepository=False, isDraft=False)
-        for changes, allowed in (({}, False), (dict(isDraft=True, headRefOid="def"), False), (dict(isDraft=True), True)):
-            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp:
+        sentry = dict(task(repo="org/app", repair_pr="7"), labels=["dispatch", "sentry"], repair=target)
+        # beads-hub#132 review (P1): a stuck-PR bead has no Sentry label; the PR's own label carries it.
+        stuck = dict(task(repo="org/app", repair_pr="7"), labels=["ci", "github-pr", "dispatch"], repair=target)
+        base = dict(state="OPEN", author=dict(login="org"), headRefName=target[1], headRefOid=target[2],
+                    baseRefName="main", isCrossRepository=False, isDraft=False)
+        cases = [(sentry, base, changes, allowed) for changes, allowed in
+                 (({}, False), (dict(isDraft=True, headRefOid="def"), False), (dict(isDraft=True), True))]
+        cases.append((stuck, dict(base, labels=[dict(name=d.EXTERNAL_LABEL)]), {}, False))
+        for row, pr, changes, allowed in cases:
+            row = dict(row)
+            with self.subTest(labels=row["labels"], changes=changes), tempfile.TemporaryDirectory() as tmp:
                 views = iter([pr, dict(pr, **changes)])
                 events = []
 

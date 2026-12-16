@@ -86,7 +86,8 @@ class Publication(unittest.TestCase):
                 self.git("switch", "-q", "--detach", self.sha)
                 (self.root / "example.txt").write_text(label + "\n")
                 dispatch.publish(row, "org/app", self.root, self.sha, self.report)
-                self.assertEqual(self.request.read_text().splitlines()[-1], "--draft")
+                self.assertEqual(self.request.read_text().splitlines()[-3:],
+                                 ["--draft", "--label", dispatch.EXTERNAL_LABEL])
 
     def test_external_reference_without_source_label_still_opens_draft(self):
         row = dict(self.row, labels=["dispatch"], external_ref="betterstack:monitor:8:recurrence:2")

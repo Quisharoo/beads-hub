@@ -32,11 +32,15 @@ def board(*args):
 # dispatched from them opens a draft PR, which ops-sync never arms for
 # auto-merge, so the owner reads the diff before it lands.
 EXTERNAL_SOURCES = {"sentry", "betterstack"}
+# Marks the PR itself, so a later repair bead (a stuck-PR observation, with
+# no Sentry or Better Stack label of its own) still treats it as external.
+EXTERNAL_LABEL = "external-input"
 
 
 def external_input(row):
     source = (row.get("external_ref") or "").partition(":")[0]
-    return source in EXTERNAL_SOURCES or bool(EXTERNAL_SOURCES.intersection(row.get("labels") or []))
+    return (source in EXTERNAL_SOURCES or bool(EXTERNAL_SOURCES.intersection(row.get("labels") or []))
+            or bool(row.get("external_pr")))
 
 
 def review_gate(ident, repo, number):
@@ -223,7 +227,7 @@ def repair_target(row, repo, *, before_push=False):
     number = match[1]
 
     def view():
-        fields = "state,author,headRefName,headRefOid,isCrossRepository,baseRefName,isDraft"
+        fields = "state,author,headRefName,headRefOid,isCrossRepository,baseRefName,isDraft,labels"
         return json.loads(call("gh", "pr", "view", number, "-R", repo, "--json", fields))
 
     pr = view()
@@ -242,6 +246,8 @@ def repair_target(row, repo, *, before_push=False):
     ):
         raise ValueError("Outside repair scope")
     target = number, branch, pr["headRefOid"]
+    if EXTERNAL_LABEL in {label.get("name") for label in pr.get("labels") or []}:
+        row["external_pr"] = True
     if before_push:
         if target != row["repair"]:
             raise ValueError("Stale PR repair")
@@ -331,6 +337,9 @@ def publish(row, repo, root, sha, report):
     call("git", "push", "origin", "HEAD:refs/heads/" + branch, cwd=root)
     if target:
         return target[0]
+    if external_input(row):
+        call("gh", "label", "create", EXTERNAL_LABEL, "-R", repo, "--force", "--color", "B60205",
+             "--description", "Dispatched from text outsiders can send; the owner reviews each head", cwd=root)
     url = call(
         "gh",
         "pr",
@@ -343,7 +352,7 @@ def publish(row, repo, root, sha, report):
         title,
         "--body",
         report["summary"],
-        *(["--draft"] if external_input(row) else []),
+        *(["--draft", "--label", EXTERNAL_LABEL] if external_input(row) else []),
         cwd=root,
     )
     return url.rsplit("/", 1)[1]
@@ -441,7 +450,7 @@ def finish(row, repo, root, sha, report, workflow=None):
             except subprocess.SubprocessError:
                 # The draft stays unarmed either way; still record the wait below
                 # so the published PR is tracked, not published again.
-                report["note"] = f"{report.get('note') or ''} Inbox gate for draft #{number} failed; add it by hand.".strip()
+                note += f" Inbox gate for draft #{number} failed; add it by hand."
         action = "merge" if report.get("merge_only") is True and not observed(row) else "verify"
     elif action in ("run", "verify"):
         number = report["number"]
