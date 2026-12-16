@@ -129,6 +129,23 @@ class Lifecycle(unittest.TestCase):
                 create = next(c.args for c in cmd.call_args_list if c.args[1] == "create")
                 self.assertEqual(create[create.index("-l") + 1], "ops," + project)
 
+    def test_recovery_keeps_urgency_and_puts_a_p1_in_the_inbox(self):
+        # 2026-12-15: hub-v5lr's finished P1 fix stranded as a P2 recovery nobody owned for 12h.
+        for priority, expected, gated in ((1, "1", True), (2, "2", False), (3, "2", False)):
+            with self.subTest(priority=priority), patch.object(d, "call") as cmd, patch.object(d, "board", return_value=[]):
+                d.recover(dict(task(), priority=priority, title="Paying user locked out"), "Publication stopped")
+                create = next(c.args for c in cmd.call_args_list if c.args[1] == "create")
+                self.assertEqual(create[create.index("-p") + 1], expected)
+                gates = [c.args for c in cmd.call_args_list if c.args[1:3] == ("gate", "create")]
+                self.assertEqual(bool(gates), gated)
+        with patch.object(d, "call", return_value=""):
+            gate = d.recovery_gate("hub-43", "Paying user locked out", "Publication stopped: ValueError")
+        script = ("import('./hub/human-gate.js').then(m => { const r = m.parseGate(process.argv[1]);"
+                  " console.log(JSON.stringify(r.error ?? 'ok')); })")
+        root = Path(__file__).resolve().parent.parent
+        out = subprocess.run(["node", "-e", script, json.dumps(gate)], cwd=root, capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), '"ok"', out.stderr)
+
     def test_attempt_cap_is_persistent(self):
         with (
             patch.object(d, "call"),
