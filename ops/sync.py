@@ -3,7 +3,9 @@
 open PRs) into the Beads hub, and arm auto-merge on the operator's PRs.
 
 Which repos, projects and workflows are watched is operator configuration
-(ops.json, see ops.json.example), not code: this file owns the mechanism."""
+(ops.json, see ops.json.example), not code: this file owns the mechanism.
+What to watch can live in watch.json instead (see watch.json.example), so a
+private repository can own the list; ops.json keeps credentials and hosts."""
 import argparse
 import configparser
 import csv
@@ -29,6 +31,29 @@ BETTER = "https://uptime.betterstack.com/api/v6"
 # This repository: the hosts and the hub that ops-sync watches belong to it.
 HUB_REPO = "beads-hub"
 CONFIG = Path(os.environ.get("OPS_CONFIG") or HOME / ".config/beads-hub/ops.json")
+
+
+# The keys watch.json may set: what to watch, never credentials or hosts.
+WATCH_KEYS = ("workflow_repo", "workflows", "workflow_modes", "pr_repos", "reviewed_repos",
+              "review_exempt_authors", "auto_merge_author")
+
+
+def load_config(config_path=None):
+    """ops.json, with the optional watch.json beside it (or at OPS_WATCH) owning WATCH_KEYS."""
+    config_path = config_path or CONFIG
+    config = json.loads(config_path.read_text())
+    watch = Path(os.environ.get("OPS_WATCH") or config_path.with_name("watch.json"))
+    if not watch.exists():
+        return config
+    overlay = json.loads(watch.read_text())
+    unknown = sorted(set(overlay) - set(WATCH_KEYS))
+    if unknown:
+        raise ValueError(f"{watch.name} may only set {', '.join(WATCH_KEYS)}; "
+                         f"move {', '.join(unknown)} to {config_path.name}")
+    for key in sorted(set(overlay) & set(config)):
+        print(f"{config_path.name} {key} is ignored: {watch.name} owns it. Remove it from {config_path.name}.",
+              file=sys.stderr)
+    return {**config, **overlay}
 
 
 def configure(config):
@@ -1058,8 +1083,7 @@ def main():
     if not CONFIG.exists():
         print(f"ops-sync is not configured: write {CONFIG} (see ops/ops.json.example)", file=sys.stderr)
         return 0
-    config = json.loads(CONFIG.read_text())
-    configure(config)
+    configure(load_config())
     with Path(os.environ.get("OPS_SYNC_LOCK") or Path(__file__).with_name("sync.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         rows = command("bdh", "list", "--all", "--limit", "0", "--json")

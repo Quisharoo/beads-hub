@@ -17,9 +17,9 @@ Install `ops/run-latest.sh` as `~/.local/bin/beads-run-latest` and run
 `ops/install-dispatch.sh` in the permanent checkout. Switch launchd only when
 the previous job is idle. The launcher fetches the dispatcher from hub main. The
 hub's ops-sync timer owns merge retirement, CI and verification waits. Include
-their repositories in `pr_repos` in ops.json. The workflow repository is the
-default for older merge links. Disable the previous client merge timer when
-switching over. Keep its saved configuration for rollback.
+their repositories in `pr_repos` (ops.json or watch.json). The workflow
+repository is the default for older merge links. Disable the previous client
+merge timer when switching over. Keep its saved configuration for rollback.
 
 The supervisor holds a process lock, claims the current revision, fetches the
 remote default branch and uses a separate worktree for each task. The worker can

@@ -670,6 +670,18 @@ also require the same origin. Keep port 10000 off Funnel.
    entry, tick the confirmation and press **Revoke**. The next request must
    authenticate again. After concurrent registry changes, refresh and recheck.
 
+## Where the watch list lives
+
+`ops.json` holds credentials, hosts and anything else only this machine should
+know. What ops-sync watches (`workflow_repo`, `workflows`, `workflow_modes`,
+`pr_repos`, `reviewed_repos`, `review_exempt_authors`, `auto_merge_author`) may
+instead live in `watch.json` beside it, so a private repository can own the list
+and a change to it is reviewed like any other. Set `OPS_WATCH` to read it from
+elsewhere, such as a checkout of that repository. A key in `watch.json` wins
+over the same key in `ops.json`, and the sync says so on stderr until you remove
+the duplicate. `watch.json` rejects any other key, naming it. Start from
+`ops/watch.json.example`, and keep the real values out of this repository.
+
 ## When ops-sync itself fails
 
 Set `heartbeat_url` in `~/.config/beads-hub/ops.json` to a Better Stack
