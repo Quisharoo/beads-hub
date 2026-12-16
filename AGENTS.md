@@ -27,4 +27,10 @@ When a breach slips through, the fix adds the check that would have caught it, a
 
 ## Review guidelines
 
+- Report only P0/P1 findings: bead data lost or corrupted, a credential or
+  secret exposed, hub auth bypassed, a gate (required check, Codex review, draft
+  hold) that can be skipped so unreviewed code merges or deploys, or a change
+  that breaks connected clients (`bdh`, agents, ops timers) in use. Skip P2/P3,
+  style, docs and test polish: any open Codex thread blocks the merge, so a
+  minor finding costs a fix round (decision 0001).
 - A new second owner of an existing decision is a blocking finding.
