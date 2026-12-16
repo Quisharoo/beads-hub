@@ -369,10 +369,11 @@ class AutoMerge(unittest.TestCase):
                 writes.append(dict(arg.split("=", 1) for arg in args if "=" in arg and not arg.startswith("repos/")))
                 return {}
             if "/compare/" in path:
-                files = (diffs or {}).get(path.rsplit("...", 1)[1])
-                if files is None:
+                diff = (diffs or {}).get(path.rsplit("...", 1)[1])
+                if diff is None:
                     raise RuntimeError("gh api exited 1")
-                return {"files": files}
+                self.assertIn("Accept: application/vnd.github.diff", args)
+                return diff
             if path.endswith("rules/branches/main"):
                 return [{"type": "required_status_checks", "parameters": {"required_status_checks":
                          [{"context": name} for name in required]}}]
@@ -439,7 +440,7 @@ class AutoMerge(unittest.TestCase):
         # beads-hub#100 review (P1): a push after the review must not ride on it.
         # hub-15tj4: Codex reviews by itself only on open, so ops-sync asks, once per head.
         pr = {"number": 7, "headRefOid": "new", "baseRefName": "main", "author": {"login": "Quisharoo"}}
-        changed = {"old": [self.patch("a.js", "+one")], "new": [self.patch("a.js", "+two")]}
+        changed = {"old": self.patch("a.js", "+one"), "new": self.patch("a.js", "+two")}
         for diffs in (changed, {"new": changed["new"]}, None):  # changed, or the old diff is unreadable
             seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=diffs)
             sync.review_status("o/r", True)
@@ -458,24 +459,22 @@ class AutoMerge(unittest.TestCase):
     def test_a_rebase_that_keeps_the_reviewed_diff_keeps_the_review(self):
         # hub-15tj4: a rebase that leaves the PR's diff as reviewed needs no new review.
         pr = {"number": 7, "headRefOid": "new", "baseRefName": "main", "author": {"login": "Quisharoo"}}
-        same = {"old": [self.patch("a.js", "+one", at=3)], "new": [self.patch("a.js", "+one", at=3)]}
-        seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=same)
-        sync.review_status("o/r", True)
-        self.assertEqual([(w.get("state"), "body" in w) for w in writes], [("success", False)])
-        # beads-hub#133 review (P1): the same lines changed in another place (say,
-        # another service's identical block) are a new change, not a rebase.
-        moved = {"old": same["old"], "new": [self.patch("a.js", "+one", at=40)]}
-        seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=moved)
-        sync.review_status("o/r", True)
-        self.assertEqual([w["state"] for w in writes if "state" in w], ["pending"], "a moved change passed")
-        truncated = {sha: files + [{"filename": "big.bin", "status": "modified"}] for sha, files in same.items()}
-        seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=truncated)
-        sync.review_status("o/r", True)
-        self.assertEqual([w["state"] for w in writes if "state" in w], ["pending"], "an unseen file passed")
+        reviewed = self.patch("a.js", "+one", at=3)
+        for head, expected in [
+                (reviewed, "success"),
+                # beads-hub#133 review: the same lines in another place are a new change,
+                (self.patch("a.js", "+one", at=40), "pending"),
+                # and so is a mode change the hunks don't show.
+                (reviewed.replace("index 1..2 100644", "index 1..2 100755"), "pending"),
+                (None, "pending")]:  # GitHub cannot serve the head's diff
+            seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs={"old": reviewed, "new": head})
+            sync.review_status("o/r", True)
+            self.assertEqual([w["state"] for w in writes if "state" in w], [expected], head)
 
     @staticmethod
     def patch(name, line, at=1):
-        return {"filename": name, "status": "modified", "patch": f"@@ -{at},2 +{at},3 @@ ctx\n ctx\n{line}"}
+        return (f"diff --git a/{name} b/{name}\nindex 1..2 100644\n--- a/{name}\n+++ b/{name}\n"
+                f"@@ -{at},2 +{at},3 @@ ctx\n ctx\n{line}\n")
 
     def test_prs_sharing_a_head_get_the_worst_verdict(self):
         # beads-hub#100 review: a clear PR must not overwrite another's failure on the same commit.
