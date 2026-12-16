@@ -1083,7 +1083,8 @@ def main():
     if not CONFIG.exists():
         print(f"ops-sync is not configured: write {CONFIG} (see ops/ops.json.example)", file=sys.stderr)
         return 0
-    configure(load_config())
+    config = load_config()
+    configure(config)
     with Path(os.environ.get("OPS_SYNC_LOCK") or Path(__file__).with_name("sync.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         rows = command("bdh", "list", "--all", "--limit", "0", "--json")

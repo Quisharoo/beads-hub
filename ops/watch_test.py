@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import sys
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
@@ -22,7 +23,7 @@ def machine_only():
     return {key: value for key, value in EXAMPLE.items() if key not in sync.WATCH_KEYS}
 
 
-class Layout(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -32,6 +33,8 @@ class Layout(unittest.TestCase):
     def write(self, name, value):
         (self.dir / name).write_text(json.dumps(value))
 
+
+class Layout(Base):
     def test_without_watch_file_ops_json_is_the_whole_config(self):
         self.write("ops.json", EXAMPLE)
         self.assertEqual(sync.load_config(self.ops), EXAMPLE)
@@ -76,6 +79,28 @@ class Layout(unittest.TestCase):
         (elsewhere / "w.json").write_text(json.dumps(WATCH_EXAMPLE))
         with patch.dict(os.environ, {"OPS_WATCH": str(elsewhere / "w.json")}):
             self.assertEqual(sync.load_config(self.ops)["pr_repos"], WATCH_EXAMPLE["pr_repos"])
+
+
+class Main(Base):
+    def test_a_run_gives_the_collectors_the_loaded_config(self):
+        # main() once dropped the loaded config, so host health raised NameError on every run.
+        self.write("ops.json", machine_only())
+        self.write("watch.json", WATCH_EXAMPLE)
+        health = []
+        nothing = lambda *args, **kwargs: []
+        patches = [patch.object(sync, "CONFIG", self.ops), patch.object(sys, "argv", ["ops-sync"]),
+                   patch.dict(os.environ, {"OPS_SYNC_LOCK": str(self.dir / "lock")}),
+                   patch.object(sync, "command", nothing),
+                   patch.object(sync, "host_health", lambda config, *rest: health.append(config) or []),
+                   patch.object(sync, "finish", lambda errors, apply: errors),
+                   *(patch.object(sync, name, nothing) for name in (
+                       "hub_deploy_lag", "sentry", "betterstack", "github", "testflight", "xcode_cloud",
+                       "pulls", "late_pushes", "review_status", "auto_merge"))]
+        for each in patches:
+            each.start()
+            self.addCleanup(each.stop)
+        self.assertEqual(sync.main(), 0)
+        self.assertEqual(health, [machine_only()["host_health"]])
 
 
 if __name__ == "__main__":
