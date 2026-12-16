@@ -24,10 +24,11 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   closer handles only work explicitly marked complete at merge.
 - A repo can list the paths whose changes need Codex in
   `.github/codex-review.json` (`{"paths": [glob, ...]}`, read from the base
-  branch, matched case-insensitively). A PR touching none of them passes
-  `codex-review` at once. A repo without that file, or one ops-sync cannot read,
-  has every PR reviewed (onemore lists auth, subscriptions, sync formats, schema
-  and credentials; beads-hub has no list).
+  commit, matched case-insensitively). A PR touching none of them can pass
+  `codex-review` without a new review if it has no open Codex findings.
+  Changes to the list itself always need review. A missing, empty or invalid
+  list, or an incomplete file comparison, also requires review. Beads-hub has
+  no list.
 - Exception: work dispatched from text outsiders can write (Sentry, Better
   Stack) opens a draft PR and an inbox task, so the owner reads it before it
   lands. Stuck-PR beads keep a PR's title and branch fenced in the description.

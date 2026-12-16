@@ -380,12 +380,13 @@ class AutoMerge(unittest.TestCase):
             if "/contents/.github/codex-review.json" in path:
                 if scope is None:
                     raise RuntimeError("gh api exited 1")  # no such file
-                self.assertIn("?ref=main", path)
+                self.assertIn("?ref=base-sha", path)
                 return scope
-            if path.endswith("/files?per_page=100"):
+            if "/compare/" in path and parse:
+                self.assertEqual(path, "repos/o/r/compare/base-sha...abc")
                 if files is None:
                     raise RuntimeError("gh api exited 1")
-                return [[{"filename": name} for name in files]]
+                return {"files": [{"filename": f} if isinstance(f, str) else f for f in files]}
             if "/compare/" in path:
                 diff = (diffs or {}).get(path.rsplit("...", 1)[1])
                 if diff is None:
@@ -477,6 +478,7 @@ class AutoMerge(unittest.TestCase):
     def test_only_prs_touching_the_repos_review_paths_wait_for_codex(self):
         # 2026-12-16: onemore says only sensitive changes need Codex, but every PR waited on it.
         pr = {"number": 7, "headRefOid": "abc", "baseRefName": "main", "author": {"login": "Quisharoo"}}
+        pr["baseRefOid"] = "base-sha"
         scope = '{"paths": ["shared/*", "*sessionstore*"]}'
         for files, scope_file, expected in [
                 (["README.md"], scope, "success"),                       # nothing sensitive
@@ -484,10 +486,25 @@ class AutoMerge(unittest.TestCase):
                 (["shared/a.json", "README.md"], scope, "pending"),
                 (["README.md"], None, "pending"),                        # no scope file: review all
                 (["README.md"], "not json", "pending"),                  # unreadable scope: review all
+                (["README.md"], '{"paths": []}', "pending"),
+                (["README.md"], '{"paths": [null]}', "pending"),
+                (["README.md"], '{"paths": ["shared/*", " "]}', "pending"),
+                ([sync.REVIEW_SCOPE], scope, "pending"),
+                ([{"filename": "other", "previous_filename": "shared/a"}], scope, "pending"),
+                ([{"filename": "other", "status": "renamed"}], scope, "pending"),
+                (["other"] * 300, scope, "pending"),
                 (None, scope, "pending")]:                               # file list unavailable
             seen, writes, armed, arm = self.gh([pr], review=None, scope=scope_file, files=files)
             sync.review_status("o/r", True)
             self.assertEqual([w["state"] for w in writes if "state" in w], [expected], (files, scope_file))
+
+    def test_out_of_scope_changes_cannot_clear_an_open_finding(self):
+        pr = {"number": 7, "headRefOid": "abc", "baseRefOid": "base-sha"}
+        for resolved, expected in [(False, "failure"), (True, "success")]:
+            _, writes, _, _ = self.gh([pr], review=None, threads=[(sync.CODEX, resolved)],
+                                      scope='{"paths": ["shared/*"]}', files=["README.md"])
+            sync.review_status("o/r", True)
+            self.assertEqual(writes[0]["state"], expected)
 
     def test_a_rebase_that_keeps_the_reviewed_diff_keeps_the_review(self):
         # hub-15tj4: a rebase that leaves the PR's diff as reviewed needs no new review.
