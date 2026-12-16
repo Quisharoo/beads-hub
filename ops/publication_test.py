@@ -79,6 +79,26 @@ class Publication(unittest.TestCase):
     def git(self, *args):
         return dispatch.call("git", *args, cwd=self.root)
 
+    def test_external_source_opens_draft_so_auto_merge_skips_it(self):
+        for label in ("sentry", "betterstack"):
+            with self.subTest(label=label):
+                row = dict(self.row, id="hub-4" + label[0], labels=["app", label, "dispatch"])
+                self.git("switch", "-q", "--detach", self.sha)
+                (self.root / "example.txt").write_text(label + "\n")
+                dispatch.publish(row, "org/app", self.root, self.sha, self.report)
+                self.assertEqual(self.request.read_text().splitlines()[-3:],
+                                 ["--draft", "--label", dispatch.EXTERNAL_LABEL])
+
+    def test_external_reference_without_source_label_still_opens_draft(self):
+        row = dict(self.row, labels=["dispatch"], external_ref="betterstack:monitor:8:recurrence:2")
+        dispatch.publish(row, "org/app", self.root, self.sha, self.report)
+        self.assertIn("--draft", self.request.read_text().splitlines())
+
+    def test_internal_source_opens_ready_pr(self):
+        row = dict(self.row, labels=["ci", "github-actions", "dispatch"])
+        dispatch.publish(row, "org/app", self.root, self.sha, self.report)
+        self.assertNotIn("--draft", self.request.read_text().splitlines())
+
     def test_pushes_commit_and_opens_pr(self):
         number = dispatch.publish(self.row, "org/app", self.root, self.sha, self.report)
         self.assertEqual(number, "42")

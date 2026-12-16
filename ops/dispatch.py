@@ -27,6 +27,40 @@ def board(*args):
     return json.loads(call("bdh", *args, "--json"))
 
 
+# Sources whose bead text outsiders can write: a Sentry event needs only the
+# app's public DSN, a Better Stack cause comes from a monitored endpoint. Work
+# dispatched from them opens a draft PR, which ops-sync never arms for
+# auto-merge, so the owner reads the diff before it lands.
+EXTERNAL_SOURCES = {"sentry", "betterstack"}
+# Marks the PR itself, so a later repair bead (a stuck-PR observation, with
+# no Sentry or Better Stack label of its own) still treats it as external.
+EXTERNAL_LABEL = "external-input"
+
+
+def external_input(row):
+    source = (row.get("external_ref") or "").partition(":")[0]
+    return (source in EXTERNAL_SOURCES or bool(EXTERNAL_SOURCES.intersection(row.get("labels") or []))
+            or bool(row.get("external_pr")))
+
+
+def review_gate(ident, repo, number):
+    """Put a draft from external input in the owner's inbox: GitHub does not
+    notify the owner of PRs their own account opens."""
+    url = f"https://github.com/{repo}/pull/{number}"
+    # The hub refuses a headline with a link or a second sentence (hub/human-gate.js).
+    gate = dict(
+        kind="task",
+        what="Review a dispatched draft PR before it can merge",
+        when_where="GitHub, when convenient",
+        steps=["Read the diff for anything the bug does not need.",
+               "Mark it ready for review to let it merge itself, or close it."],
+        done_when="The PR is ready for review or closed.",
+        details=[url, "Dispatch wrote it from text outsiders can send, so it does not merge itself."],
+    )
+    call("bdh", "gate", "create", "--type=human", "--blocks", ident, "--reason", json.dumps(gate))
+    return gate
+
+
 def eligible(row):
     meta = row.get("metadata") or {}
     # This worker has only a local checkout. Leave specialist work ready
@@ -161,7 +195,7 @@ def repository(row, default):
     return default.split("/")[0] + "/" + name
 
 
-def repair_target(row, repo):
+def repair_target(row, repo, *, before_push=False):
     ref = (row.get("external_ref") or "").split(":recurrence:", 1)[0]
     match = re.fullmatch("github:" + re.escape(repo) + r":pr:([1-9][0-9]*)", ref)
     repair = (row.get("metadata") or {}).get("repair_pr")
@@ -191,18 +225,12 @@ def repair_target(row, repo):
             raise ValueError("Missing linked PR")
         return None
     number = match[1]
-    pr = json.loads(
-        call(
-            "gh",
-            "pr",
-            "view",
-            number,
-            "-R",
-            repo,
-            "--json",
-            "state,author,headRefName,headRefOid,isCrossRepository,baseRefName",
-        )
-    )
+
+    def view():
+        fields = "state,author,headRefName,headRefOid,isCrossRepository,baseRefName,isDraft,labels"
+        return json.loads(call("gh", "pr", "view", number, "-R", repo, "--json", fields))
+
+    pr = view()
     if pr["state"] != "OPEN":
         # Only the original stuck-PR observation has this exit condition.
         # A separate verification/repair can still be needed after a merge.
@@ -217,7 +245,19 @@ def repair_target(row, repo):
         or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", branch)
     ):
         raise ValueError("Outside repair scope")
-    return number, branch, pr["headRefOid"]
+    target = number, branch, pr["headRefOid"]
+    if EXTERNAL_LABEL in {label.get("name") for label in pr.get("labels") or []}:
+        row["external_pr"] = True
+    if before_push:
+        if target != row["repair"]:
+            raise ValueError("Stale PR repair")
+        # A failed check can return a previously approved draft for repair.
+        # The owner's review covered only the old head.
+        if external_input(row) and not pr["isDraft"]:
+            call("gh", "pr", "ready", number, "--undo", "-R", repo)
+            if view() != dict(pr, isDraft=True):
+                raise ValueError("Could not confirm unchanged repair target in draft")
+    return target
 
 
 def checkout(repo, ident, target=None):
@@ -292,11 +332,14 @@ def publish(row, repo, root, sha, report):
     if call("git", "status", "--porcelain", "--untracked-files=all", cwd=root).count("\n") + 1 != len(files):
         raise ValueError("Unreported changes")
     call("git", "commit", "-m", title, cwd=root)
-    if target and repair_target(row, repo) != target:
+    if target and repair_target(row, repo, before_push=True) is None:
         raise ValueError("Stale PR repair")
     call("git", "push", "origin", "HEAD:refs/heads/" + branch, cwd=root)
     if target:
         return target[0]
+    if external_input(row):
+        call("gh", "label", "create", EXTERNAL_LABEL, "-R", repo, "--force", "--color", "B60205",
+             "--description", "Dispatched from text outsiders can send; the owner reviews each head", cwd=root)
     url = call(
         "gh",
         "pr",
@@ -309,6 +352,7 @@ def publish(row, repo, root, sha, report):
         title,
         "--body",
         report["summary"],
+        *(["--draft", "--label", EXTERNAL_LABEL] if external_input(row) else []),
         cwd=root,
     )
     return url.rsplit("/", 1)[1]
@@ -400,6 +444,13 @@ def finish(row, repo, root, sha, report, workflow=None):
             report["action"] = "blocked"
             return recover(row, f"Publication stopped at {step}. Inspect {root} and remote branch/PR "
                                 f"before retrying. Check hooks and staged files. {note}")
+        if external_input(row):
+            try:
+                review_gate(ident, repo, number)
+            except subprocess.SubprocessError:
+                # The draft stays unarmed either way; still record the wait below
+                # so the published PR is tracked, not published again.
+                note += f" Inbox gate for draft #{number} failed; add it by hand."
         action = "merge" if report.get("merge_only") is True and not observed(row) else "verify"
     elif action in ("run", "verify"):
         number = report["number"]

@@ -245,6 +245,58 @@ class Lifecycle(unittest.TestCase):
                 )
                 self.assertEqual(cmd.call_count, 1)
 
+    def test_review_gate_passes_the_hubs_gate_schema(self):
+        # beads-hub#132 review (P1): a headline with a link or two sentences is refused,
+        # so the owner never got the inbox task. Check against the real schema, not a mock.
+        with patch.object(d, "call", return_value=""):
+            gate = d.review_gate("hub-43", "org/app", "7")
+        script = ("import('./hub/human-gate.js').then(m => { const r = m.parseGate(process.argv[1]);"
+                  " console.log(JSON.stringify(r.error ?? 'ok')); })")
+        root = Path(__file__).resolve().parent.parent
+        out = subprocess.run(["node", "-e", script, json.dumps(gate)], cwd=root, capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), '"ok"', out.stderr)
+        self.assertIn("https://github.com/org/app/pull/7", gate["details"])
+
+    def test_external_repair_requires_confirmed_draft_before_push(self):
+        target = ("7", "fix/helper", "abc")
+        sentry = dict(task(repo="org/app", repair_pr="7"), labels=["dispatch", "sentry"], repair=target)
+        # beads-hub#132 review (P1): a stuck-PR bead has no Sentry label; the PR's own label carries it.
+        stuck = dict(task(repo="org/app", repair_pr="7"), labels=["ci", "github-pr", "dispatch"], repair=target)
+        base = dict(state="OPEN", author=dict(login="org"), headRefName=target[1], headRefOid=target[2],
+                    baseRefName="main", isCrossRepository=False, isDraft=False)
+        cases = [(sentry, base, changes, allowed) for changes, allowed in
+                 (({}, False), (dict(isDraft=True, headRefOid="def"), False), (dict(isDraft=True), True))]
+        cases.append((stuck, dict(base, labels=[dict(name=d.EXTERNAL_LABEL)]), {}, False))
+        for row, pr, changes, allowed in cases:
+            row = dict(row)
+            with self.subTest(labels=row["labels"], changes=changes), tempfile.TemporaryDirectory() as tmp:
+                views = iter([pr, dict(pr, **changes)])
+                events = []
+
+                def command(*args, **kwargs):
+                    if args[:2] == ("git", "rev-parse"):
+                        return "abc"
+                    if "--name-only" in args:
+                        return "helper.py"
+                    if args[:3] == ("gh", "pr", "view"):
+                        self.assertIn("isDraft", args[-1])
+                        events.append("view")
+                        return json.dumps(next(views))
+                    if args == ("gh", "pr", "ready", "7", "--undo", "-R", "org/app"):
+                        events.append("draft")
+                    if args[:2] == ("git", "push"):
+                        events.append("push")
+                    return ""
+
+                with patch.object(d, "call", side_effect=command):
+                    args = row, "org/app", Path(tmp), "abc", dict(files=["helper.py"])
+                    if allowed:
+                        self.assertEqual(d.publish(*args), "7")
+                    else:
+                        with self.assertRaises(ValueError):
+                            d.publish(*args)
+                self.assertEqual(events, ["view", "draft", "view"] + (["push"] if allowed else []))
+
     def test_repair_existing_branch(self):
         row = dict(task(), external_ref="github:org/app:pr:7")
         pr = dict(
