@@ -120,6 +120,15 @@ class Lifecycle(unittest.TestCase):
             self.assertIn("discovered-from:hub-43", creates[0])
             self.assertIn("needs-recovery", cmd.call_args.args)
 
+    def test_recovery_lands_in_the_failed_works_project(self):
+        # The hub refuses a bead without a project label once policy.json lists projects.
+        for labels, project in ((["dispatch", "repo:onemore"], "repo:onemore"), (["dispatch", "personal"], "personal"),
+                                (["dispatch"], "repo:beads-hub")):
+            with self.subTest(labels=labels), patch.object(d, "call") as cmd, patch.object(d, "board", return_value=[]):
+                d.recover(dict(task(), labels=labels), "stopped")
+                create = next(c.args for c in cmd.call_args_list if c.args[1] == "create")
+                self.assertEqual(create[create.index("-l") + 1], "ops," + project)
+
     def test_attempt_cap_is_persistent(self):
         with (
             patch.object(d, "call"),

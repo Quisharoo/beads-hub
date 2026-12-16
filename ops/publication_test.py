@@ -94,6 +94,17 @@ class Publication(unittest.TestCase):
         dispatch.publish(row, "org/app", self.root, self.sha, self.report)
         self.assertIn("--draft", self.request.read_text().splitlines())
 
+    def test_worker_scratch_does_not_block_publication(self):
+        # hub-v5lr: a finished fix stopped on "Unreported changes" from the worker's .build/ scripts.
+        (self.root / dispatch.SCRATCH / "tmp").mkdir(parents=True)
+        (self.root / dispatch.SCRATCH / "repro.sh").write_text("exit 0\n")
+        self.assertEqual(dispatch.publish(self.row, "org/app", self.root, self.sha, self.report), "42")
+        (self.root / "stray.txt").write_text("not reported\n")
+        self.git("switch", "-q", "--detach", self.sha)
+        (self.root / "example.txt").write_text("again\n")
+        with self.assertRaisesRegex(ValueError, "Unreported changes"):
+            dispatch.publish(self.row, "org/app", self.root, self.sha, self.report)
+
     def test_internal_source_opens_ready_pr(self):
         row = dict(self.row, labels=["ci", "github-actions", "dispatch"])
         dispatch.publish(row, "org/app", self.root, self.sha, self.report)
