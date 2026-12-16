@@ -80,7 +80,7 @@ class Routing(unittest.TestCase):
                     self.assertIn("hub-43", gates[0])
                     gate = json.loads(gates[0][-1])
                     self.assertEqual(gate["kind"], "task")
-                    self.assertIn("https://github.com/org/app/pull/42", gate["what"])
+                    self.assertIn("https://github.com/org/app/pull/42", gate["details"])
 
     def test_monitor_must_not_close_held_or_blocked_work(self):
         ref = "vps-health:host"

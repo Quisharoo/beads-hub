@@ -43,15 +43,18 @@ def review_gate(ident, repo, number):
     """Put a draft from external input in the owner's inbox: GitHub does not
     notify the owner of PRs their own account opens."""
     url = f"https://github.com/{repo}/pull/{number}"
+    # The hub refuses a headline with a link or a second sentence (hub/human-gate.js).
     gate = dict(
         kind="task",
-        what=f"Review draft {url}. Dispatch wrote it from text outsiders can send, so it does not merge itself.",
+        what="Review a dispatched draft PR before it can merge",
         when_where="GitHub, when convenient",
         steps=["Read the diff for anything the bug does not need.",
                "Mark it ready for review to let it merge itself, or close it."],
         done_when="The PR is ready for review or closed.",
+        details=[url, "Dispatch wrote it from text outsiders can send, so it does not merge itself."],
     )
     call("bdh", "gate", "create", "--type=human", "--blocks", ident, "--reason", json.dumps(gate))
+    return gate
 
 
 def eligible(row):
@@ -433,7 +436,12 @@ def finish(row, repo, root, sha, report, workflow=None):
             return recover(row, f"Publication stopped at {step}. Inspect {root} and remote branch/PR "
                                 f"before retrying. Check hooks and staged files. {note}")
         if external_input(row):
-            review_gate(ident, repo, number)
+            try:
+                review_gate(ident, repo, number)
+            except subprocess.SubprocessError:
+                # The draft stays unarmed either way; still record the wait below
+                # so the published PR is tracked, not published again.
+                report["note"] = f"{report.get('note') or ''} Inbox gate for draft #{number} failed; add it by hand.".strip()
         action = "merge" if report.get("merge_only") is True and not observed(row) else "verify"
     elif action in ("run", "verify"):
         number = report["number"]

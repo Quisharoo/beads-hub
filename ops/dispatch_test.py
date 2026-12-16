@@ -245,6 +245,18 @@ class Lifecycle(unittest.TestCase):
                 )
                 self.assertEqual(cmd.call_count, 1)
 
+    def test_review_gate_passes_the_hubs_gate_schema(self):
+        # beads-hub#132 review (P1): a headline with a link or two sentences is refused,
+        # so the owner never got the inbox task. Check against the real schema, not a mock.
+        with patch.object(d, "call", return_value=""):
+            gate = d.review_gate("hub-43", "org/app", "7")
+        script = ("import('./hub/human-gate.js').then(m => { const r = m.parseGate(process.argv[1]);"
+                  " console.log(JSON.stringify(r.error ?? 'ok')); })")
+        root = Path(__file__).resolve().parent.parent
+        out = subprocess.run(["node", "-e", script, json.dumps(gate)], cwd=root, capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), '"ok"', out.stderr)
+        self.assertIn("https://github.com/org/app/pull/7", gate["details"])
+
     def test_external_repair_requires_confirmed_draft_before_push(self):
         target = ("7", "fix/helper", "abc")
         row = dict(task(repo="org/app", repair_pr="7"), labels=["dispatch", "sentry"], repair=target)
