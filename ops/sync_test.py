@@ -458,10 +458,16 @@ class AutoMerge(unittest.TestCase):
     def test_a_rebase_that_keeps_the_reviewed_diff_keeps_the_review(self):
         # hub-15tj4: a rebase that leaves the PR's diff as reviewed needs no new review.
         pr = {"number": 7, "headRefOid": "new", "baseRefName": "main", "author": {"login": "Quisharoo"}}
-        same = {"old": [self.patch("a.js", "+one", at=3)], "new": [self.patch("a.js", "+one", at=40)]}
+        same = {"old": [self.patch("a.js", "+one", at=3)], "new": [self.patch("a.js", "+one", at=3)]}
         seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=same)
         sync.review_status("o/r", True)
         self.assertEqual([(w.get("state"), "body" in w) for w in writes], [("success", False)])
+        # beads-hub#133 review (P1): the same lines changed in another place (say,
+        # another service's identical block) are a new change, not a rebase.
+        moved = {"old": same["old"], "new": [self.patch("a.js", "+one", at=40)]}
+        seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=moved)
+        sync.review_status("o/r", True)
+        self.assertEqual([w["state"] for w in writes if "state" in w], ["pending"], "a moved change passed")
         truncated = {sha: files + [{"filename": "big.bin", "status": "modified"}] for sha, files in same.items()}
         seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=truncated)
         sync.review_status("o/r", True)

@@ -400,15 +400,16 @@ REVIEW_THREADS = """query($owner: String!, $name: String!, $number: Int!) {
 
 def pr_diff(repo, base, sha):
     """The PR's change at `sha` (its diff from the merge base with `base`),
-    without hunk line numbers, or None when GitHub cannot show all of it."""
+    or None when GitHub cannot show all of it. Hunk positions stay in: the same
+    lines changed in a different place are a different change."""
     try:
         files = command("gh", "api", f"repos/{repo}/compare/{base}...{sha}").get("files")
     except RuntimeError:
         return None
     if files is None or len(files) >= 300 or any("patch" not in item for item in files):
         return None  # Truncated or binary: an unseen difference must not pass.
-    return sorted((item["filename"], item.get("previous_filename"), item["status"],
-                   re.sub(r"^@@[^\n]*@@", "@@", item["patch"], flags=re.M)) for item in files)
+    return sorted((item["filename"], item.get("previous_filename"), item["status"], item["patch"])
+                  for item in files)
 
 
 def review_blockers(repo, number, head, base="main"):
