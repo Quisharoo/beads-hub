@@ -19,6 +19,7 @@ HOME = Path.home()
 LOG = HOME / "Library/Logs/ops-dispatch"
 LIMIT = 2
 WORKER_TIMEOUT = 60 * 60
+CYCLE_LIMIT = 6
 # The worker may write only inside its checkout, so its scratch (repro scripts,
 # temp dirs, build output) goes here and publication ignores it: a stray file
 # there stopped hub-v5lr's finished fix and hub-8a79's no-change report.
@@ -614,10 +615,30 @@ def record_wait(row, repo, action, number, note):
     )
 
 
+def failure_note(ident, cycle, error):
+    # Command arguments and exception messages can contain private inputs.
+    detail = type(error).__name__
+    if isinstance(error, subprocess.CalledProcessError):
+        detail += f" (exit {error.returncode})"
+    elif isinstance(error, subprocess.TimeoutExpired):
+        detail += f" after {error.timeout}s"
+    elif isinstance(error, OSError) and error.errno:
+        detail += f" (errno {error.errno})"
+    message = f"Dispatch cycle {cycle} failed: {detail}."
+    path = LOG / (ident + ".log")
+    try:
+        with path.open("a") as log:
+            print(message, file=log)
+    except OSError:
+        return f"{message} Could not write {path}."
+    return f"{message} Check {path}."
+
+
 def dispatch(row, default, workflows=None):
     ident = row["id"]
     os.environ.update(BEADS_CALLER="dispatch", BEADS_CALLER_SESSION=uuid.uuid4().hex)
     # Native claim is already a CAS. It rejects --if-revision and --if-status.
+    counted = False
     claimed = board("update", ident, "--claim")[0]
     try:
         holder = claimed["assignee"]
@@ -629,17 +650,23 @@ def dispatch(row, default, workflows=None):
         ):
             return
         row = current
-        attempts = int((row.get("metadata") or {}).get("dispatch_attempts", 0))
+        metadata = row.get("metadata") or {}
+        attempts = int(metadata.get("dispatch_attempts", 0))
+        cycles = int(metadata.get("dispatch_cycles", attempts))
+        if cycles >= CYCLE_LIMIT:
+            return recover(row, f"Dispatch exhausted {cycles} total cycles. Check {ident}.log")
+        counters = ("--set-metadata", f"dispatch_attempts={attempts + 1}",
+                    "--set-metadata", f"dispatch_cycles={cycles + 1}")
         try:
             repo = repository(row, default)
             target = repair_target(row, repo)
             previous = None if target or row.get("settled") else previous_publication(repo, ident)
-        except (ValueError, KeyError, subprocess.SubprocessError, OSError):
+        except (ValueError, KeyError, subprocess.SubprocessError, OSError) as exc:
             if attempts >= LIMIT:
                 return recover(row, "Cannot verify earlier dispatch publication after attempt limit.")
             # Preserve the retry bound even when a provider fails before checkout.
-            call("bdh", "update", ident, "--set-metadata", "dispatch_attempts=" + str(attempts + 1),
-                 "--append-notes", "Dispatch could not verify the repository or PR repair target.")
+            call("bdh", "update", ident, *counters, "--append-notes",
+                 "Repository or PR repair check failed. " + failure_note(ident, cycles + 1, exc))
             raise
         if row.get("settled") and observed(row):
             return  # sync.pulls will confirm and retire it without a model turn.
@@ -671,7 +698,8 @@ def dispatch(row, default, workflows=None):
                 f"\nMerged PR {listed} in {repo} names this bead in its title. Check it on this checkout first: "
                 "if the acceptance criteria are met, report verified with that evidence; change code only for "
                 "what is still missing.")
-        call("bdh", "update", ident, "--set-metadata", "dispatch_attempts=" + str(attempts + 1))
+        call("bdh", "update", ident, *counters)
+        counted = True
         if target:
             row["repair"] = target
             row["notes"] = (
@@ -710,6 +738,10 @@ def dispatch(row, default, workflows=None):
                     call("git", "worktree", "remove", str(root), cwd=HOME / "code" / repo.split("/")[1])
             finally:
                 event("end")
+    except Exception as exc:
+        if counted:
+            call("bdh", "update", ident, "--append-notes", failure_note(ident, cycles + 1, exc))
+        raise
     finally:
         if board("show", ident)[0]["status"] != "closed":
             call("bdh", "unclaim", ident)

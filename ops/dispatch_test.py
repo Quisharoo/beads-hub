@@ -240,6 +240,56 @@ class Lifecycle(unittest.TestCase):
             recovery.assert_called_once()
             worker.assert_not_called()
 
+    def test_gate_reset_cannot_bypass_cycle_cap(self):
+        held = dict(task(dispatch_cycles=d.CYCLE_LIMIT - 1), assignee="pro", status="in_progress")
+
+        def update(*args):
+            for i, arg in enumerate(args):
+                if arg == "--set-metadata":
+                    key, value = args[i + 1].split("=")
+                    held["metadata"][key] = int(value)
+
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(d, "LOG", Path(temp)),
+            patch.object(d, "board", return_value=[held]),
+            patch.object(d, "call", side_effect=update),
+            patch.object(d, "merged_prs_naming", return_value=[]),
+            patch.object(d, "checkout", return_value=(Path(temp), "abc")) as checkout,
+            patch.object(d, "work", return_value=dict(action="gate", gate={}, summary="Need decision")),
+            patch.object(d, "changes", side_effect=["", "dirty"]),
+            patch.object(d, "recover") as recovery,
+        ):
+            d.dispatch(task(), "org/app")
+            self.assertEqual(held["metadata"], dict(dispatch_attempts=0, dispatch_cycles=d.CYCLE_LIMIT))
+            d.dispatch(task(), "org/app")
+            checkout.assert_called_once()
+            recovery.assert_called_once()
+            self.assertIn("total cycles", recovery.call_args.args[1])
+
+    def test_crash_records_error_and_log_before_unclaim(self):
+        held = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(d, "LOG", Path(temp)),
+            patch.object(d, "board", return_value=[held]),
+            patch.object(d, "call") as call,
+            patch.object(d, "merged_prs_naming", return_value=[]),
+            patch.object(d, "checkout", return_value=(Path(temp), "abc")),
+            patch.object(d, "work", side_effect=subprocess.CalledProcessError(17, ["worker", "secret"])),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                d.dispatch(task(), "org/app")
+            count, failure, release = call.call_args_list
+            self.assertIn("dispatch_cycles=2", count.args)
+            self.assertEqual(failure.args[:4], ("bdh", "update", "hub-43", "--append-notes"))
+            log = Path(temp) / "hub-43.log"
+            self.assertIn(str(log), failure.args[-1])
+            self.assertIn("exit 17", failure.args[-1])
+            self.assertNotIn("secret", failure.args[-1])
+            self.assertIn("exit 17", log.read_text())
+            self.assertEqual(release.args, ("bdh", "unclaim", "hub-43"))
+
     def test_merged_pr_naming_the_bead_turns_the_run_into_verification(self):
         # hub-v5lr: its fix merged as onemore#3291, recorded only in notes, and dispatch
         # re-implemented it twice before opening a recovery task.
