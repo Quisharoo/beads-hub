@@ -85,3 +85,33 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   judgement and Codex's review.
 - 2026-12-16: a clean re-review resolves the Codex threads it did not raise
   again, after beads-hub#137 and #139 sat red with their P1s fixed.
+
+## Independent review for dispatch (hub-3igp9)
+
+The Pro posts a second required status, `claude-review`, for each open PR
+head in `reviewed_repos`. It uses the same base policy and author exemptions
+as Codex. Dispatch and Codex branches, Codex authors and co-authors, and
+`chore: dispatch` commits (including repairs on existing branches) need
+Claude when in scope. An incomplete commit list also triggers review.
+Other heads receive an explicit exemption.
+
+Claude reads the immutable comparison as text with tools disabled. A
+`Claude <digest> PASS` status records a clean review on that SHA. The digest
+covers the set of required base commits for PRs sharing it. A finding stays
+red until the head or base changes. Missing diffs, binary patches and invalid
+responses block and retry. The Pro needs no checkout of the proposed code.
+
+### Activation
+
+1. On the Pro, make the same operator-owned `watch.json` available at
+   `~/.config/beads-hub/watch.json`. Check that the launch account can run
+   authenticated `gh` and headless `claude`. Preview the selection with
+   `python3 ops/sync.py --claude-review`.
+2. Run `ops/install-launchd.sh claude-review` and use its printed load steps.
+   The job runs from main every five minutes. Confirm a status on an open
+   PR in each reviewed repo.
+3. Add `claude-review` alongside `codex-review` to required checks on main
+   in every reviewed repo. Until both are required, ops-sync refuses to arm
+   new auto-merges there. Check already armed PRs during rollout.
+4. Verify an in-scope dispatch head waits for Claude, then carries a PASS
+   receipt at merge. Check a new push requires its own status.
