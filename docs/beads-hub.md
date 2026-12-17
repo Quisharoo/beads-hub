@@ -635,7 +635,23 @@ The example creates `beads_space_garden` with its own project and core
 credential. No clients receive access automatically. Approve an app for selected
 garden tools or connect OAuth to `/garden/mcp`. Private endpoints are
 `/garden/tools/<tool>` and `/garden/mcp`. Work retains its root routes.
-Household retains its five specialised tools. CLI keys remain work-only.
+Household retains its five specialised tools.
+
+To let a connected machine use the space from the command line, run on the hub:
+
+```bash
+~/services/beads-hub/current/hub/grant-space.sh <machine> garden        # every garden tool
+~/services/beads-hub/current/hub/grant-space.sh <machine> garden ready  # only ready
+~/services/beads-hub/current/hub/grant-space.sh --revoke <machine> garden
+```
+
+The grant takes effect on the next request. On that machine,
+`bdh --space garden ready` (or any native command) works in a workspace of its
+own, connected once to `https://<host>:10000/garden`. The machine's work
+credential is reused; the grant decides what it may do in the space, capped by
+the space's tools (see `spaceOperations` in `hub/cli.js` for the CLI operations
+each tool allows). The work write policy does not apply to spaces. `bdh health`
+lists every space and whether the machine may use it.
 
 Inspect `systemctl --user status beads-hub-space@garden` and the private
 `~/.local/state/beads-hub/spaces/garden` directory if creation fails. Keep

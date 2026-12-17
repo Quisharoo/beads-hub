@@ -6,6 +6,7 @@ import { householdTools } from './household.js';
 import { createGateway, workTools } from './tools.js';
 
 /** @typedef {{name:string, gateway:import('./tools.js').Gateway, tools:string[]}} Space */
+/** @typedef {Space & {project_id:string, port:number, token:string}} LoadedSpace */
 export const spaceName = z
   .string()
   .regex(/^[a-z][a-z0-9]{1,19}$/)
@@ -51,7 +52,7 @@ async function json(path) {
 export async function loadSpaces(state, directory, home, custom) {
   const projects = new Set();
   const ports = new Set();
-  /** @type {Space[]} */
+  /** @type {LoadedSpace[]} */
   const spaces = [];
   /**
    * @param {string} name
@@ -77,6 +78,9 @@ export async function loadSpaces(state, directory, home, custom) {
     spaces.push({
       name,
       tools,
+      project_id,
+      port,
+      token,
       gateway: Object.assign(
         createGateway(
           token,

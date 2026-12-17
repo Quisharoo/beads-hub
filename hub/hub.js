@@ -7,7 +7,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createAutomationApp, mountTasks } from './automation.js';
-import { mountCli } from './cli.js';
+import { mountCli, mountSpaceCli } from './cli.js';
 import {
   conventionsRoute,
   enrollment,
@@ -47,13 +47,26 @@ async function main() {
     for (const space of custom)
       mountTasks(app, join(directory, 'automation.json'), space);
     mountCli(app, directory, project_id);
+    for (const space of custom)
+      mountSpaceCli(app, directory, {
+        name: space.name,
+        project: space.project_id,
+        core: 'http://127.0.0.1:' + space.port,
+        token: space.token,
+        tools: space.tools
+      });
     const binary = join(homedir(), 'services/beads-hub/current/core/bd');
     app.locals.coreVersion = execFileSync(binary, ['--version'], {
       encoding: 'utf8'
     })
       .trim()
       .split(/\s+/)[2];
-    identityRoute(app, directory, project_id);
+    identityRoute(
+      app,
+      directory,
+      project_id,
+      custom.map((space) => ({ name: space.name, tools: space.tools }))
+    );
     conventionsRoute(app, directory);
     const config = await readFile(join(directory, 'enroll.json'), 'utf8').catch(
       (error) => {

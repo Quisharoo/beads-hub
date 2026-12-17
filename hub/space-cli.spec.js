@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { mountCli, mountSpaceCli, spaceScopes } from './cli.js';
+import { identityRoute } from './enroll.js';
+import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
+
+/** @param {string} token */
+const digest = (token) => createHash('sha256').update(token).digest('hex');
+
+/**
+ * A gateway with the work CLI and a `house` space. `desk` may use ready and
+ * create in house (and dep_add, which house does not offer); `lamp` has no
+ * house grant.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function hub(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'space-cli-'));
+  const desk = randomBytes(32).toString('hex');
+  const lamp = randomBytes(32).toString('hex');
+  const app = randomBytes(32).toString('hex');
+  await writeFile(
+    join(directory, 'cli.json'),
+    JSON.stringify({
+      desk: {
+        sha256: digest(desk),
+        tools: ['context', 'ready.list', 'issues.create'],
+        grants: { house: ['ready', 'create', 'dep_add'] }
+      },
+      lamp: { sha256: digest(lamp), tools: ['context', 'ready.list'] },
+      // App and agent keys share the registry but hold no CLI tools.
+      app: { sha256: digest(app), tools: [], grants: { house: ['ready'] } }
+    })
+  );
+  await writeFile(join(directory, 'gateway-token'), 'work-internal');
+  await writeFile(join(directory, 'space-house-token'), 'house-internal');
+  await writeFile(
+    join(directory, 'policy.json'),
+    JSON.stringify({ require_acceptance: true })
+  );
+  /** @type {{url: string, token: string|null, project: string|null, body: any}[]} */
+  const calls = [];
+  /** @type {typeof fetch} */
+  const send = async (url, init) => {
+    const headers = new Headers(init?.headers);
+    calls.push({
+      url: String(url),
+      token: headers.get('Authorization'),
+      project: headers.get('Bd-Project-Id'),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined
+    });
+    return Response.json({ ok: true });
+  };
+  const gateway = createGatewayApp();
+  gateway.locals.coreVersion = '1.4.0';
+  mountCli(gateway, directory, 'work-project', send);
+  mountSpaceCli(
+    gateway,
+    directory,
+    {
+      name: 'house',
+      project: 'house-project',
+      core: 'http://127.0.0.1:18201',
+      token: join(directory, 'space-house-token'),
+      tools: ['list', 'show', 'ready', 'create', 'close']
+    },
+    send
+  );
+  identityRoute(gateway, directory, 'work-project', [
+    { name: 'house', tools: ['ready', 'create'] },
+    { name: 'garden', tools: ['ready'] }
+  ]);
+  const server = createGatewayServer(gateway).listen(0, LOOPBACK);
+  t.after(async () => {
+    server.close();
+    server.closeAllConnections();
+    await rm(directory, { force: true, recursive: true });
+  });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  /**
+   * @param {string} path
+   * @param {string} token
+   * @param {{method?: string, body?: object, project?: string}} [options]
+   */
+  const call = async (path, token, options = {}) => {
+    const response = await fetch('http://127.0.0.1:' + address.port + path, {
+      method: options.method ?? 'GET',
+      headers: {
+        Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json',
+        ...(options.project ? { 'Bd-Project-Id': options.project } : {})
+      },
+      body: options.body ? JSON.stringify(options.body) : undefined
+    });
+    return { status: response.status, text: await response.text() };
+  };
+  return { call, calls, desk, lamp, app };
+}
+
+test('a space grant reaches only that space core, with its token and project', async (t) => {
+  const { call, calls, desk } = await hub(t);
+
+  const ready = await call('/house/v0/beads/ready?limit=1', desk, {
+    project: 'house-project'
+  });
+
+  assert.equal(ready.status, 200, ready.text);
+  assert.deepEqual(calls, [
+    {
+      url: 'http://127.0.0.1:18201/v0/beads/ready?limit=1',
+      token: 'Bearer house-internal',
+      project: 'house-project',
+      body: undefined
+    }
+  ]);
+  const work = await call('/v0/beads/ready', desk);
+  assert.equal(work.status, 200, work.text);
+  assert.equal(calls[1].url, 'http://127.0.0.1:18131/v0/beads/ready');
+  assert.equal(calls[1].token, 'Bearer work-internal');
+});
+
+test('a space refuses operations outside the grant, naming the grant command', async (t) => {
+  const { call, calls, desk, lamp } = await hub(t);
+
+  const show = await call('/house/v0/beads/issues/house-1', desk);
+  assert.equal(show.status, 403);
+  assert.match(show.text, /hub\/grant-space\.sh desk house/);
+
+  // Granted, but the space does not offer it.
+  const dep = await call('/house/v0/beads/dependencies:add', desk, {
+    method: 'POST',
+    body: { issue_id: 'house-1', depends_on_id: 'house-2' }
+  });
+  assert.equal(dep.status, 403);
+
+  const ungranted = await call('/house/v0/beads/context', lamp);
+  assert.equal(ungranted.status, 403);
+  assert.match(ungranted.text, /hub\/grant-space\.sh lamp house/);
+  assert.equal(calls.length, 0);
+});
+
+test('a space refuses the work project, a bad credential and app keys', async (t) => {
+  const { call, calls, desk, app } = await hub(t);
+
+  // An app's space grant is for its tool routes, not the native CLI.
+  assert.equal((await call('/house/v0/beads/ready', app)).status, 401);
+  const mismatch = await call('/house/v0/beads/ready', desk, {
+    project: 'work-project'
+  });
+  assert.equal(mismatch.status, 400);
+  const stranger = await call(
+    '/house/v0/beads/ready',
+    randomBytes(32).toString('hex')
+  );
+  assert.equal(stranger.status, 401);
+  assert.equal(calls.length, 0);
+});
+
+test('space writes carry the machine as actor and skip the work write policy', async (t) => {
+  const { call, calls, desk } = await hub(t);
+
+  const work = await call('/v0/beads/issues', desk, {
+    method: 'POST',
+    body: { title: 'Fix tap', actor: 'someone' }
+  });
+  assert.equal(work.status, 400, 'The work policy still requires acceptance');
+
+  const house = await call('/house/v0/beads/issues', desk, {
+    method: 'POST',
+    body: { title: 'Fix tap', actor: 'someone' }
+  });
+  assert.equal(house.status, 200, house.text);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'http://127.0.0.1:18201/v0/beads/issues');
+  assert.equal(calls[0].body.actor, 'desk');
+});
+
+test('identity version 3 lists each space and whether the machine may use it', async (t) => {
+  const { call, desk, lamp } = await hub(t);
+
+  const granted = await call('/identity?versions=3&client=x', desk);
+  assert.equal(granted.status, 200);
+  assert.match(granted.text, / space=house:yes space=garden:no core=1\.4\.0 /);
+  const none = await call('/identity?versions=3&client=x', lamp);
+  assert.match(none.text, / space=house:no space=garden:no core=/);
+  const old = await call('/identity?versions=2&client=x', desk);
+  assert.doesNotMatch(old.text, /space=/);
+});
+
+test('space scopes are the grant capped by the space, plus the startup reads', () => {
+  assert.deepEqual(spaceScopes(undefined, ['ready']), []);
+  assert.deepEqual(spaceScopes(['close'], ['ready']), []);
+  assert.deepEqual(spaceScopes(['ready', 'close'], ['ready']), [
+    'context',
+    'config.list',
+    'config.get',
+    'ready.list',
+    'ready.count'
+  ]);
+});

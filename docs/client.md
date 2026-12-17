@@ -53,6 +53,13 @@ hub's owner expects. Use `bdh create --silent` to print only the new ID.
 prints how long each step took, and `wrapper=stale` with the update command when
 this `bdh` is older than the hub. Use `bdh self-check --verbose` for all scopes.
 
+Separate projects live in hub spaces, not in the work queue. `bdh health` lists
+them as `spaces=garden:yes,shop:no`. Run any native command in a space with
+`bdh --space garden <command>`, for example `bdh --space garden ready` or
+`bdh --space garden create "Prune roses"`. For a space marked `no`, ask the
+owner to run `hub/grant-space.sh <machine> <space>` on the hub. `health`,
+`conventions`, `setup` and updates are for the work queue only.
+
 Clients update themselves. Every `bdh` command starts `bdh self-update --if-due`
 in the background, at most hourly, so any agent stays current. It reinstalls
 from the hub whenever the hub's client differs, newer or older, so a hub

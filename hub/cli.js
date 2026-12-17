@@ -55,6 +55,60 @@ const routes = Object.entries({
 }));
 
 export const cliTools = routes.map((route) => route.operation);
+
+// A space grants the same tool names as its MCP and HTTP routes. Each names
+// the CLI operations a native client needs for it; any grant adds the reads
+// every command makes first. Events and memory writes stay work-only.
+const spaceBase = ['context', 'config.list', 'config.get'];
+/** @type {Record<string, string[]>} */
+export const spaceOperations = {
+  list: [
+    'issues.list',
+    'issues.query',
+    'issues.count',
+    'stats.get',
+    'memories.list',
+    'memories.get'
+  ],
+  show: [
+    'issues.get',
+    'issues.related',
+    'dependencies.list',
+    'dependencies.count',
+    'dependencies.blocking',
+    'dependencies.tree',
+    'dependencies.cycles'
+  ],
+  ready: ['ready.list', 'ready.count'],
+  create: ['issues.create', 'issues.batchCreate'],
+  update: ['issues.update', 'issues.casMetadata'],
+  claim: [
+    'issues.claim',
+    'issues.heartbeat',
+    'issues.release',
+    'issues.claimNext'
+  ],
+  close: ['issues.close', 'issues.batchClose', 'issues.reopen'],
+  comment: ['issues.addComment'],
+  dep_add: ['dependencies.add'],
+  dep_remove: ['dependencies.remove']
+};
+
+/**
+ * CLI operations a machine may use in a space: its grant, limited to the
+ * space's tools.
+ *
+ * @param {string[] | undefined} granted
+ * @param {string[]} available
+ */
+export function spaceScopes(granted, available) {
+  const tools = (granted ?? []).filter((tool) => available.includes(tool));
+  if (!tools.length) return [];
+  return [
+    ...spaceBase,
+    ...tools.flatMap((tool) => spaceOperations[tool] ?? [])
+  ];
+}
 /**
  * Core 1.4.0 has distinct create, update and batch envelopes. Walk only
  * those envelopes. User metadata and issue text are opaque to core.
@@ -165,7 +219,15 @@ function refuse(res, status, code, detail) {
 }
 
 const payload = z.record(z.string(), z.unknown());
-const prefix = '/v0/beads/';
+
+/**
+ * @typedef {object} CliSpace
+ * @property {string} name
+ * @property {string} project
+ * @property {string} core - Core base URL.
+ * @property {string} token - File holding the core's bearer.
+ * @property {string[]} tools - The space's tools, which cap every grant.
+ */
 
 /**
  * @param {Express} app
@@ -181,7 +243,59 @@ export function mountCli(
   send = fetch,
   core = 'http://127.0.0.1:18131'
 ) {
-  app.use('/v0/beads', async (req, res) => {
+  mountGateway(app, directory, send, {
+    mount: '/v0/beads',
+    project,
+    core,
+    token: join(directory, 'gateway-token'),
+    policy: true,
+    scopes: (identity) => identity.tools,
+    denied: (operation) => 'Ask the hub owner to grant CLI scope ' + operation
+  });
+}
+
+/**
+ * The same CLI API for a custom space at /<space>/v0/beads, reached with the
+ * machine's own credential and the grant the owner gave it for that space.
+ *
+ * @param {Express} app
+ * @param {string} directory
+ * @param {CliSpace} space
+ * @param {typeof fetch} [send]
+ */
+export function mountSpaceCli(app, directory, space, send = fetch) {
+  mountGateway(app, directory, send, {
+    mount: '/' + space.name + '/v0/beads',
+    project: space.project,
+    core: space.core,
+    token: space.token,
+    policy: false,
+    scopes: (identity) =>
+      spaceScopes(identity.grants?.[space.name], space.tools),
+    denied: (operation, actor) =>
+      'No ' +
+      space.name +
+      ' access for ' +
+      operation +
+      '. Ask the hub owner to run: hub/grant-space.sh ' +
+      actor +
+      ' ' +
+      space.name
+  });
+}
+
+/**
+ * @param {Express} app
+ * @param {string} directory
+ * @param {typeof fetch} send
+ * @param {{mount: string, project: string, core: string, token: string, policy: boolean, scopes: (identity: {tools: string[], grants?: Record<string, string[]>}) => string[], denied: (operation: string, actor: string) => string}} options
+ */
+function mountGateway(app, directory, send, options) {
+  const { project, core } = options;
+  // Core serves /v0/beads; a space's mount adds /<space> in front of it.
+  const base = options.mount.slice(0, -'/v0/beads'.length);
+  const prefix = '/v0/beads/';
+  app.use(options.mount, async (req, res) => {
     const credential =
       /^([a-f0-9]{64})(?:\.(codex|claude|grok|agy|shell)\.([a-f0-9]{64}))?$/.exec(
         bearerToken(req) ?? ''
@@ -198,8 +312,11 @@ export function mountCli(
         'unauthenticated',
         'Missing or invalid CLI bearer. Ask the hub owner for a registered credential.'
       );
-    const { actor, tools } = identity;
-    let target = req.originalUrl;
+    const { actor } = identity;
+    const tools = options.scopes(identity);
+    if (!req.originalUrl.startsWith(base + '/v0/beads'))
+      return refuse(res, 404, 'not_found', 'Unknown route.');
+    let target = req.originalUrl.slice(base.length);
     const path = target.split('?')[0];
     const operation =
       path.startsWith(prefix) &&
@@ -213,7 +330,7 @@ export function mountCli(
         403,
         'permission_denied',
         operation
-          ? 'Ask the hub owner to grant CLI scope ' + operation
+          ? options.denied(operation, actor)
           : 'Unsupported CLI route. Delete and sweep are disabled.'
       );
     const stamps = req.headersDistinct['bd-project-id'];
@@ -241,7 +358,10 @@ export function mountCli(
       target = write.target;
       let policy;
       try {
-        policy = await loadPolicy(join(directory, 'policy.json'));
+        // The write policy is the work queue's; spaces have none.
+        policy = options.policy
+          ? await loadPolicy(join(directory, 'policy.json'))
+          : undefined;
       } catch {
         return refuse(
           res,
@@ -287,7 +407,7 @@ export function mountCli(
           operation === 'issues.release' ? holder : undefined,
           actor
         );
-        const reason = refusal(policy, operation, input, actor);
+        const reason = policy && refusal(policy, operation, input, actor);
         if (reason) return refuse(res, 400, 'invalid_argument', reason);
         if (operation === 'issues.addComment') input.author = holder;
         else if (operation !== 'memories.remember') input.actor = holder;
@@ -302,9 +422,7 @@ export function mountCli(
       }
     }
     try {
-      const token = (
-        await readFile(join(directory, 'gateway-token'), 'utf8')
-      ).trim();
+      const token = (await readFile(options.token, 'utf8')).trim();
       if (!token) throw new Error();
       const streaming = operation === 'events.watch';
       const controller = new AbortController();
@@ -343,7 +461,10 @@ export function mountCli(
             credential?.[1],
             true
           );
-          if (current?.actor !== actor || !current.tools.includes(operation))
+          if (
+            current?.actor !== actor ||
+            !options.scopes(current).includes(operation)
+          )
             controller.abort();
         }, 15000);
         try {

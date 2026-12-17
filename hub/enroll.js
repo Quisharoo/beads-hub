@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { administration, ownerHead, ownerStyleHash } from './admin.js';
 import { authenticate } from './automation.js';
-import { cliTools, mountCli } from './cli.js';
+import { cliTools, mountCli, spaceScopes } from './cli.js';
 import { clientsBehind, recordClient } from './clients.js';
 import { openHumanGates } from './gates.js';
 import {
@@ -99,8 +99,10 @@ export async function renderInstaller(host = '${BEADS_HUB_HOST:-}') {
  * @param {Express} app
  * @param {string} directory
  * @param {string} project
+ * @param {{name: string, tools: string[]}[]} [spaces] - Custom spaces, which
+ * version 3 clients list in bdh health with whether this machine may use them.
  */
-export function identityRoute(app, directory, project) {
+export function identityRoute(app, directory, project, spaces = []) {
   app.get('/identity', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const client = await authenticate(
@@ -123,11 +125,22 @@ export function identityRoute(app, directory, project) {
         client.actor,
         project,
         ...client.tools,
+        ...(req.query.versions === '3'
+          ? spaces.map(
+              (space) =>
+                'space=' +
+                space.name +
+                ':' +
+                (spaceScopes(client.grants?.[space.name], space.tools).length
+                  ? 'yes'
+                  : 'no')
+            )
+          : []),
         // Version 1 clients parse everything after core= as the version.
-        ...(req.query.versions === '1' || req.query.versions === '2'
+        ...(['1', '2', '3'].includes(String(req.query.versions))
           ? ['core=' + app.locals.coreVersion]
           : []),
-        ...(req.query.versions === '2'
+        ...(req.query.versions === '2' || req.query.versions === '3'
           ? ['client=' + (await clientRelease())]
           : [])
       ].join(' ')
