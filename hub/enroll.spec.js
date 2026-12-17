@@ -118,6 +118,7 @@ case $1 in
   metrics) if [[ $2 == off ]]; then touch "$HOME/off"; else [[ -e $HOME/off ]] && echo 'Anonymous usage metrics: OFF'; fi ;;
   connect) [[ $HTTPS_PROXY == "$BEADS_HUB_PROXY" && -z \${NO_PROXY:-} ]] || exit 10; mkdir -p "$BEADS_DIR"; touch "$BEADS_DIR/http_target.json"; printf '%s %s\\n' "$2" "$BEADS_DIR" >> "$HOME/connects" ;;
   ready) printf '%s\\n' "$BEADS_DIR" >> "$HOME/ready-dirs"; exit 10 ;;
+  help|--help) echo native-help ;;
   *) exit 1 ;;
 esac
 `,
@@ -386,6 +387,12 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     await readFile(join(directory, 'ready-dirs'), 'utf8'),
     /\/spaces\/house\/\.beads\n$/
   );
+  // Help names the wrapper's --space before the native help (hub-oover).
+  for (const flag of ['help', '--help']) {
+    const help = spawnSync(join(bin, 'bdh'), [flag], { env, encoding: 'utf8' });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /^bdh --space NAME COMMAND .*\n\nnative-help$/m);
+  }
   for (const args of [
     ['--space', 'house', 'health'],
     ['--space', 'House', 'ready'],
