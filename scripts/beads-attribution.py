@@ -172,10 +172,16 @@ def tree_cpu(pid, snapshot):
 
 
 def activity(previous, current):
-    """CPU seconds used between samples, or None when processes came or went."""
-    if previous is None or previous.keys() != current.keys():
+    """CPU seconds used between samples, or None before the first sample.
+
+    A process that started since the last sample counts all its CPU; one that
+    exited counts nothing more. Process churn alone is not activity: idle
+    Claude desktop sessions start short-lived git children on their own, which
+    kept every claim alive (hub-k039v).
+    """
+    if previous is None:
         return None
-    return sum(max(0.0, current[key] - previous[key]) for key in current)
+    return sum(max(0.0, cpu - previous.get(key, 0.0)) for key, cpu in current.items())
 
 
 def heartbeat(binary, inherited_lock, pid, started, bead):

@@ -11,7 +11,8 @@ beads-hub#59, #79); CPU budget and worker upgrade 2026-12-15 (hub-eaas7)
   `bdh reclaim` returns the bead to the queue.
 - Every executable follows the same rule. At renewal and at the idle deadline
   the worker sums CPU used by PID and start time, excluding itself and its
-  descendants. A child appearing or disappearing counts as activity. Work
+  descendants. A child that started since the last sample counts its CPU; a
+  child appearing or disappearing is not activity by itself (hub-k039v). Work
   between samples can go unseen, and other sessions sharing a server process can
   keep a claim alive.
 - A running worker re-executes when its installed script changes, so new rules
@@ -29,6 +30,10 @@ beads-hub#59, #79); CPU budget and worker upgrade 2026-12-15 (hub-eaas7)
   trees used about 0.01 CPU seconds a minute and kept 4 claims, 3 of them P1,
   for 17 hours. A working session used about 1.5 a minute. Workers started
   before hub-segw.25 also kept the old rule until their holder exited.
+- Counting child churn as activity kept idle desktop Claude sessions alive
+  (hub-k039v). On 2026-12-17 one used 0.01 CPU seconds a minute for 4.5 hours
+  but started short-lived git children, and its 31-hour-old worker still renewed
+  hub-b8rpq.
 
 ## Revisit if
 
