@@ -61,7 +61,11 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
     gateAlerts({
       directory,
       inboxFile: join(directory, 'inbox.json'),
-      resolve: async (id, reason) => {
+      resolve: async (id, reason, receipt) => {
+        assert.match(
+          receipt,
+          /Closed 2026-12-17T08:55:54Z.*owner\/inbox\/issues\/\d/
+        );
         resolved.push([id, reason]);
       },
       send: async (url, options) => {
@@ -105,7 +109,10 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
         const issue = issues[Number(match[1]) - 1];
         if (match[2]) return Response.json(issue.comments);
         if (method === 'PATCH') issue.state = 'closed';
-        return Response.json({ state: issue.state });
+        return Response.json({
+          state: issue.state,
+          closed_at: issue.state === 'closed' ? '2026-12-17T08:55:54Z' : null
+        });
       }
     });
   const gate = {

@@ -124,11 +124,13 @@ async function github(send, method, path, auth, body) {
  * @param {string} id
  * @param {string} reason
  * @param {(...args:string[])=>Promise<{stdout:string}>} [run]
+ * @param {string} [receipt] - Link and time of the observed inbox closure.
  */
 export async function resolveWithBdh(
   id,
   reason,
-  run = (...args) => promisify(execFile)('bdh', args, { timeout: 30000 })
+  run = (...args) => promisify(execFile)('bdh', args, { timeout: 30000 }),
+  receipt
 ) {
   // The waiting work may have lost its session: hand it to ops-dispatch with the answer.
   const { stdout } = await run('show', id, '--json', '--include-dependents');
@@ -137,20 +139,51 @@ export async function resolveWithBdh(
     .array(z.object({ id: z.string(), dependency_type: z.string() }))
     .parse((Array.isArray(shown) ? shown[0] : shown).dependents ?? [])
     .filter((d) => d.dependency_type === 'blocks');
-  // Queue while still blocked so a failed update is retried next sync.
-  for (const bead of blocked)
+  // Dependency edges omit task metadata. Require the complete routing decision
+  // before making any writes, including when a gate blocks several tasks.
+  const external = new Set();
+  if (blocked.length) {
+    const ids = blocked.map((b) => b.id);
+    const tasks = await run(
+      'list',
+      '--id',
+      ids.join(','),
+      '--all',
+      '--brief',
+      '--json'
+    );
+    const rows = z
+      .array(
+        z.object({
+          id: z.string(),
+          metadata: z
+            .object({ inbox_follow_up: z.literal('external').optional() })
+            .nullish()
+        })
+      )
+      .parse(JSON.parse(tasks.stdout));
+    if (ids.some((id) => !rows.some((row) => row.id === id)))
+      throw new Error('Missing inbox follow-up task. Retry before resolving.');
+    for (const row of rows)
+      if (row.metadata?.inbox_follow_up === 'external') external.add(row.id);
+  }
+  // An external owner re-reads the issue at action time. A later comment
+  // can change the decision, so never cache an approval for it.
+  const reference = receipt ?? 'See the linked decision inbox issue.';
+  for (const bead of blocked) {
+    const managed = external.has(bead.id);
     await run(
       'update',
       bead.id,
-      '--add-label',
-      'dispatch',
+      ...(managed ? [] : ['--add-label', 'dispatch']),
       '--append-notes',
-      `Inbox ${id}: ${reason}`
+      `Inbox ${id}: ${managed ? reference : reason}`
     );
-  // Beads caps closure reasons at 255 characters. The full answer is already queued above.
+  }
+  const answer = external.size ? reference : reason;
   const summary =
-    Array.from(reason).length <= 255
-      ? reason
+    Array.from(answer).length <= 255
+      ? answer
       : 'Owner replied in the decision inbox. See the linked task notes for the full answer.';
   await run('gate', 'resolve', id, '--reason', summary);
 }
@@ -174,14 +207,15 @@ export function askOf(description) {
  * @param {{id:string,description?:string}[]} options.open - Open human gates.
  * @param {string} options.stateFile - Gate id to issue number.
  * @param {typeof fetch} [options.send]
- * @param {(id:string, reason:string)=>Promise<void>} [options.resolve]
+ * @param {(id:string, reason:string, receipt:string)=>Promise<void>} [options.resolve]
  */
 export async function syncInbox({
   config,
   open,
   stateFile,
   send = fetch,
-  resolve = resolveWithBdh
+  resolve = (id, reason, receipt) =>
+    resolveWithBdh(id, reason, undefined, receipt)
 }) {
   /** @type {Record<string, number>} */
   const issues = z.record(z.string(), z.number()).parse(
@@ -234,7 +268,7 @@ export async function syncInbox({
   const openIds = new Set(open.map((gate) => gate.id));
   for (const [id, number] of Object.entries(issues)) {
     const issue = z
-      .object({ state: z.string() })
+      .object({ state: z.string(), closed_at: z.string().nullish() })
       .parse(await github(send, 'GET', `${path}/${number}`, auth));
     if (!openIds.has(id)) {
       // Answered elsewhere: close the issue so the inbox only holds real asks.
@@ -267,7 +301,8 @@ export async function syncInbox({
         id,
         ask?.kind === 'task'
           ? [fallback, comment].filter(Boolean).join(' ')
-          : comment || fallback
+          : comment || fallback,
+        `Closed ${issue.closed_at ?? new Date().toISOString()}. Check https://github.com/${config.owner}/${config.repo}/issues/${number} for the current decision before acting.`
       );
       answered++;
     } else continue;
