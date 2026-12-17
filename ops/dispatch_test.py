@@ -102,6 +102,7 @@ class Lifecycle(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch.object(d, "LOG", Path(tmp)),
             patch.object(d, "WORKER_TIMEOUT", 1),
+            patch.object(d, "previous_publication", return_value=None),
             patch.object(d, "worker_args", return_value=worker),
             patch.object(d, "checkout", return_value=(Path(tmp), "abc")),
             patch.object(d, "board", return_value=[current]),
