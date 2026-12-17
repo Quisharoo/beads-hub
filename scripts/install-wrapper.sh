@@ -37,6 +37,10 @@ if [[ ${1:-} == --space ]]; then
   shift 2
 fi
 case ${1:-} in setup|agent-hook) ;; *) use_hub_proxy ;; esac
+# The native help cannot know the wrapper's own flags; name them first.
+if [[ -z $space_dir && ( ${1:-} == help || ${1:-} == --help || ${1:-} == -h ) ]]; then
+  printf '%s\n' 'bdh --space NAME COMMAND  Run any command below in a hub space (bdh health lists them).' ''
+fi
 if [[ -z $space_dir && ${1:-} == unclaim ]]; then
   export BEADS_HUB_URL="https://$endpoint" BEADS_HUB_TOKEN_FILE="$token_file" BEADS_HUB_PROJECT="$expected_project"
 fi
