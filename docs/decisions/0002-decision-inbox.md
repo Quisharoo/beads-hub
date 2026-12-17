@@ -11,6 +11,11 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
 - Closing a decision without a comment accepts the recommendation. A comment is
   the answer. Either resolves the gate, appends the decision to the blocked
   beads and labels them `dispatch`, so work resumes with no further message.
+- A task with metadata `inbox_follow_up=external` already has an owner, such as
+  a release train. Record only the issue link and closure time for that task.
+  Its owner reads the current answer before acting, including comments added
+  after closure. The hub resolves the gate without dispatching a second worker
+  for that task.
 - Agents never ask the owner in chat about work that outlives the session.
 
 ## Why

@@ -13,7 +13,7 @@ import { inboxConfig, syncInbox } from './inbox.js';
  * @param {string} [options.core]
  * @param {typeof fetch} [options.send]
  * @param {string} options.inboxFile - Gate id to inbox issue number.
- * @param {(id:string, reason:string)=>Promise<void>} [options.resolve]
+ * @param {(id:string, reason:string, receipt:string)=>Promise<void>} [options.resolve]
  */
 export async function gateAlerts({
   directory,

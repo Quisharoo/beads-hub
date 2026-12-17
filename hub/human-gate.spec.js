@@ -122,9 +122,11 @@ test('queue the verification before unblocking and leave the gate open on dispat
   const reason = 'Verify in the system';
   await resolveWithBdh('hub-g', reason, async (...args) => {
     calls.push(args);
-    return { stdout };
+    return {
+      stdout: args[0] === 'list' ? JSON.stringify([{ id: 'hub-work' }]) : stdout
+    };
   });
-  assert.deepEqual(calls.slice(1), [
+  assert.deepEqual(calls.slice(2), [
     [
       'update',
       'hub-work',
@@ -138,8 +140,11 @@ test('queue the verification before unblocking and leave the gate open on dispat
   await assert.rejects(
     resolveWithBdh('hub-g', reason, async (...args) => {
       if (args[0] === 'update') throw new Error('dispatch unavailable');
-      assert.equal(args[0], 'show');
-      return { stdout };
+      assert.ok(['list', 'show'].includes(args[0]));
+      return {
+        stdout:
+          args[0] === 'list' ? JSON.stringify([{ id: 'hub-work' }]) : stdout
+      };
     }),
     /dispatch unavailable/
   );
@@ -151,16 +156,62 @@ test('long owner answers reach the task intact and fit the gate reason limit', a
     const calls = [];
     await resolveWithBdh('hub-g', reason, async (...args) => {
       calls.push(args);
+      if (args[0] === 'list')
+        return { stdout: JSON.stringify([{ id: 'hub-work' }]) };
       return {
         stdout: JSON.stringify([
           { dependents: [{ id: 'hub-work', dependency_type: 'blocks' }] }
         ])
       };
     });
-    assert.equal(calls[1].at(-1), 'Inbox hub-g: ' + reason);
-    const summary = calls[2].at(-1) ?? '';
+    assert.equal(calls[2].at(-1), 'Inbox hub-g: ' + reason);
+    const summary = calls[3].at(-1) ?? '';
     assert.ok(Array.from(summary).length <= 255);
     if (reason.length === 255) assert.equal(summary, reason);
     else assert.match(summary, /task notes/);
   }
+});
+
+test('one owner: external follow-up records the issue, never dispatch or a stale approval', async () => {
+  const receipt = 'Closed at 09:00. Check issue 17 before acting.';
+  /** @type {string[][]} */
+  const writes = [];
+  /** @type {{id:string, metadata?:{inbox_follow_up:string}}[]} */
+  const tasks = [{ id: 'hub-other' }];
+  /** @param {string[]} args */
+  async function run(...args) {
+    if (args[0] === 'show')
+      return {
+        stdout: JSON.stringify([
+          {
+            dependents: ['hub-release', 'hub-other'].map((id) => ({
+              id,
+              dependency_type: 'blocks'
+            }))
+          }
+        ])
+      };
+    if (args[0] === 'list') return { stdout: JSON.stringify(tasks) };
+    writes.push(args);
+    return { stdout: '' };
+  }
+  await assert.rejects(
+    resolveWithBdh('hub-g', 'Release', run, receipt),
+    /Missing inbox follow-up/
+  );
+  assert.deepEqual(writes, []);
+  tasks.push({ id: 'hub-release', metadata: { inbox_follow_up: 'external' } });
+  await resolveWithBdh('hub-g', 'Release', run, receipt);
+  assert.deepEqual(writes, [
+    ['update', 'hub-release', '--append-notes', 'Inbox hub-g: ' + receipt],
+    [
+      'update',
+      'hub-other',
+      '--add-label',
+      'dispatch',
+      '--append-notes',
+      'Inbox hub-g: Release'
+    ],
+    ['gate', 'resolve', 'hub-g', '--reason', receipt]
+  ]);
 });
