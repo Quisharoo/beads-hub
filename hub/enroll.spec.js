@@ -366,6 +366,14 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     /^spaces=house:yes,garden:no .*bdh --space NAME COMMAND.*hub\/grant-space\.sh test-client NAME/m
   );
   assert.match(listed.stdout, /connected=true .* write=ok /);
+  const unlisted = spawnSync(join(bin, 'bdh'), ['health'], {
+    env,
+    encoding: 'utf8'
+  });
+  assert.match(
+    unlisted.stdout,
+    /^spaces=none This hub endpoint .* lists no spaces/m
+  );
   // bdh --space runs the native client in a workspace of its own, connected
   // once to the space's route on the hub (hub-25ctn).
   const inSpace = () =>

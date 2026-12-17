@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { mountCli, mountSpaceCli, spaceScopes } from './cli.js';
-import { identityRoute } from './enroll.js';
+import { enrollment, identityRoute } from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
 
 /** @param {string} token */
@@ -204,4 +205,71 @@ test('space scopes are the grant capped by the space, plus the startup reads', (
     'ready.list',
     'ready.count'
   ]);
+});
+
+test('the public installer listener serves the same space routes and list', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'space-public-'));
+  const desk = randomBytes(32).toString('hex');
+  await writeFile(
+    join(directory, 'cli.json'),
+    JSON.stringify({
+      desk: {
+        sha256: digest(desk),
+        tools: ['context', 'ready.list'],
+        grants: { house: ['ready'] }
+      }
+    })
+  );
+  await writeFile(join(directory, 'space-house-token'), 'house-internal');
+  /** @type {string[]} */
+  const seen = [];
+  const core = createServer((req, res) => {
+    seen.push(req.url + ' ' + req.headers.authorization);
+    res.setHeader('content-type', 'application/json');
+    res.end('{"items":[]}');
+  }).listen(0, LOOPBACK);
+  await once(core, 'listening');
+  const coreAddress = core.address();
+  assert.ok(coreAddress && typeof coreAddress === 'object');
+  const privateApp = createGatewayApp();
+  privateApp.locals.coreVersion = '1.4.0';
+  const app = enrollment(
+    privateApp,
+    directory,
+    'work-project',
+    { host: 'hub.example.test', owner: 'owner' },
+    Date.now,
+    undefined,
+    [
+      {
+        name: 'house',
+        project: 'house-project',
+        core: 'http://' + LOOPBACK + ':' + coreAddress.port,
+        token: join(directory, 'space-house-token'),
+        tools: ['ready']
+      }
+    ]
+  );
+  const server = createGatewayServer(app).listen(0, LOOPBACK);
+  t.after(async () => {
+    for (const s of [server, core]) {
+      s.close();
+      s.closeAllConnections();
+    }
+    await rm(directory, { force: true, recursive: true });
+  });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  /** @param {string} path */
+  const get = (path) =>
+    fetch('http://' + LOOPBACK + ':' + address.port + path, {
+      headers: { Authorization: 'Bearer ' + desk }
+    });
+
+  const ready = await get('/house/v0/beads/ready?limit=1');
+  assert.equal(ready.status, 200, await ready.clone().text());
+  assert.deepEqual(seen, ['/v0/beads/ready?limit=1 Bearer house-internal']);
+  const identity = await (await get('/identity?versions=3&client=x')).text();
+  assert.match(identity, / space=house:yes core=1\.4\.0 /);
 });
