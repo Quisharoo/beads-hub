@@ -399,7 +399,7 @@ class ClaudeReview(unittest.TestCase):
     def review(self, verdict="PASS", apply=True):
         with patch.object(subprocess, "run") as run:
             run.return_value.stdout = json.dumps(dict(subtype="success", is_error=False, result=verdict))
-            sync.claude_status("o/r", apply, ())
+            sync.claude_status("o/r", apply)
             return run
 
     def test_receipt_requires_complete_review_and_covers_all_bases(self):
@@ -424,6 +424,15 @@ class ClaudeReview(unittest.TestCase):
         self.diff = None
         self.review().assert_not_called()
         self.assertEqual(self.posted[0]["state"], "error")
+
+    def test_dispatch_repair_on_codex_exempt_bot_pr_still_needs_claude(self):
+        self.prs[0].update(headRefName="dependency-update", author={"login": "bot"})
+        watch = dict(reviewed_repos=["o/r"], review_exempt_authors=["bot"])
+        with patch.object(sync.Path, "read_text", return_value=json.dumps(watch)), \
+                patch.object(sync, "claude_verdict", return_value=("failure", "BLOCK unsafe")) as review:
+            self.assertEqual(sync.pro_reviews(True), 0)
+        review.assert_called_once_with(self.diff)
+        self.assertEqual(self.posted[0]["state"], "failure")
 
     def test_repair_on_existing_branch_and_scope(self):
         self.prs[0]["headRefName"] = "feature"

@@ -711,7 +711,7 @@ def claude_verdict(diff):
     raise ValueError("Invalid Claude verdict")
 
 
-def claude_status(repo, apply, exempt):
+def claude_status(repo, apply):
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200",
                   "--json", "number,headRefName,headRefOid,baseRefOid,author")
     if len(prs) >= 200:
@@ -729,8 +729,7 @@ def claude_status(repo, apply, exempt):
                 base = pr["baseRefOid"]
                 if not base:
                     raise ValueError("Missing base")
-                if (pr.get("author") or {}).get("login") in exempt:
-                    continue
+                # Dispatch can repair another author's PR, including a bot's.
                 if needs_review(repo, base, sha, scopes) and codex_change(repo, pr):
                     targets.add(base)
             state, description = "success", "No in-scope Codex changes"
@@ -767,7 +766,7 @@ def pro_reviews(apply):
     errors = 0
     for repo in watch["reviewed_repos"]:
         try:
-            errors += claude_status(repo, apply, watch.get("review_exempt_authors", ()))
+            errors += claude_status(repo, apply)
         except Exception as error:
             print(f"{repo} {CLAUDE_CHECK}: {type(error).__name__}", file=sys.stderr)
             errors += 1

@@ -89,8 +89,9 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 ## Independent review for dispatch (hub-3igp9)
 
 The Pro posts a second required status, `claude-review`, for each open PR head
-in `reviewed_repos`. It uses the same base policy and author exemptions as
-Codex. Dispatch and Codex branches, Codex authors and co-authors, and
+in `reviewed_repos`. It uses the same base path policy as Codex. A Codex
+author exemption cannot exempt dispatch repairs on a bot's PR.
+Dispatch and Codex branches, Codex authors and co-authors, and
 `chore: dispatch` commits (including repairs on existing branches) need Claude
 when in scope. An incomplete commit list also triggers review. Other heads
 receive an explicit exemption.
