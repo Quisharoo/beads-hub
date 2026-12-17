@@ -933,5 +933,31 @@ class Heartbeat(unittest.TestCase):
         self.assertIsNone(json.loads(Path(sync.__file__).with_name("ops.json.example").read_text()).get("heartbeat_url"))
 
 
+
+class ParkLabel(unittest.TestCase):
+    def test_label_follows_park_metadata(self):
+        cases = [
+            (dict(metadata=dict(verify_pr="7"), labels=[]), ["--add-label", "parked"]),
+            (dict(metadata=dict(awaiting_source=True), labels=["ops"]), ["--add-label", "parked"]),
+            (dict(metadata={}, labels=["parked"]), ["--remove-label", "parked"]),
+            (dict(metadata=dict(recovery=None), labels=["parked"]), ["--remove-label", "parked"]),
+            (dict(metadata=dict(pr="3"), labels=["parked"]), None),
+            (dict(metadata={}, labels=[]), None),
+            (dict(metadata=dict(pr="3"), labels=[], status="closed"), None),
+            (dict(metadata=dict(pr="3"), labels=[], issue_type="gate"), None),
+        ]
+        for extra, expected in cases:
+            with self.subTest(extra=extra), patch.object(sync, "command") as command:
+                sync.park_label(dict(dict(id="hub-1", status="open"), **extra), True)
+                if expected is None:
+                    command.assert_not_called()
+                else:
+                    command.assert_called_once_with("bdh", "update", "hub-1", *expected, "--json")
+
+    def test_dry_run_writes_nothing(self):
+        with patch.object(sync, "command") as command:
+            sync.park_label(dict(id="hub-1", status="open", metadata=dict(pr="3"), labels=[]), False)
+        command.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

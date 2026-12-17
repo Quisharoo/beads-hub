@@ -58,6 +58,9 @@ require the owner go to the inbox.
 - A merged PR whose title names the bead, such as one a session opened and
   recorded only in notes, goes into the worker's brief: the worker verifies it
   on main and changes code only for what is still missing.
+- ops-sync keeps a `parked` label on every unclosed bead whose pr, verify_pr,
+  dispatch_run, awaiting_source or recovery metadata is set, and removes it once
+  none is. It alone writes that label; `bdh ready` excludes it.
 - verify_pr and dispatch_run suppress dispatch until ops-sync sees the PR settle
   or the run complete. A closed unmerged PR goes back for repair.
 - Attempts survive restarts. Gates, green runs and merged verification PRs reset

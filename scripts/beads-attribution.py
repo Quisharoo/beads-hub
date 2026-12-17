@@ -530,6 +530,10 @@ def main(machine, binary, args):
         arg.split("=")[0] in ("-t", "--type", "--exclude-type") for arg in args
     ):
         args = [*args, "--exclude-type=epic"]
+    # Parked work waits on a PR, a run or a source observation: not ready for
+    # a new claimant. Naming the label in any filter opts back in.
+    if args and args[0] == "ready" and not any("parked" in arg for arg in args[1:]):
+        args = [*args, "--exclude-label=parked"]
     native = ("--help", "-h", "--db", "--database", "--global", "-C", "--directory", "--actor")
     if args and args[0] in ("ready", "update"):
         end = args.index("--") if "--" in args else len(args)

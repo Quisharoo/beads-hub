@@ -27,17 +27,37 @@ test('ready leaves epics out by default', () => {
   assert.deepEqual(run('ready', '--json'), [
     'ready',
     '--json',
+    '--exclude-type=epic',
+    '--exclude-label=parked'
+  ]);
+});
+
+test('ready shows parked work only when a filter names it', () => {
+  assert.deepEqual(run('ready', '--label', 'parked'), [
+    'ready',
+    '--label',
+    'parked',
     '--exclude-type=epic'
   ]);
 });
 
 test('ready keeps an explicit type filter', () => {
-  assert.deepEqual(run('ready', '-t', 'epic'), ['ready', '-t', 'epic']);
-  assert.deepEqual(run('ready', '--type=bug'), ['ready', '--type=bug']);
+  assert.deepEqual(run('ready', '-t', 'epic'), [
+    'ready',
+    '-t',
+    'epic',
+    '--exclude-label=parked'
+  ]);
+  assert.deepEqual(run('ready', '--type=bug'), [
+    'ready',
+    '--type=bug',
+    '--exclude-label=parked'
+  ]);
   assert.deepEqual(run('ready', '--exclude-type', 'chore'), [
     'ready',
     '--exclude-type',
-    'chore'
+    'chore',
+    '--exclude-label=parked'
   ]);
 });
 
