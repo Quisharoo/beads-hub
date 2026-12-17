@@ -438,6 +438,10 @@ function mountGateway(app, directory, send, options) {
           ...(streaming && req.headers['last-event-id']
             ? { 'Last-Event-ID': String(req.headers['last-event-id']) }
             : {}),
+          ...(options.policy &&
+          (operation === 'memories.remember' || operation === 'memories.list')
+            ? { 'X-Beads-Hub-Memory-Actor': actor }
+            : {}),
           Authorization: 'Bearer ' + token,
           'Bd-Project-Id': project,
           'Content-Type': 'application/json'
