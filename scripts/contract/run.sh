@@ -122,6 +122,33 @@ refused() {
   fi
 }
 
+# The token has the native remember scope throughout. The live policy decides
+# whether that authenticated machine may write, and is reloaded on each write.
+check 'seed an unattributed legacy memory directly through core' curl -fsS \
+  -H "Authorization: Bearer $core_token" -H "Bd-Project-Id: $project" \
+  -H 'Content-Type: application/json' --data '{"key":"legacy","content":"Legacy note"}' \
+  "http://127.0.0.1:$core_port/v0/beads/memories"
+cp "$work/config/policy.json" "$work/config/base-policy.json"
+jq '.memory_actors = ["owner"]' "$work/config/base-policy.json" > "$work/config/policy.json"
+refused 'non-owner remember names the fix' 'memory_actors in policy.json' \
+  bdh_session writer remember 'Use the shared fixture' --key owner-note --actor owner
+check 'refused memory never reached core' jq -e 'has("owner-note") | not' \
+  <<< "$(bd memories --json)"
+jq '.memory_actors = ["ct"]' "$work/config/base-policy.json" > "$work/config/policy.json"
+check 'owner writes with the original implicit memory key' bdh_session writer \
+  remember 'Use the shared fixture'
+check 'the implicit key excludes attribution text' jq -e \
+  'has("use-the-shared-fixture")' <<< "$(bd memories --json)"
+check 'owner can update an explicit memory key' bdh_session editor \
+  remember 'Use a fresh fixture' --key use-the-shared-fixture
+prime=$(bdh_session reader prime --memories-only --hook-json)
+check 'native prime shows the authenticated author for the updated memory' jq -e \
+  '.hookSpecificOutput.additionalContext | contains("### use-the-shared-fixture\n**Hub author:** ct\n\nUse a fresh fixture")' \
+  <<< "$prime"
+check 'native prime marks the legacy memory author unknown' jq -e \
+  '.hookSpecificOutput.additionalContext | contains("### legacy\n**Hub author:** unknown (legacy memory)\n\nLegacy note")' \
+  <<< "$prime"
+
 refused 'create without acceptance names the fix' '--acceptance' \
   bd create 'no done-when' -d probe -l repo:contract
 refused 'create without a project names the fix' 'exactly one of repo:\*, personal' \

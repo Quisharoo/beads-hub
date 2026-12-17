@@ -481,6 +481,12 @@ so edits need no restart. Without it, nothing is enforced. An invalid file
 refuses writes with 503 until the owner fixes it. Household and custom spaces
 are not affected.
 
+Set `"memory_actors": ["owner-machine"]` to allow work-queue memory writes
+only from the listed machine credentials. Use an empty list to refuse all
+memory writes. `bdh prime` shows the machine that last wrote each memory
+through the gateway. Entries stored before attribution display an unknown
+author until an authorized machine updates them.
+
 Revisit if: acceptance criteria turn into filler ("done when done"), or refusals
 in the gateway log mostly hit quick notes rather than real work. Then narrow the
 rule (for example to bugs and P1/P2) instead of adding exceptions.
