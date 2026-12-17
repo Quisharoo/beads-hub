@@ -116,7 +116,7 @@ test('one-time enrollment separates public requests from owner consent', async (
 case $1 in
   --version) echo "bd version 1.4.0" ;;
   metrics) if [[ $2 == off ]]; then touch "$HOME/off"; else [[ -e $HOME/off ]] && echo 'Anonymous usage metrics: OFF'; fi ;;
-  connect) [[ -n $HTTPS_PROXY && $HTTPS_PROXY == "$BEADS_HUB_PROXY" && -z \${NO_PROXY:-} ]] || exit 10; mkdir -p "$BEADS_DIR"; touch "$BEADS_DIR/http_target.json"; printf '%s %s\\n' "$2" "$BEADS_DIR" >> "$HOME/connects" ;;
+  connect) [[ -n $HTTPS_PROXY && $HTTPS_PROXY == "$BEADS_HUB_PROXY" && -z \${NO_PROXY:-} ]] || exit 10; [[ -z \${TEST_PROXY:-} || $HTTPS_PROXY == "$TEST_PROXY" ]] || exit 11; mkdir -p "$BEADS_DIR"; touch "$BEADS_DIR/http_target.json"; printf '%s %s\\n' "$2" "$BEADS_DIR" >> "$HOME/connects" ;;
   ready) printf '%s\\n' "$BEADS_DIR" >> "$HOME/ready-dirs"; exit 10 ;;
   help|--help) echo native-help ;;
   *) exit 1 ;;
@@ -191,7 +191,9 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     ASSETS: assets,
     HOME: directory,
     PATH: bin + ':' + process.env.PATH,
-    BEADS_HUB_PROXY: 'http://hub-proxy.test:8080',
+    // IPv6, so the saved default must round-trip shell quoting (hub-18hr0).
+    BEADS_HUB_PROXY: 'http://[::1]:8080',
+    TEST_PROXY: 'http://[::1]:8080',
     HTTPS_PROXY: 'http://default.test',
     no_proxy: '*',
     NO_PROXY: '*',
@@ -399,7 +401,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   // the hub through it (hub-18hr0).
   assert.match(
     await readFile(join(bin, 'bdh'), 'utf8'),
-    /^: "\$\{BEADS_HUB_PROXY:=http:\/\/hub-proxy\.test:8080\}"$/m
+    /^if \[\[ -z \$\{BEADS_HUB_PROXY:-\} \]\]; then BEADS_HUB_PROXY=/m
   );
   const unproxied = Object.fromEntries(
     Object.entries(env).filter(([name]) => name !== 'BEADS_HUB_PROXY')
@@ -524,7 +526,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   assert.equal(failed.status, 0);
   assert.match(
     failed.stderr,
-    /could not download https:\/\/hub\.example\.test\/install through BEADS_HUB_PROXY=http:\/\/hub-proxy\.test:8080/
+    /could not download https:\/\/hub\.example\.test\/install through BEADS_HUB_PROXY=http:\/\/\[::1\]:8080\./
   );
   // A proxy's credentials never reach stderr, which background updates log.
   await rm(stamp);

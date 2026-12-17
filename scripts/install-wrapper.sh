@@ -13,8 +13,9 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
     if [[ $BEADS_HUB_PROXY == *@* ]]; then
       echo 'BEADS_HUB_PROXY carries credentials, so it was not saved. Keep it set for every bdh call.' >&2
     else
+      # A plain assignment reads %q back exactly (an IPv6 [::1] included).
       # shellcheck disable=SC2016
-      printf ': "${BEADS_HUB_PROXY:=%q}"\nexport BEADS_HUB_PROXY\n' "$BEADS_HUB_PROXY"
+      printf 'if [[ -z ${BEADS_HUB_PROXY:-} ]]; then BEADS_HUB_PROXY=%q; fi\nexport BEADS_HUB_PROXY\n' "$BEADS_HUB_PROXY"
     fi
   fi
   printf 'client_release=%s\n' CLIENT_RELEASE_PLACEHOLDER
