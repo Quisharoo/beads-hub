@@ -47,26 +47,23 @@ async function main() {
     for (const space of custom)
       mountTasks(app, join(directory, 'automation.json'), space);
     mountCli(app, directory, project_id);
-    for (const space of custom)
-      mountSpaceCli(app, directory, {
-        name: space.name,
-        project: space.project_id,
-        core: 'http://127.0.0.1:' + space.port,
-        token: space.token,
-        tools: space.tools
-      });
+    // Machines reach the hub on the private listener or the installer's
+    // public one; both serve the same work and space routes.
+    const cliSpaces = custom.map((space) => ({
+      name: space.name,
+      project: space.project_id,
+      core: 'http://127.0.0.1:' + space.port,
+      token: space.token,
+      tools: space.tools
+    }));
+    for (const space of cliSpaces) mountSpaceCli(app, directory, space);
     const binary = join(homedir(), 'services/beads-hub/current/core/bd');
     app.locals.coreVersion = execFileSync(binary, ['--version'], {
       encoding: 'utf8'
     })
       .trim()
       .split(/\s+/)[2];
-    identityRoute(
-      app,
-      directory,
-      project_id,
-      custom.map((space) => ({ name: space.name, tools: space.tools }))
-    );
+    identityRoute(app, directory, project_id, cliSpaces);
     conventionsRoute(app, directory);
     const config = await readFile(join(directory, 'enroll.json'), 'utf8').catch(
       (error) => {
@@ -81,7 +78,8 @@ async function main() {
         project_id,
         settings,
         Date.now,
-        Object.fromEntries(spaces.map((s) => [s.name, s.tools]))
+        Object.fromEntries(spaces.map((s) => [s.name, s.tools])),
+        cliSpaces
       );
       if (settings.redirect_uris) {
         const { createPublicApp } = await import('./public.js');

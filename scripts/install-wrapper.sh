@@ -164,6 +164,8 @@ if sys.argv[1]:
   echo "connected=true identity=$actor project=$project read=ok write=$write delete=no sweep=no metrics=off core=$core client=$version wrapper=$wrapper"
   if [[ -n $spaces ]]; then
     echo "spaces=$spaces Use a space marked yes with bdh --space NAME COMMAND. For one marked no, ask the owner to run hub/grant-space.sh $actor NAME on the hub."
+  else
+    echo "spaces=none This hub endpoint ($endpoint) lists no spaces. If the owner says one exists, report that to the owner."
   fi
   if [[ ${2:-} == --verbose ]]; then echo "scope=$scopes"; fi
   exit 0

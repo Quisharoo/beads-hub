@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { administration, ownerHead, ownerStyleHash } from './admin.js';
 import { authenticate } from './automation.js';
-import { cliTools, mountCli, spaceScopes } from './cli.js';
+import { cliTools, mountCli, mountSpaceCli, spaceScopes } from './cli.js';
 import { clientsBehind, recordClient } from './clients.js';
 import { openHumanGates } from './gates.js';
 import {
@@ -205,6 +205,8 @@ export async function renderJoin(host) {
  * @param {unknown} config
  * @param {()=>number} [now]
  * @param {Record<string,string[]>} [spaces]
+ * @param {import('./cli.js').CliSpace[]} [custom] - Custom spaces, served
+ * here as on the private listener, for machines that use this endpoint.
  */
 export function enrollment(
   privateApp,
@@ -212,15 +214,17 @@ export function enrollment(
   project,
   config,
   now = Date.now,
-  spaces = { work: workTools }
+  spaces = { work: workTools },
+  custom = []
 ) {
   const { host, owner } = settings.parse(config);
   const origin = 'https://' + host + ':10000';
   const app = createGatewayApp();
   app.locals.coreVersion = privateApp.locals.coreVersion;
-  identityRoute(app, directory, project);
+  identityRoute(app, directory, project, custom);
   conventionsRoute(app, directory);
   mountCli(app, directory, project);
+  for (const space of custom) mountSpaceCli(app, directory, space);
   app.get('/join', async (req, res) => {
     res.type('text/markdown').send(await renderJoin(host));
   });
