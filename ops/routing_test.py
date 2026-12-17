@@ -34,11 +34,12 @@ class Routing(unittest.TestCase):
 
     def test_failed_preflight_cannot_loop_forever(self):
         held = dict(task(dispatch_attempts=1), status="in_progress", assignee="worker")
-        with patch.object(d, "board", return_value=[held]), patch.object(d, "call") as call, \
+        with patch.object(d, "LOG"), patch.object(d, "board", return_value=[held]), patch.object(d, "call") as call, \
                 patch.object(d, "repair_target", side_effect=ValueError("not safe")), \
                 self.assertRaises(ValueError):
             d.dispatch(task(), "org/app")
         self.assertIn("dispatch_attempts=2", call.call_args_list[0].args)
+        self.assertIn("dispatch_cycles=2", call.call_args_list[0].args)
         self.assertEqual(call.call_args.args[1], "unclaim")
 
     def test_worker_report_needs_independent_observation(self):

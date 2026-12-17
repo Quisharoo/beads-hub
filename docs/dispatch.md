@@ -60,13 +60,16 @@ require the owner go to the inbox.
   on main and changes code only for what is still missing.
 - verify_pr and dispatch_run suppress dispatch until ops-sync sees the PR settle
   or the run complete. A closed unmerged PR goes back for repair.
-- Attempts survive restarts. Two unsuccessful attempts or an explicit blocker
-  produce a linked ops task, at the failed bead's priority (P2 at most), and the
-  needs-recovery label. A P1 also gets an inbox gate, since nothing dispatches
-  recovery tasks. Inspect the preserved changes and logs before resuming. After
-  resolving the blocker, clear recovery and dispatch_attempts with bdh update
-  --unset-metadata, remove needs-recovery and close the recovery task. Do not
-  retry an uncertain remote write blindly.
+- Attempts survive restarts. Gates, green runs and merged verification PRs reset
+  the retry count but leave dispatch_cycles intact. Two unsuccessful attempts,
+  six total cycles without completion or an explicit blocker produce a linked
+  ops task, at the failed bead's priority (P2 at most), and the needs-recovery
+  label. A P1 also gets an inbox gate, since nothing dispatches recovery tasks.
+  Inspect the preserved changes and logs before resuming. After resolving the
+  blocker, clear recovery and dispatch_attempts with bdh update
+  --unset-metadata. If the cycle cap was reached, also clear dispatch_cycles to
+  authorize another six cycles. Remove needs-recovery and close the recovery
+  task. Do not retry an uncertain remote write blindly.
 
 Use `npm run test:ops` on the Mac to exercise the installed sandbox. Dispatch
 timings and individual logs live under `~/Library/Logs/ops-dispatch`.
