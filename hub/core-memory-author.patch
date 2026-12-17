@@ -1,0 +1,28 @@
+--- a/internal/httpapi/memories.go
++++ b/internal/httpapi/memories.go
+@@ -10,0 +11 @@
++	"github.com/steveyegge/beads/internal/memoryapi"
+@@ -47,0 +49,4 @@
++// The hub gateway forwards only its authenticated machine in this header.
++const hubMemoryActorHeader = "X-Beads-Hub-Memory-Actor"
++const hubMemoryAuthor = "**Hub author:** "
++
+@@ -64,0 +70,11 @@
++	}
++	if actor := r.Header.Get(hubMemoryActorHeader); actor != "" {
++		// Resolve against the original text before the author becomes part of
++		// the value. The core retains ownership of key derivation and validation.
++		key, err := memoryapi.ResolveKey(request.Key, request.Content)
++		if err != nil {
++			s.failMemoryErr(w, r, err)
++			return
++		}
++		request.Key = key
++		request.Content = hubMemoryAuthor + actor + "\n\n" + request.Content
+@@ -131 +147,5 @@
+-		items = append(items, apigen.Memory{Key: key, Value: result.Memories[key]})
++		value := result.Memories[key]
++		if r.Header.Get(hubMemoryActorHeader) != "" && !strings.HasPrefix(value, hubMemoryAuthor) {
++			value = hubMemoryAuthor + "unknown (legacy memory)\n\n" + value
++		}
++		items = append(items, apigen.Memory{Key: key, Value: value})

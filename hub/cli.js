@@ -220,34 +220,6 @@ function refuse(res, status, code, detail) {
 
 const payload = z.record(z.string(), z.unknown());
 
-// The pinned core stores only key/value pairs. Store the author with the text
-// so concurrent overwrites commit both together and native prime renders both.
-const memoryAuthor = '**Hub author:** ';
-
-/**
- * @param {Record<string, unknown>} input
- * @param {string} actor
- */
-function attributeMemory(input, actor) {
-  const { content, key } = input;
-  if (typeof content !== 'string' || /^\p{White_Space}*$/u.test(content))
-    return;
-  if (key === undefined || key === '') {
-    // Match Beads v1.4.0 memoryapi.DeriveKey on the original content.
-    const derived = content
-      .replaceAll('İ', 'i') // Go uses simple Unicode lowercase.
-      .toLowerCase()
-      .match(/[a-z0-9]+/g)
-      ?.slice(0, 8)
-      .join('-')
-      .slice(0, 60)
-      .replace(/-$/, '');
-    if (!derived) return; // Let core report a key it cannot derive.
-    input.key = derived;
-  }
-  input.content = memoryAuthor + actor + '\n\n' + content;
-}
-
 /**
  * @typedef {object} CliSpace
  * @property {string} name
@@ -438,9 +410,7 @@ function mountGateway(app, directory, send, options) {
         const reason = policy && refusal(policy, operation, input, actor);
         if (reason) return refuse(res, 400, 'invalid_argument', reason);
         if (operation === 'issues.addComment') input.author = holder;
-        else if (operation === 'memories.remember')
-          attributeMemory(input, actor);
-        else input.actor = holder;
+        else if (operation !== 'memories.remember') input.actor = holder;
         body = JSON.stringify(input);
       } catch {
         return refuse(
@@ -467,6 +437,10 @@ function mountGateway(app, directory, send, options) {
         headers: {
           ...(streaming && req.headers['last-event-id']
             ? { 'Last-Event-ID': String(req.headers['last-event-id']) }
+            : {}),
+          ...(options.policy &&
+          (operation === 'memories.remember' || operation === 'memories.list')
+            ? { 'X-Beads-Hub-Memory-Actor': actor }
             : {}),
           Authorization: 'Bearer ' + token,
           'Bd-Project-Id': project,
@@ -528,16 +502,6 @@ function mountGateway(app, directory, send, options) {
             )
         );
         return res.json(context);
-      }
-      if (operation === 'memories.list' && options.policy && result.ok) {
-        const page = JSON.parse(data);
-        for (const item of page.items) {
-          if (!item.value.startsWith(memoryAuthor)) {
-            item.value =
-              memoryAuthor + 'unknown (legacy memory)\n\n' + item.value;
-          }
-        }
-        return res.json(page);
       }
       return res.end(data);
     } catch {

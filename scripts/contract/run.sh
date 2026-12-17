@@ -139,8 +139,11 @@ check 'owner writes with the original implicit memory key' bdh_session writer \
   remember 'Use the shared fixture'
 check 'the implicit key excludes attribution text' jq -e \
   'has("use-the-shared-fixture")' <<< "$(bd memories --json)"
-check 'owner can update an explicit memory key' bdh_session editor \
-  remember 'Use a fresh fixture' --key use-the-shared-fixture
+check 'owner can update an explicit memory key' curl -fsS \
+  -H "Authorization: Bearer $machine" -H "Bd-Project-Id: $project" \
+  -H 'Content-Type: application/json' -H 'X-Beads-Hub-Memory-Actor: forged' \
+  --data '{"key":"use-the-shared-fixture","content":"Use a fresh fixture"}' \
+  "http://127.0.0.1:$gateway_port/v0/beads/memories"
 prime=$(bdh_session reader prime --memories-only --hook-json)
 check 'native prime shows the authenticated author for the updated memory' jq -e \
   '.hookSpecificOutput.additionalContext | contains("### use-the-shared-fixture\n**Hub author:** ct\n\nUse a fresh fixture")' \
