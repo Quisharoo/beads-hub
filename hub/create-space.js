@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { definition, loadSpaces, spaceName } from './spaces.js';
 
 process.umask(0o077);
@@ -32,9 +33,14 @@ probe.close();
 mkdirSync(root, { recursive: true });
 mkdirSync(cwd);
 execFileSync('git', ['init', '-q'], options);
+// bd init reads the Dolt password only from BEADS_DOLT_PASSWORD, not the
+// credentials file the running cores use, so dolt-root.sh supplies it.
+const doltRoot = fileURLToPath(new URL('dolt-root.sh', import.meta.url));
 execFileSync(
-  bd,
+  doltRoot,
   [
+    'with-password',
+    bd,
     'init',
     '--server',
     '--external',
