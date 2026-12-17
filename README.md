@@ -5,7 +5,16 @@ A self-hosted Beads task board for agents.
 ## use
 
 Set up the hub on a machine you own with the [runbook](docs/beads-hub.md), then
-connect each machine with one command:
+connect each machine. There are two installers; pick by access, not by habit:
+
+- **Pairing link (most machines and agents):** `https://<your-hub>/install`
+  over HTTPS. It prints an approval link for the owner. No SSH needed.
+- **Private network:** `scripts/connect-machine.sh <name>` from a clone. It
+  registers the machine over SSH to the hub (`BEADS_HUB_SSH_TARGET`) and never
+  prints a pairing link. Use it only on machines that already have that SSH
+  access.
+
+The pairing-link install:
 
 ```sh
 installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused https://<your-hub>/install) && bash -c "$installer" && export PATH="$HOME/.local/bin:$PATH"

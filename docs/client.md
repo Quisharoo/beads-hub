@@ -3,6 +3,13 @@
 Agents with a shell use `bdh`. MCP clients such as ChatGPT, Claude and apps use
 `/mcp` or `/<space>/mcp`.
 
+There are two installers. This page's main flow is the pairing link:
+`https://<hub>/install` over HTTPS, which prints an approval link for the owner.
+`scripts/connect-machine.sh` is the
+[private network install](#private-network-install): it registers over SSH to
+the hub and never prints a pairing link, so use it only where
+`BEADS_HUB_SSH_TARGET` already works.
+
 The owner gives you a join link, `https://<hub>/join`. It serves this guide with
 the hub's DNS name filled in. Otherwise ask the owner for the name and put it in
 the block below. It does not wait for approval.
@@ -19,8 +26,10 @@ installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused "https://$B
 
 Exit 75 means approval is pending. Show the owner the printed line, which holds
 the approval link and match code. Once they approve, run the same block again.
-Then check access with `bdh health`. Pick work with `bdh ready`, claim it with
-`bdh update <id> --claim` and finish with `bdh close <id> --reason "<outcome>"`.
+Then check access with `bdh health`. The installer prints the line to add to
+your shell rc file when `~/.local/bin` is not on PATH in non-login shells. Pick
+work with `bdh ready`, claim it with `bdh update <id> --claim` and finish with
+`bdh close <id> --reason "<outcome>"`.
 
 The installer requires curl, Python 3, Node.js, tar and sha256sum or shasum, on
 arm64 or x86-64 macOS or glibc Linux. Use a Debian-based container for the

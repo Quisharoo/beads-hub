@@ -149,6 +149,8 @@ CHECK
   export BEADS_HTTP_TOKEN_COMMAND="$endpoint=cat \"$token_file\""
   "$bin/bd-hub" connect "https://$endpoint" --expect-project-id "$project_id" >/dev/null
 )
+# bd warns on every call unless its directory is private.
+chmod 700 "$client/.beads"
 install -m 644 "$scripts/beads-agent-setup.js" "$bin/beads-agent-setup.mjs"
 install -m 644 "$scripts/beads-attribution.py" "$bin/beads-attribution.py"
 install -m 644 "$scripts/beads-read.py" "$bin/beads-read.py"
@@ -156,3 +158,9 @@ install -m 755 "$stage/bdh" "$bin/bdh"
 install -m 755 "$scripts/beads-task-hook" "$bin/"
 "$bin/bdh" self-check
 printf 'Installed %s/bdh as %s\n' "$bin" "$name"
+# Agent shells are often non-login, so ~/.profile alone does not reach them.
+case ${SHELL:-} in */zsh) rc=~/.zshrc ;; *) rc=~/.bashrc ;; esac
+if [[ ":$PATH:" != *":$bin:"* ]] || ! grep -qs '\.local/bin' "$rc"; then
+  # shellcheck disable=SC2016
+  printf 'bdh is not on PATH in every shell. Run: echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> %s\n' "$rc" >&2
+fi
