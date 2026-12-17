@@ -224,10 +224,14 @@ const payload = z.record(z.string(), z.unknown());
 // so concurrent overwrites commit both together and native prime renders both.
 const memoryAuthor = '**Hub author:** ';
 
-/** @param {Record<string, unknown>} input @param {string} actor */
+/**
+ * @param {Record<string, unknown>} input
+ * @param {string} actor
+ */
 function attributeMemory(input, actor) {
   const { content, key } = input;
-  if (typeof content !== 'string' || /^\p{White_Space}*$/u.test(content)) return;
+  if (typeof content !== 'string' || /^\p{White_Space}*$/u.test(content))
+    return;
   if (key === undefined || key === '') {
     // Match Beads v1.4.0 memoryapi.DeriveKey on the original content.
     const derived = content
