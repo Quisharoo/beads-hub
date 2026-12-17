@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -615,6 +616,31 @@ def record_wait(row, repo, action, number, note):
     )
 
 
+# Optional {"host": <ssh host>, "dir": <absolute path>} from dispatch.json. The
+# Pro's own log is unreadable from other machines and goes with disk cleanup.
+ARCHIVE = None
+
+
+def log_ref(ident):
+    """Copy the bead's log to the archive host; return where to read it.
+
+    A failed copy never blocks the bead update: the note names the local log."""
+    path = LOG / (ident + ".log")
+    if not ARCHIVE or not path.exists():
+        return str(path)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = f"{ARCHIVE['dir']}/{ident}-{stamp}.log"
+    q = shlex.quote
+    try:
+        with path.open("rb") as log:
+            subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", ARCHIVE["host"],
+                            f"umask 077 && mkdir -p {q(ARCHIVE['dir'])} && cat > {q(target)}"],
+                           stdin=log, capture_output=True, check=True, timeout=60)
+    except (subprocess.SubprocessError, OSError):
+        return f"{path} (archive copy failed)"
+    return f"{ARCHIVE['host']}:{target}"
+
+
 def failure_note(ident, cycle, error):
     # Command arguments and exception messages can contain private inputs.
     detail = type(error).__name__
@@ -631,7 +657,7 @@ def failure_note(ident, cycle, error):
             print(message, file=log)
     except OSError:
         return f"{message} Could not write {path}."
-    return f"{message} Check {path}."
+    return f"{message} Check {log_ref(ident)}."
 
 
 def dispatch(row, default, workflows=None):
@@ -654,7 +680,7 @@ def dispatch(row, default, workflows=None):
         attempts = int(metadata.get("dispatch_attempts", 0))
         cycles = int(metadata.get("dispatch_cycles", attempts))
         if cycles >= CYCLE_LIMIT:
-            return recover(row, f"Dispatch exhausted {cycles} total cycles. Check {ident}.log")
+            return recover(row, f"Dispatch exhausted {cycles} total cycles. Check {log_ref(ident)}")
         counters = ("--set-metadata", f"dispatch_attempts={attempts + 1}",
                     "--set-metadata", f"dispatch_cycles={cycles + 1}")
         try:
@@ -687,7 +713,7 @@ def dispatch(row, default, workflows=None):
                 note = request_review(ident, repo, number, note)
             return record_wait(row, repo, "verify", number, note)
         if attempts >= LIMIT:
-            return recover(row, f"Dispatch exhausted {attempts} attempts. Check {ident}.log")
+            return recover(row, f"Dispatch exhausted {attempts} attempts. Check {log_ref(ident)}")
         try:
             merged = merged_prs_naming(repo, ident)
         except (ValueError, KeyError, TypeError, subprocess.SubprocessError, OSError):
@@ -725,7 +751,7 @@ def dispatch(row, default, workflows=None):
                 try:
                     report = work(row, repo, root, sha)
                 except subprocess.TimeoutExpired as exc:
-                    note = f"Dispatch worker timeout after {exc.timeout}s. See {LOG / (ident + '.log')}"
+                    note = f"Dispatch worker timeout after {exc.timeout}s. See {log_ref(ident)}"
                     event(note)
                     call("bdh", "update", ident, "--append-notes", note)
                     return
@@ -755,6 +781,12 @@ def main():
             return
         config = HOME / ".config/beads-hub"
         operator = json.loads((config / "dispatch.json").read_text())
+        global ARCHIVE
+        archive = operator.get("log_archive")
+        if archive is not None and not (isinstance(archive, dict) and re.fullmatch("[A-Za-z0-9][A-Za-z0-9._@-]*", str(archive.get("host")))
+                                        and re.fullmatch("/[A-Za-z0-9._/-]+", str(archive.get("dir")))):
+            raise ValueError("Invalid log_archive")
+        ARCHIVE = archive
         labels = json.loads(call(*operator["read_labels"]))
         if (
             not isinstance(labels, list)
