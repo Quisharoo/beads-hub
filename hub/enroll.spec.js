@@ -526,6 +526,18 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     failed.stderr,
     /could not download https:\/\/hub\.example\.test\/install through BEADS_HUB_PROXY=http:\/\/hub-proxy\.test:8080/
   );
+  // A proxy's credentials never reach stderr, which background updates log.
+  await rm(stamp);
+  const secret = update({
+    TEST_RELEASE: 'newer',
+    FAIL_INSTALL: '1',
+    BEADS_HUB_PROXY: 'http://user:hunter2@hub-proxy.test:8080'
+  });
+  assert.match(
+    secret.stderr,
+    /BEADS_HUB_PROXY=http:\/\/<credentials>@hub-proxy\.test:8080/
+  );
+  assert.doesNotMatch(secret.stdout + secret.stderr, /hunter2/);
   assert.equal(
     update({ TEST_RELEASE: 'newer', BEADS_HUB_NO_AUTO_UPDATE: '1' }, false)
       .status,

@@ -109,7 +109,12 @@ if sys.argv[1]:
     echo "$(date -u +%FT%TZ) updating client $client_release -> ${info##* client=}"
     installer=$(curl -qfsS --connect-timeout 2 --max-time 20 --retry 5 --retry-delay 2 --retry-connrefused "https://${endpoint%%:*}/install") || {
       if [[ -n ${BEADS_HUB_PROXY:-} ]]; then
-        echo "self-update: could not download https://${endpoint%%:*}/install through BEADS_HUB_PROXY=$BEADS_HUB_PROXY. Check that proxy is up, then rerun bdh self-update." >&2
+        # Never print a proxy's credentials: background updates log stderr.
+        proxy=$BEADS_HUB_PROXY
+        if [[ $proxy == *://*@* ]]; then proxy="${proxy%%://*}://<credentials>@${proxy##*@}"
+        elif [[ $proxy == *@* ]]; then proxy="<credentials>@${proxy##*@}"
+        fi
+        echo "self-update: could not download https://${endpoint%%:*}/install through BEADS_HUB_PROXY=$proxy. Check that proxy is up, then rerun bdh self-update." >&2
       else
         echo "self-update: could not download https://${endpoint%%:*}/install. If this machine reaches the hub through a proxy, run BEADS_HUB_PROXY=<proxy> bdh self-update once; the update saves it." >&2
       fi
