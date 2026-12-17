@@ -118,7 +118,8 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue(select.select([reader], [], [], 1)[0], "worker child survived timeout")
                 self.assertEqual(reader.read(), b"")
             finish.assert_not_called()
-            self.assertIn(("bdh", "update", "hub-43", "--set-metadata", "dispatch_attempts=1"),
+            self.assertIn(("bdh", "update", "hub-43", "--set-metadata", "dispatch_attempts=1",
+                       "--set-metadata", "dispatch_cycles=1"),
                           [c.args for c in cmd.call_args_list])
             note, = [c.args[-1] for c in cmd.call_args_list if "--append-notes" in c.args]
             self.assertIn("timeout after 1s", note)
