@@ -4,13 +4,40 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
   printf 'export BEADS_DIR=%q\nexport BEADS_HUB_MACHINE=%q\n' "$client/.beads" "$name"
   printf 'export BEADS_HUB_SESSION_TOKEN=1\nexport BEADS_HTTP_TOKEN_COMMAND=%q\n' \
     "$endpoint=tr -d '\\n' < \"$token_file\" && printf %s \"\${BEADS_HUB_LEASE:-}\""
-  printf 'bin=%q\ntoken_file=%q\nendpoint=%q\n' "$bin" "$token_file" "$endpoint"
+  printf 'bin=%q\ntoken_file=%q\nendpoint=%q\nclient_dir=%q\n' "$bin" "$token_file" "$endpoint" "$client"
   printf 'expected_project=%q\n' "$project_id"
   printf 'client_release=%s\n' CLIENT_RELEASE_PLACEHOLDER
   declare -f use_hub_proxy
   cat <<'CHECK'
+# bdh --space NAME COMMAND... runs the native client against a custom hub
+# space with this machine's credential, in a workspace of its own.
+space_dir=
+if [[ ${1:-} == --space ]]; then
+  if [[ ! ${2:-} =~ ^[a-z][a-z0-9]{1,19}$ || -z ${3:-} ]]; then
+    echo 'Usage: bdh --space NAME COMMAND... (bdh health lists the spaces you can use)' >&2
+    exit 2
+  fi
+  case $3 in setup|agent-hook|self-update|self-check|health|conventions|unclaim)
+    echo "bdh $3 is for the work queue. Run it without --space." >&2
+    exit 2 ;;
+  esac
+  space_dir="${BEADS_DIR%/.beads}/spaces/$2"
+  if [[ ! -f $space_dir/.beads/http_target.json ]]; then
+    use_hub_proxy
+    mkdir -p -m 700 "$space_dir"
+    if command -v git >/dev/null; then git -C "$space_dir" init -q --template=; fi
+    ( cd -- "$space_dir" && BEADS_DIR="$space_dir/.beads" "$bin/bd-hub" connect "https://$endpoint/$2" >/dev/null ) || {
+      echo "Cannot reach space $2. Run bdh health: it lists the spaces this machine can use." >&2
+      rm -rf -- "${space_dir:?}/.beads"
+      exit 1
+    }
+    chmod 700 "$space_dir/.beads"
+  fi
+  export BEADS_DIR="$space_dir/.beads"
+  shift 2
+fi
 case ${1:-} in setup|agent-hook) ;; *) use_hub_proxy ;; esac
-if [[ ${1:-} == unclaim ]]; then
+if [[ -z $space_dir && ${1:-} == unclaim ]]; then
   export BEADS_HUB_URL="https://$endpoint" BEADS_HUB_TOKEN_FILE="$token_file" BEADS_HUB_PROJECT="$expected_project"
 fi
 # Every command starts the hourly update check in the background, so agents
@@ -20,7 +47,7 @@ if [[ ${1:-} != self-update && -z ${BEADS_HUB_NO_AUTO_UPDATE:-} ]]; then
 fi
 # Keep filtered, machine-readable and mutating requests on the native CLI.
 limit=
-if [[ ${1:-} == ready ]]; then
+if [[ -z $space_dir && ${1:-} == ready ]]; then
   if (( $# == 1 )); then limit=100
   elif (( $# == 3 )) && [[ $2 == --limit || $2 == -n ]] && [[ $3 =~ ^[1-9][0-9]?$ ]]; then limit=$3
   fi
@@ -93,7 +120,7 @@ if sys.argv[1]:
   }
   trap '[[ -z $timings ]] || echo "timing$timings" >&2' EXIT
   echo "Checking hub identity and versions..." >&2
-  info=$(probe "identity?versions=2&client=$client_release") || {
+  info=$(probe "identity?versions=3&client=$client_release") || {
     echo "connected=false Check HTTPS to $endpoint and ask the owner to verify the machine credential." >&2
     exit 1
   }
@@ -103,6 +130,10 @@ if sys.argv[1]:
   scopes=${scopes% client=*}
   core=${scopes##* core=}
   scopes=${scopes% core=*}
+  spaces=
+  for scope in $scopes; do
+    if [[ $scope == space=* ]]; then spaces+="${spaces:+,}${scope#space=}"; fi
+  done
   read -r _ _ version _ <<< "$("$bin/bd-hub" --version)"
   if [[ $core != 1.4.0 || $version != 1.4.0 ]]; then
     echo "version=mismatch core=$core client=$version expected=1.4.0/1.4.0 Deploy the pinned hub and reinstall." >&2
@@ -131,6 +162,9 @@ if sys.argv[1]:
     printf 'wrapper=stale This bdh is older than the hub. Update it: installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused https://%s/install) && bash -c "$installer" install --no-wait\n' "${endpoint%%:*}" >&2
   fi
   echo "connected=true identity=$actor project=$project read=ok write=$write delete=no sweep=no metrics=off core=$core client=$version wrapper=$wrapper"
+  if [[ -n $spaces ]]; then
+    echo "spaces=$spaces Use a space marked yes with bdh --space NAME COMMAND. For one marked no, ask the owner to run hub/grant-space.sh $actor NAME on the hub."
+  fi
   if [[ ${2:-} == --verbose ]]; then echo "scope=$scopes"; fi
   exit 0
 fi
@@ -138,7 +172,8 @@ CHECK
   # The generated wrapper expands its own arguments at runtime.
   # shellcheck disable=SC2016
   printf 'case ${1:-} in\n  setup|agent-hook) exec node %q "$@" ;;\n' "$bin/beads-agent-setup.mjs"
-  printf '  prime) cd -- %q || exit ;;\nesac\n' "$client"
+  # shellcheck disable=SC2016
+  printf '  prime) cd -- "${space_dir:-$client_dir}" || exit ;;\nesac\n'
   printf 'if ! command -v python3 >/dev/null; then echo "Install python3 for hub attribution." >&2; exit 1; fi\n'
   printf 'exec python3 %q %q "$@"\n' "$bin/beads-attribution.py" "$bin/bd-hub"
 } > "$stage/bdh"

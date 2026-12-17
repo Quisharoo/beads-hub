@@ -116,8 +116,8 @@ test('one-time enrollment separates public requests from owner consent', async (
 case $1 in
   --version) echo "bd version 1.4.0" ;;
   metrics) if [[ $2 == off ]]; then touch "$HOME/off"; else [[ -e $HOME/off ]] && echo 'Anonymous usage metrics: OFF'; fi ;;
-  connect) [[ $HTTPS_PROXY == "$BEADS_HUB_PROXY" && -z \${NO_PROXY:-} ]] || exit 10; mkdir -p "$BEADS_DIR" ;;
-  ready) exit 10 ;;
+  connect) [[ $HTTPS_PROXY == "$BEADS_HUB_PROXY" && -z \${NO_PROXY:-} ]] || exit 10; mkdir -p "$BEADS_DIR"; touch "$BEADS_DIR/http_target.json"; printf '%s %s\\n' "$2" "$BEADS_DIR" >> "$HOME/connects" ;;
+  ready) printf '%s\\n' "$BEADS_DIR" >> "$HOME/ready-dirs"; exit 10 ;;
   *) exit 1 ;;
 esac
 `,
@@ -179,7 +179,7 @@ fi
 if [[ $out == */identity ]]; then
   if [[ -e $HOME/approved || -n \${EXPECTED_KEY:-} ]]; then echo 200; else echo 401; fi
 fi
-echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core=\${TEST_CORE:-1.4.0} client=\${TEST_RELEASE:-}" > "$out"
+echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${TEST_SPACES:-}core=\${TEST_CORE:-1.4.0} client=\${TEST_RELEASE:-}" > "$out"
 `,
     { mode: 0o700 }
   );
@@ -355,6 +355,49 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
     encoding: 'utf8'
   });
   assert.equal(native.status, 10, native.stderr);
+  const listed = spawnSync(join(bin, 'bdh'), ['health'], {
+    env: { ...env, TEST_SPACES: 'space=house:yes space=garden:no ' },
+    encoding: 'utf8'
+  });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.match(
+    listed.stdout,
+    /^spaces=house:yes,garden:no .*bdh --space NAME COMMAND.*hub\/grant-space\.sh test-client NAME/m
+  );
+  assert.match(listed.stdout, /connected=true .* write=ok /);
+  // bdh --space runs the native client in a workspace of its own, connected
+  // once to the space's route on the hub (hub-25ctn).
+  const inSpace = () =>
+    spawnSync(join(bin, 'bdh'), ['--space', 'house', 'ready'], {
+      env,
+      encoding: 'utf8'
+    });
+  assert.equal(inSpace().status, 10);
+  assert.equal(inSpace().status, 10);
+  const connects = (await readFile(join(directory, 'connects'), 'utf8'))
+    .split('\n')
+    .filter((line) => line.includes('/house '));
+  assert.equal(connects.length, 1, 'A space connects once');
+  assert.match(
+    connects[0],
+    /^https:\/\/[^ ]+\/house .*\/spaces\/house\/\.beads$/
+  );
+  assert.match(
+    await readFile(join(directory, 'ready-dirs'), 'utf8'),
+    /\/spaces\/house\/\.beads\n$/
+  );
+  for (const args of [
+    ['--space', 'house', 'health'],
+    ['--space', 'House', 'ready'],
+    ['--space', 'house']
+  ]) {
+    const refused = spawnSync(join(bin, 'bdh'), args, {
+      env,
+      encoding: 'utf8'
+    });
+    assert.equal(refused.status, 2, args.join(' '));
+    assert.match(refused.stderr, /without --space|Usage: bdh --space/);
+  }
   const quick = spawnSync(join(bin, 'bdh'), ['ready', '--limit', '1'], {
     env,
     encoding: 'utf8'
@@ -408,7 +451,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update core
   const release = await clientRelease();
   assert.match(
     await readFile(join(directory, 'probes'), 'utf8'),
-    new RegExp(`identity\\?versions=2&client=${release}$`, 'm')
+    new RegExp(`identity\\?versions=3&client=${release}$`, 'm')
   );
   // Session-start self-update (hub-jsx3.15): match the hub in either direction.
   const reinstalls = join(directory, 'reinstalls');

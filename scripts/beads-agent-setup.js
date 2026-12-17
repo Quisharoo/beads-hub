@@ -19,6 +19,7 @@ const HUB_GUIDANCE = [
   'Use `bdh` for shared task tracking. Never run plain `bd setup` in a hub-connected repository.',
   'Use `bdh ready`, `bdh show <id>`, `bdh update <id> --claim`, and `bdh close <id>` for hub work.',
   'Use `bdh prime` to refresh context manually. Run any Beads commands shown in that output with `bdh`.',
+  'Separate projects, such as house jobs, live in hub spaces rather than the work queue: `bdh health` lists them and whether this machine may use each, and `bdh --space <name> <command>` runs a command in one.',
   '`bdh` writes straight to the hub, so task changes need no Git commit or push. If a command fails, run `bdh health`; if it reports a refused token, ask the owner instead of re-enrolling.',
   'Before designing, state the need and how you’ll know the change helped.',
   'Put anything needing the owner in the inbox as a human gate (`bdh gate create --type=human --blocks <id> --reason "<decision or task JSON from bdh conventions>"`) instead of asking in chat, and label unattended work `dispatch` to run headlessly and exit when done instead of opening a Rex or terminal session.'
