@@ -415,6 +415,48 @@ for rate, kept in ((0.01, False), (1.5, True)):
 `);
 });
 
+test('short-lived children of an idle agent do not keep its claim (hub-k039v)', () => {
+  python(`
+import os, tempfile
+from contextlib import ExitStack
+from subprocess import CompletedProcess
+from unittest.mock import patch
+heartbeat = m["heartbeat"]
+P = m["Process"]
+# Measured 2026-12-17: an idle desktop Claude session used 0.01 CPU s/min but
+# kept starting git children, so its claim never expired. A real build child
+# still counts.
+for child_cpu, kept in ((0.03, False), (30.0, True)):
+    now = [0]
+    beats = []
+    def snapshot(*args):
+        processes = {10: P(10, 1, "start", "S", "claude", "%.2f" % (0.01 * now[0] / 60))}
+        pid = 1000 + now[0]
+        processes[pid] = P(pid, 10, "start-%d" % now[0], "S", "git", str(child_cpu))
+        return processes
+    def advance(seconds):
+        now[0] += seconds
+        if now[0] > 1200:
+            raise StopIteration
+    def renew(*args, **kwargs):
+        beats.append(now[0])
+        return CompletedProcess(args, 0)
+    with tempfile.NamedTemporaryFile() as lock, ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, BEADS_HUB_IDLE_SECONDS="600"))
+        stack.enter_context(patch.dict(heartbeat.__globals__, processes=snapshot))
+        stack.enter_context(patch("time.monotonic", side_effect=lambda: now[0]))
+        stack.enter_context(patch("time.sleep", side_effect=advance))
+        stack.enter_context(patch("subprocess.run", side_effect=renew))
+        try:
+            heartbeat("fake", lock.fileno(), 10, "start", "test")
+            stopped = True
+        except StopIteration:
+            stopped = False
+    assert stopped != kept, (child_cpu, beats)
+    assert kept or beats[-1] < 660, (child_cpu, beats)
+`);
+});
+
 test('parses ps CPU time on macOS and Linux', () => {
   const parsed = JSON.parse(
     python(`print(json.dumps([m["cpu_seconds"](v) for v in
