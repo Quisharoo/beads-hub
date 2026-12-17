@@ -547,3 +547,26 @@ class Lifecycle(unittest.TestCase):
             self.assertIsNone(d.repair_target(row, "org/app"))
             self.assertIn("repos/org/app/compare/" + pair, cmd.call_args.args)
             self.assertIn("orphaned delta", d.brief(row, "org/app", "abc"))
+
+class LogArchive(unittest.TestCase):
+    def test_note_names_archived_copy_or_falls_back_to_local(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "hub-43.log").write_text("worker output\n")
+            with patch.object(d, "LOG", Path(temp)):
+                with patch.object(d, "ARCHIVE", None):
+                    self.assertEqual(d.log_ref("hub-43"), str(Path(temp) / "hub-43.log"))
+                archive = dict(host="hel", dir="/srv/dispatch-logs")
+                with patch.object(d, "ARCHIVE", archive), patch.object(d.subprocess, "run") as run:
+                    ref = d.log_ref("hub-43")
+                    self.assertRegex(ref, r"^hel:/srv/dispatch-logs/hub-43-\d{8}T\d{6}Z\.log$")
+                    argv = run.call_args.args[0]
+                    self.assertEqual(argv[:5], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"])
+                    self.assertIn("umask 077", argv[-1])
+                    self.assertTrue(run.call_args.kwargs["check"])
+                with patch.object(d, "ARCHIVE", archive), \
+                        patch.object(d.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh", 60)):
+                    self.assertEqual(d.log_ref("hub-43"), str(Path(temp) / "hub-43.log") + " (archive copy failed)")
+                with patch.object(d, "ARCHIVE", archive), patch.object(d.subprocess, "run") as run:
+                    self.assertEqual(d.log_ref("hub-44"), str(Path(temp) / "hub-44.log"))
+                    run.assert_not_called()
+

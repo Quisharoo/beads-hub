@@ -74,5 +74,11 @@ require the owner go to the inbox.
   authorize another six cycles. Remove needs-recovery and close the recovery
   task. Do not retry an uncertain remote write blindly.
 
+Set `log_archive` in `~/.config/beads-hub/dispatch.json` to
+`{"host": "<ssh host>", "dir": "<absolute path>"}` and each recovery, failure or
+timeout note names an owner-only copy of the bead's log on that host instead of
+the Mac's local path. A failed copy falls back to the local path and never
+blocks the note.
+
 Use `npm run test:ops` on the Mac to exercise the installed sandbox. Dispatch
 timings and individual logs live under `~/Library/Logs/ops-dispatch`.
