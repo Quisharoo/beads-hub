@@ -61,7 +61,7 @@ class Publication(unittest.TestCase):
         self.addCleanup(environment.stop)
         gh = home / "gh"
         gh.write_text(
-            '#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/request"\necho https://github.com/org/app/pull/42\n'
+            '#!/bin/sh\nif [ "$1" = api ]; then echo "[]"; exit 0; fi\nprintf "%s\\n" "$@" > "$HOME/request"\necho https://github.com/org/app/pull/42\n'
         )
         gh.chmod(0o755)
         dispatch.call("git", "init", "-q", "--bare", str(self.origin))

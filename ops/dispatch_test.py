@@ -146,8 +146,51 @@ class Lifecycle(unittest.TestCase):
         out = subprocess.run(["node", "-e", script, json.dumps(gate)], cwd=root, capture_output=True, text=True)
         self.assertEqual(out.stdout.strip(), '"ok"', out.stderr)
 
+    def test_lost_metadata_recovers_publication_before_checkout(self):
+        branch = "dispatch/hub-43-aaaaaaaaaa"
+        current = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
+        for head, title in [(branch, "Renamed"), ("fix/helper", "Fix hub-43"), (None, None)]:
+            with self.subTest(head=head):
+                def pr(ref, subject):
+                    return dict(number=7, title=subject, head=dict(ref=ref, repo=dict(full_name="org/app")),
+                                user=dict(login="org"), draft=False, labels=[])
+
+                def command(*args, **kwargs):
+                    if args[:2] == ("gh", "api"):
+                        if "/pulls?" in args[-1]:
+                            return json.dumps([[pr("dispatch/hub-43.1-aaaaaaaaaa", "Fix hub-43.1")],
+                                               [pr(head, title)] if head else []])
+                        if "matching-refs" in args[-1]:
+                            return json.dumps([dict(ref="refs/heads/" + branch, object=dict(sha="c"*40))])
+                        self.assertTrue(args[-1].endswith("/git/commits/" + "c"*40))
+                        return json.dumps(dict(parents=[dict(sha="a"*40)], message=d.publication_subject(current)))
+                    if args[:3] == ("gh", "pr", "list"):
+                        self.assertIn(branch, args)
+                        return "[]"
+                    if args[:3] == ("gh", "pr", "create"):
+                        self.assertEqual(args[args.index("--head") + 1], branch)
+                        return "https://github.com/org/app/pull/7"
+                    self.assertEqual(args[0], "bdh")
+
+                with (patch.object(d, "call", side_effect=command) as calls,
+                      patch.object(d, "board", return_value=[current]), patch.object(d, "checkout") as checkout):
+                    d.dispatch(task(), "org/app")
+                checkout.assert_not_called()
+                created = [c for c in calls.call_args_list if c.args[:3] == ("gh", "pr", "create")]
+                self.assertEqual(len(created), int(head is None))
+                updates = [c.args for c in calls.call_args_list if "--metadata" in c.args]
+                self.assertEqual([json.loads(a[a.index("--metadata")+1])["verify_pr"] for a in updates], ["7"])
+
+    def test_publication_appearing_during_work_stops_before_staging(self):
+        with (patch.object(d, "call", return_value="abc") as command,
+              patch.object(d, "previous_publication", return_value=({"number": 7}, None)),
+              self.assertRaisesRegex(ValueError, "Publication appeared")):
+            d.publish(task(), "org/app", Path("."), "abc", dict(files=["helper.py"]))
+        command.assert_called_once_with("git", "rev-parse", "HEAD", cwd=Path("."))
+
     def test_attempt_cap_is_persistent(self):
         with (
+            patch.object(d, "previous_publication", return_value=None),
             patch.object(d, "call"),
             patch.object(
                 d,
@@ -179,7 +222,7 @@ class Lifecycle(unittest.TestCase):
             return dict(action="verified", summary="#3291 meets the acceptance criteria on main")
 
         with (
-            patch.object(d, "call", side_effect=lambda *a, **k: listed if a[:3] == ("gh", "pr", "list") else ""),
+            patch.object(d, "call", side_effect=lambda *a, **k: listed if a[:3] == ("gh", "pr", "list") else "[]"),
             patch.object(d, "board", return_value=[current]),
             patch.object(d, "checkout", return_value=(Path("."), "abc")),
             patch.object(d, "work", side_effect=work),

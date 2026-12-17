@@ -219,6 +219,11 @@ def work(row, repo, root, sha):
         return json.loads(output.read_text())
 
 
+def bead_name(ident):
+    # hub-v5lr must not match hub-v5lr.1 or hub-v5lrx.
+    return re.compile(r"(?<![\w.-])" + re.escape(ident) + r"(?![\w-]|\.\w)")
+
+
 def merged_prs_naming(repo, ident):
     """Merged PRs whose title names this bead, newest first.
 
@@ -227,8 +232,7 @@ def merged_prs_naming(repo, ident):
     exhausted its attempts (hub-v5lr after onemore#3291)."""
     rows = json.loads(call("gh", "pr", "list", "-R", repo, "--state", "merged", "--search",
                            f'"{ident}" in:title', "--json", "number,title", "--limit", "5"))
-    # hub-v5lr must not match hub-v5lr.1 or hub-v5lrx.
-    named = re.compile(r"(?<![\w.-])" + re.escape(ident) + r"(?![\w-]|\.\w)")
+    named = bead_name(ident)
     return [int(pr["number"]) for pr in rows
             if re.fullmatch("[1-9][0-9]*", str(pr.get("number"))) and named.search(pr.get("title") or "")]
 
@@ -350,6 +354,46 @@ def publication_subject(row):
     return prefix + suffix.rstrip(" .")
 
 
+def previous_publication(repo, ident):
+    """Return an open PR or an unassociated dispatch head, independent of today's base."""
+    prefix = "dispatch/" + ident + "-"
+    named = bead_name(ident)
+    api = "repos/" + repo
+    pages = json.loads(call("gh", "api", "--paginate", "--slurp", api + "/pulls?state=open&per_page=100"))
+    matches = [pr for page in pages for pr in page
+               if pr["head"]["ref"].startswith(prefix) or named.search(pr["title"])]
+    if matches:
+        if len(matches) != 1:
+            raise ValueError("Multiple open PRs for bead")
+        pr = matches[0]
+        if ((pr["head"]["repo"] or {}).get("full_name") != repo or pr["user"]["login"] != repo.split("/")[0]):
+            raise ValueError("Outside dispatch scope")
+        return pr, None
+
+    refs = json.loads(call("gh", "api", api + "/git/matching-refs/heads/" + prefix))
+    branches = []
+    for ref in refs:
+        branch = ref["ref"].removeprefix("refs/heads/")
+        if not branch.startswith(prefix):
+            continue
+        history = json.loads(call("gh", "pr", "list", "-R", repo, "--state", "all",
+                                  "--head", branch, "--json", "state"))
+        if any(pr["state"] == "OPEN" for pr in history):
+            raise ValueError("PR opened during discovery")
+        if not history:
+            branches.append((branch, ref["object"]["sha"]))
+    if not branches:
+        return None
+    if len(branches) != 1:
+        raise ValueError("Multiple unpublished branches")
+    branch, oid = branches[0]
+    commit = json.loads(call("gh", "api", api + "/git/commits/" + oid))
+    if (len(commit["parents"]) != 1 or branch != prefix + commit["parents"][0]["sha"][:10]
+            or commit["message"].split(maxsplit=3)[:3] != ["chore:", "dispatch", ident]):
+        raise ValueError("Unexpected dispatch branch")
+    return None, branch
+
+
 def publish(row, repo, root, sha, report):
     files = report["files"]
     if (
@@ -372,6 +416,8 @@ def publish(row, repo, root, sha, report):
     title = publication_subject(row)
     target = row.get("repair")
     branch = target[1] if target else "dispatch/" + row["id"] + "-" + sha[:10]
+    if not target and previous_publication(repo, row["id"]):
+        raise ValueError("Publication appeared during worker run")
     call("git", "--literal-pathspecs", "add", "--", *files, cwd=root)
     if set(call("git", "diff", "--cached", "--name-only", cwd=root).splitlines()) != set(files):
         raise ValueError("Staged changes differ from report")
@@ -384,6 +430,10 @@ def publish(row, repo, root, sha, report):
     call("git", "push", "origin", "HEAD:refs/heads/" + branch, cwd=root)
     if target:
         return target[0]
+    return create_pr(row, repo, root, branch, title, report["summary"])
+
+
+def create_pr(row, repo, root, branch, title, body):
     if external_input(row):
         call("gh", "label", "create", EXTERNAL_LABEL, "-R", repo, "--force", "--color", "B60205",
              "--description", "Dispatched from text outsiders can send; the owner reviews each head", cwd=root)
@@ -398,7 +448,7 @@ def publish(row, repo, root, sha, report):
         "--title",
         title,
         "--body",
-        report["summary"],
+        body,
         *(["--draft", "--label", EXTERNAL_LABEL] if external_input(row) else []),
         cwd=root,
     )
@@ -504,12 +554,7 @@ def finish(row, repo, root, sha, report, workflow=None):
             return recover(row, f"Publication stopped at {step}. Inspect {root} and remote branch/PR "
                                 f"before retrying. Check hooks and staged files. {note}")
         if external_input(row):
-            try:
-                review_gate(ident, repo, number)
-            except subprocess.SubprocessError:
-                # The draft stays unarmed either way; still record the wait below
-                # so the published PR is tracked, not published again.
-                note += f" Inbox gate for draft #{number} failed; add it by hand."
+            note = request_review(ident, repo, number, note)
         action = "merge" if report.get("merge_only") is True and not observed(row) else "verify"
     elif action in ("run", "verify"):
         number = report["number"]
@@ -532,6 +577,20 @@ def finish(row, repo, root, sha, report, workflow=None):
         return call("bdh", "close", ident, "--reason", f"{action} at {sha}: {note}")
     else:
         raise ValueError("Unknown handoff")
+    return record_wait(row, repo, action, number, note)
+
+
+def request_review(ident, repo, number, note):
+    try:
+        review_gate(ident, repo, number)
+    except subprocess.SubprocessError:
+        # Keep tracking the draft even when the inbox is unavailable.
+        return note + f" Inbox gate for draft #{number} failed; add it by hand."
+    return note
+
+
+def record_wait(row, repo, action, number, note):
+    ident = row["id"]
     meta = wait_metadata(repo, action, number)
     call(
         "bdh",
@@ -560,18 +619,37 @@ def dispatch(row, default, workflows=None):
             return
         row = current
         attempts = int((row.get("metadata") or {}).get("dispatch_attempts", 0))
-        if attempts >= LIMIT:
-            return recover(row, f"Dispatch exhausted {attempts} attempts. Check {ident}.log")
         try:
             repo = repository(row, default)
             target = repair_target(row, repo)
+            previous = None if target or row.get("settled") else previous_publication(repo, ident)
         except (ValueError, KeyError, subprocess.SubprocessError, OSError):
+            if attempts >= LIMIT:
+                return recover(row, "Cannot verify earlier dispatch publication after attempt limit.")
             # Preserve the retry bound even when a provider fails before checkout.
             call("bdh", "update", ident, "--set-metadata", "dispatch_attempts=" + str(attempts + 1),
                  "--append-notes", "Dispatch could not verify the repository or PR repair target.")
             raise
         if row.get("settled") and observed(row):
             return  # sync.pulls will confirm and retire it without a model turn.
+        if previous:
+            pr, branch = previous
+            note = "Recovered an earlier dispatch publication. Verify after merge."
+            if pr:
+                number = str(pr["number"])
+                draft = pr["draft"]
+                row["external_pr"] = any(label["name"] == EXTERNAL_LABEL for label in pr["labels"])
+            else:
+                try:
+                    number = create_pr(row, repo, None, branch, publication_subject(row), note)
+                except (ValueError, subprocess.SubprocessError, OSError):
+                    return recover(row, f"Could not resume publication of {branch}.")
+                draft = external_input(row)
+            if draft and external_input(row):
+                note = request_review(ident, repo, number, note)
+            return record_wait(row, repo, "verify", number, note)
+        if attempts >= LIMIT:
+            return recover(row, f"Dispatch exhausted {attempts} attempts. Check {ident}.log")
         try:
             merged = merged_prs_naming(repo, ident)
         except (ValueError, KeyError, TypeError, subprocess.SubprocessError, OSError):
