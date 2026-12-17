@@ -51,7 +51,7 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   );
   /** @type {{id:string,status:string,await_type:string,description?:string}[]} */
   let items = [];
-  /** @type {{state:string, comments:{body:string,user:{type:string}}[]}[]} */
+  /** @type {{state:string, state_reason?:string, comments:{body:string,user:{type:string}}[]}[]} */
   const issues = [];
   /** @type {string[]} */
   const calls = [];
@@ -100,8 +100,8 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
         if (method === 'POST') {
           const body = JSON.parse(String(options?.body));
           assert.deepEqual(body.assignees, ['owner']);
-          if (issues.length < 3) assert.match(body.title, /^approval: deploy/);
-          else assert.match(body.body, /Close when done/);
+          if (!/^approval: deploy/.test(body.title))
+            assert.match(body.body, /Close when done/);
           assert.match(body.body, /Beads gate: `hub-g\d`/);
           issues.push({ state: 'open', comments: [] });
           return Response.json({ number: issues.length });
@@ -111,6 +111,7 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
         if (method === 'PATCH') issue.state = 'closed';
         return Response.json({
           state: issue.state,
+          state_reason: issue.state_reason ?? null,
           closed_at: issue.state === 'closed' ? '2026-12-17T08:55:54Z' : null
         });
       }
@@ -177,4 +178,31 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   issues[3].comments.push({ body: 'Finished', user: { type: 'User' } });
   await run();
   assert.match(resolved[2][1], /Verify in the system.*Name appears.*Finished/);
+
+  // Closed as not planned is a no, never the recommendation or a finished task.
+  items = [{ ...gate, id: 'hub-g5' }];
+  await run();
+  Object.assign(issues[4], { state: 'closed', state_reason: 'not_planned' });
+  await run();
+  assert.match(
+    resolved[resolved.length - 1][1],
+    /^Declined the recommendation/
+  );
+  assert.doesNotMatch(resolved[resolved.length - 1][1], /Accepted/);
+  items[0] = {
+    ...gate,
+    id: 'hub-g6',
+    description: JSON.stringify({
+      kind: 'task',
+      what: 'Sign in.',
+      when_where: 'Laptop, 2 minutes',
+      steps: ['Open Settings.'],
+      done_when: 'Name appears.'
+    })
+  };
+  await run();
+  Object.assign(issues[5], { state: 'closed', state_reason: 'not_planned' });
+  await run();
+  assert.match(resolved[resolved.length - 1][1], /not done/);
+  assert.doesNotMatch(resolved[resolved.length - 1][1], /Verify in the system/);
 });

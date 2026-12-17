@@ -12,6 +12,11 @@ import { parseGate, renderGate } from './human-gate.js';
 const api = 'https://api.github.com';
 const accepted =
   'Accepted the recommendation (inbox issue closed without a comment).';
+// "Close as not planned" is a no. Never read it as approval or as a finished task.
+const declined =
+  'Declined the recommendation (inbox issue closed as not planned without a comment). Do not act on it.';
+const notDone =
+  'Owner closed the task as not planned: it was not done. Do not treat it as complete.';
 
 /**
  * Read the inbox configuration, or null when the inbox is not set up.
@@ -268,7 +273,11 @@ export async function syncInbox({
   const openIds = new Set(open.map((gate) => gate.id));
   for (const [id, number] of Object.entries(issues)) {
     const issue = z
-      .object({ state: z.string(), closed_at: z.string().nullish() })
+      .object({
+        state: z.string(),
+        state_reason: z.string().nullish(),
+        closed_at: z.string().nullish()
+      })
       .parse(await github(send, 'GET', `${path}/${number}`, auth));
     if (!openIds.has(id)) {
       // Answered elsewhere: close the issue so the inbox only holds real asks.
@@ -295,8 +304,19 @@ export async function syncInbox({
         .at(-1)
         ?.body.trim();
       const ask = asks.get(id);
-      const fallback = ask ? renderGate(id, ask).answer : accepted;
-      const comment = answer ? 'Owner answered: ' + answer : '';
+      const no = issue.state_reason === 'not_planned';
+      const fallback = no
+        ? ask?.kind === 'task'
+          ? notDone
+          : declined
+        : ask
+          ? renderGate(id, ask).answer
+          : accepted;
+      const comment = answer
+        ? (no
+            ? 'Owner answered (closed as not planned): '
+            : 'Owner answered: ') + answer
+        : '';
       await resolve(
         id,
         ask?.kind === 'task'
