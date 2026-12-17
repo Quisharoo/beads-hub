@@ -6,6 +6,17 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
     "$endpoint=tr -d '\\n' < \"$token_file\" && printf %s \"\${BEADS_HUB_LEASE:-}\""
   printf 'bin=%q\ntoken_file=%q\nendpoint=%q\nclient_dir=%q\n' "$bin" "$token_file" "$endpoint" "$client"
   printf 'expected_project=%q\n' "$project_id"
+  # Save the hub proxy this install succeeded with, so later calls and
+  # self-update reach the hub from shells that do not set it. A value set
+  # in the environment still wins. Never save one carrying credentials.
+  if [[ -n ${BEADS_HUB_PROXY:-} ]]; then
+    if [[ $BEADS_HUB_PROXY == *@* ]]; then
+      echo 'BEADS_HUB_PROXY carries credentials, so it was not saved. Keep it set for every bdh call.' >&2
+    else
+      # shellcheck disable=SC2016
+      printf ': "${BEADS_HUB_PROXY:=%q}"\nexport BEADS_HUB_PROXY\n' "$BEADS_HUB_PROXY"
+    fi
+  fi
   printf 'client_release=%s\n' CLIENT_RELEASE_PLACEHOLDER
   declare -f use_hub_proxy
   cat <<'CHECK'
@@ -96,7 +107,14 @@ if sys.argv[1]:
     info=$(probe "identity?versions=2&client=$client_release") || exit 0
     [[ ${info##* client=} != "$client_release" ]] || exit 0
     echo "$(date -u +%FT%TZ) updating client $client_release -> ${info##* client=}"
-    installer=$(curl -qfsS --connect-timeout 2 --max-time 20 --retry 5 --retry-delay 2 --retry-connrefused "https://${endpoint%%:*}/install") || exit 0
+    installer=$(curl -qfsS --connect-timeout 2 --max-time 20 --retry 5 --retry-delay 2 --retry-connrefused "https://${endpoint%%:*}/install") || {
+      if [[ -n ${BEADS_HUB_PROXY:-} ]]; then
+        echo "self-update: could not download https://${endpoint%%:*}/install through BEADS_HUB_PROXY=$BEADS_HUB_PROXY. Check that proxy is up, then rerun bdh self-update." >&2
+      else
+        echo "self-update: could not download https://${endpoint%%:*}/install. If this machine reaches the hub through a proxy, run BEADS_HUB_PROXY=<proxy> bdh self-update once; the update saves it." >&2
+      fi
+      exit 0
+    }
     # Exec, so replacing this wrapper cannot disturb the running script.
     exec bash -c "$installer" install --no-wait
   fi

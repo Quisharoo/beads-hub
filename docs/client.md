@@ -126,10 +126,12 @@ installer checks the upstream archive separately. The installer pins each helper
 by SHA-256.
 
 For a split proxy, keep your normal HTTPS proxy for GitHub and set
-`export BEADS_HUB_PROXY=http://127.0.0.1:1055` to your Tailscale HTTP proxy.
-Keep this variable set for later `bdh` calls. It overrides both spellings of
-`NO_PROXY` for the hub. Without it, curl and Go use their normal proxy settings.
-The block below scopes the initial download the same way.
+`export BEADS_HUB_PROXY=http://127.0.0.1:1055` to your Tailscale HTTP proxy. The
+installer saves it in `bdh`, so later calls and self-updates use it from any
+shell; a value set in the environment still wins. A proxy URL with credentials
+is not saved: keep that one set for every `bdh` call. It overrides both
+spellings of `NO_PROXY` for the hub. Without it, curl and Go use their normal
+proxy settings. The block below scopes the initial download the same way.
 
 ```sh
 export BEADS_HUB_HOST=hub.example.test
