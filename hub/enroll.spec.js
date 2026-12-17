@@ -116,7 +116,7 @@ test('one-time enrollment separates public requests from owner consent', async (
 case $1 in
   --version) echo "bd version 1.4.0" ;;
   metrics) if [[ $2 == off ]]; then touch "$HOME/off"; else [[ -e $HOME/off ]] && echo 'Anonymous usage metrics: OFF'; fi ;;
-  connect) [[ $HTTPS_PROXY == "$BEADS_HUB_PROXY" && -z \${NO_PROXY:-} ]] || exit 10; mkdir -p "$BEADS_DIR"; touch "$BEADS_DIR/http_target.json"; printf '%s %s\\n' "$2" "$BEADS_DIR" >> "$HOME/connects" ;;
+  connect) [[ -n $HTTPS_PROXY && $HTTPS_PROXY == "$BEADS_HUB_PROXY" && -z \${NO_PROXY:-} ]] || exit 10; [[ -z \${TEST_PROXY:-} || $HTTPS_PROXY == "$TEST_PROXY" ]] || exit 11; mkdir -p "$BEADS_DIR"; touch "$BEADS_DIR/http_target.json"; printf '%s %s\\n' "$2" "$BEADS_DIR" >> "$HOME/connects" ;;
   ready) printf '%s\\n' "$BEADS_DIR" >> "$HOME/ready-dirs"; exit 10 ;;
   help|--help) echo native-help ;;
   *) exit 1 ;;
@@ -191,7 +191,9 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     ASSETS: assets,
     HOME: directory,
     PATH: bin + ':' + process.env.PATH,
-    BEADS_HUB_PROXY: 'http://hub-proxy.test:8080',
+    // IPv6, so the saved default must round-trip shell quoting (hub-18hr0).
+    BEADS_HUB_PROXY: 'http://[::1]:8080',
+    TEST_PROXY: 'http://[::1]:8080',
     HTTPS_PROXY: 'http://default.test',
     no_proxy: '*',
     NO_PROXY: '*',
@@ -395,6 +397,20 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     await readFile(join(directory, 'ready-dirs'), 'utf8'),
     /\/spaces\/house\/\.beads\n$/
   );
+  // The install's hub proxy is saved, so a shell without it still reaches
+  // the hub through it (hub-18hr0).
+  assert.match(
+    await readFile(join(bin, 'bdh'), 'utf8'),
+    /^if \[\[ -z \$\{BEADS_HUB_PROXY:-\} \]\]; then BEADS_HUB_PROXY=/m
+  );
+  const unproxied = Object.fromEntries(
+    Object.entries(env).filter(([name]) => name !== 'BEADS_HUB_PROXY')
+  );
+  const proxied = spawnSync(join(bin, 'bdh'), ['--space', 'shop', 'ready'], {
+    env: unproxied,
+    encoding: 'utf8'
+  });
+  assert.equal(proxied.status, 10, proxied.stderr);
   // Help names the wrapper's --space before the native help (hub-oover).
   for (const flag of ['help', '--help']) {
     const help = spawnSync(join(bin, 'bdh'), [flag], { env, encoding: 'utf8' });
@@ -506,7 +522,24 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     'reinstall --no-wait'
   );
   await rm(stamp);
-  assert.equal(update({ TEST_RELEASE: 'newer', FAIL_INSTALL: '1' }).status, 0);
+  const failed = update({ TEST_RELEASE: 'newer', FAIL_INSTALL: '1' });
+  assert.equal(failed.status, 0);
+  assert.match(
+    failed.stderr,
+    /could not download https:\/\/hub\.example\.test\/install through BEADS_HUB_PROXY=http:\/\/\[::1\]:8080\./
+  );
+  // A proxy's credentials never reach stderr, which background updates log.
+  await rm(stamp);
+  const secret = update({
+    TEST_RELEASE: 'newer',
+    FAIL_INSTALL: '1',
+    BEADS_HUB_PROXY: 'http://user:hunter2@hub-proxy.test:8080'
+  });
+  assert.match(
+    secret.stderr,
+    /BEADS_HUB_PROXY=http:\/\/<credentials>@hub-proxy\.test:8080/
+  );
+  assert.doesNotMatch(secret.stdout + secret.stderr, /hunter2/);
   assert.equal(
     update({ TEST_RELEASE: 'newer', BEADS_HUB_NO_AUTO_UPDATE: '1' }, false)
       .status,
