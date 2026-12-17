@@ -63,9 +63,10 @@ done
   /**
    * @param {string} command
    * @param {string} [input]
+   * @param {string[]} [args]
    */
-  const run = (command, input = '') =>
-    spawnSync('bash', [SCRIPT, command], {
+  const run = (command, input = '', args = []) =>
+    spawnSync('bash', [SCRIPT, command, ...args], {
       input,
       encoding: 'utf8',
       env: {
@@ -189,4 +190,26 @@ test('sql runs stdin as root without putting the password in argv', async (t) =>
     !(await log('argv.log')).includes(password),
     'The Dolt root password must not appear in argv: dolt-root.sh passes it as DOLT_CLI_PASSWORD'
   );
+});
+
+test('with-password gives a command the saved password in BEADS_DOLT_PASSWORD, not argv', async (t) => {
+  const { run, saved } = await hub(t);
+  assert.equal(run('ensure').status, 0);
+
+  const result = run('with-password', '', [
+    'bash',
+    '-c',
+    'printf "%s|%s" "$BEADS_DOLT_PASSWORD" "$*"',
+    'bd',
+    'init'
+  ]);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, (await saved()) + '|init');
+});
+
+test('with-password refuses to run without a command', async (t) => {
+  const { run } = await hub(t);
+  assert.equal(run('ensure').status, 0);
+  assert.notEqual(run('with-password').status, 0);
 });

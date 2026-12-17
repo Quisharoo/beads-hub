@@ -5,8 +5,10 @@
 # reclaim, deploy) presents it with no per-unit setting. Dolt's own CLI gets it
 # through this script. Backups use Dolt's local superuser and need no password.
 #
-# Usage: dolt-root.sh ensure   create the credential once and set it on root
-#        dolt-root.sh sql      run SQL from stdin as root
+# Usage: dolt-root.sh ensure                 create the credential once and set it on root
+#        dolt-root.sh sql                    run SQL from stdin as root
+#        dolt-root.sh with-password CMD...   run CMD with BEADS_DOLT_PASSWORD set, for
+#                                            bd init, which reads no credentials file
 set -euo pipefail
 umask 077
 config="$HOME/.config/beads-hub"
@@ -81,5 +83,12 @@ ensure() {
 case ${1:-} in
   ensure) ensure ;;
   sql) root_sql "$(password)" ;;
-  *) echo 'Usage: dolt-root.sh (ensure|sql)' >&2; exit 2 ;;
+  with-password)
+    shift
+    (($#)) || fail 'Usage: dolt-root.sh with-password CMD...'
+    BEADS_DOLT_PASSWORD=$(password)
+    export BEADS_DOLT_PASSWORD
+    exec "$@"
+    ;;
+  *) echo 'Usage: dolt-root.sh (ensure|sql|with-password CMD...)' >&2; exit 2 ;;
 esac
