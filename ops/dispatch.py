@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ import uuid
 HOME = Path.home()
 LOG = HOME / "Library/Logs/ops-dispatch"
 LIMIT = 2
+WORKER_TIMEOUT = 60 * 60
 # The worker may write only inside its checkout, so its scratch (repro scripts,
 # temp dirs, build output) goes here and publication ignores it: a stray file
 # there stopped hub-v5lr's finished fix and hub-8a79's no-change report.
@@ -206,16 +208,25 @@ def work(row, repo, root, sha):
         env["TMPDIR"] = str(root / SCRATCH / "tmp")
         if node := shutil.which("node"):
             env["PATH"] = str(Path(node).resolve().parent) + os.pathsep + env["PATH"]
-        subprocess.run(
+        with subprocess.Popen(
             worker_args(root, output),
             env=env,
-            input=brief(row, repo, sha),
+            stdin=subprocess.PIPE,
+            start_new_session=True,
             text=True,
             stdout=log,
             stderr=subprocess.STDOUT,
-            check=True,
             cwd=root,
-        )
+        ) as worker:
+            try:
+                worker.communicate(brief(row, repo, sha), timeout=WORKER_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                # Kill the whole group before Popen waits for the leader.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(worker.pid, signal.SIGKILL)
+                raise
+            if worker.returncode:
+                raise subprocess.CalledProcessError(worker.returncode, worker.args)
         return json.loads(output.read_text())
 
 
@@ -605,7 +616,13 @@ def dispatch(row, default, workflows=None):
 
             event("start")
             try:
-                report = work(row, repo, root, sha)
+                try:
+                    report = work(row, repo, root, sha)
+                except subprocess.TimeoutExpired as exc:
+                    note = f"Dispatch worker timeout after {exc.timeout}s. See {LOG / (ident + '.log')}"
+                    event(note)
+                    call("bdh", "update", ident, "--append-notes", note)
+                    return
                 current = board("show", ident)[0]
                 if current.get("assignee") != holder or current["status"] != "in_progress":
                     raise RuntimeError("Lost claim")

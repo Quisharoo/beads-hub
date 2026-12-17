@@ -1,3 +1,5 @@
+import os
+import select
 import subprocess
 import sys
 import json
@@ -91,6 +93,39 @@ class Lifecycle(unittest.TestCase):
                     self.assertFalse(nested)
             with d.lock(Path(tmp)) as next_run:
                 self.assertTrue(next_run)
+
+    def test_worker_timeout_kills_children_and_releases_lock(self):
+        current = dict(task(), assignee="pro", status="in_progress")
+        # A surviving child keeps the FIFO open even after the shell dies.
+        worker = ["sh", "-c", "exec > child.pipe; echo ready; sleep 10 & wait"]
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(d, "LOG", Path(tmp)),
+            patch.object(d, "WORKER_TIMEOUT", 1),
+            patch.object(d, "worker_args", return_value=worker),
+            patch.object(d, "checkout", return_value=(Path(tmp), "abc")),
+            patch.object(d, "board", return_value=[current]),
+            patch.object(d, "call", return_value="") as cmd,
+            patch.object(d, "finish") as finish,
+        ):
+            pipe = Path(tmp) / "child.pipe"
+            os.mkfifo(pipe)
+            with os.fdopen(os.open(pipe, os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0) as reader:
+                with d.lock(d.LOG) as acquired:
+                    self.assertTrue(acquired)
+                    d.dispatch(task(), "org/app")
+                self.assertEqual(reader.read(6), b"ready\n")
+                self.assertTrue(select.select([reader], [], [], 1)[0], "worker child survived timeout")
+                self.assertEqual(reader.read(), b"")
+            finish.assert_not_called()
+            self.assertIn(("bdh", "update", "hub-43", "--set-metadata", "dispatch_attempts=1"),
+                          [c.args for c in cmd.call_args_list])
+            note, = [c.args[-1] for c in cmd.call_args_list if "--append-notes" in c.args]
+            self.assertIn("timeout after 1s", note)
+            self.assertIn(str(d.LOG / "hub-43.log"), note)
+            cmd.assert_called_with("bdh", "unclaim", "hub-43")
+            with d.lock(d.LOG) as acquired:
+                self.assertTrue(acquired)
 
     def test_scope_and_bug(self):
         args = d.worker_args(Path("/tmp/app"), "/tmp/result")
