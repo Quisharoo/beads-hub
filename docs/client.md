@@ -68,7 +68,10 @@ to `~/.local/share/beads-hub/client/self-update.log`. Set
 `BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates report
 the client to the hub, whose `/admin` page lists machines behind. Write means
 issue updates. Plain `bdh ready` and `bdh ready --limit 1` show a compact list.
-Use `--json` for scripts. Filters, claims and JSON output use the native CLI.
+`bdh ready` leaves out epics and `parked` work, which waits on a PR, a run or a
+source observation; name the label in a filter (`bdh ready --label parked`) to
+see it. Use `--json` for scripts. Filters, claims and JSON output use the native
+CLI.
 
 Your hub may refuse a new issue without a done-when. Pass
 `--acceptance "<done when>"` on every `bdh create`; the refusal names the fix.

@@ -999,6 +999,29 @@ def source_index(rows):
     return existing, conflicts
 
 
+# Dispatch parks a bead (waiting on a PR, a run, the next source observation or
+# recovery) by metadata while it stays open. The label lets `bdh ready` leave it
+# out. ops-sync alone owns the label, derived from metadata on every run.
+PARK_KEYS = ("pr", "verify_pr", "dispatch_run", "awaiting_source", "recovery")
+PARKED = "parked"
+
+
+def park_label(row, apply):
+    """Keep the parked label equal to whether the bead's metadata parks it."""
+    if row.get("status") == "closed" or row.get("issue_type") == "gate":
+        return
+    meta = row.get("metadata") or {}
+    parked = isinstance(meta, dict) and any(meta.get(k) not in (None, "", False) for k in PARK_KEYS)
+    labelled = PARKED in (row.get("labels") or [])
+    if parked == labelled:
+        return
+    print(f"{'park' if parked else 'unpark'} {row['id']}")
+    if apply:
+        # Listings carry no revision. A label write is idempotent and the next
+        # run re-derives it, so a race only delays the label by one run.
+        command("bdh", "update", row["id"], "--add-label" if parked else "--remove-label", PARKED, "--json")
+
+
 def resume_wait(row, repos, apply):
     """Close merge-only waits or wake dispatch for verification and repair."""
     if row.get("status") != "open" or row.get("assignee") not in (None, "") or row.get("issue_type") == "gate":
@@ -1096,6 +1119,13 @@ def main():
             except Exception as error:
                 errors += 1
                 print(f"Dispatch {row['id']}: {error}", file=sys.stderr)
+        # After resume_wait, from a fresh listing of unclosed work, so its writes count.
+        for row in command("bdh", "list", "--limit", "0", "--json"):
+            try:
+                park_label(row, args.apply)
+            except Exception as error:
+                errors += 1
+                print(f"Park label {row['id']}: {error}", file=sys.stderr)
         for key in sorted(conflicts):
             print(f"Multiple active records for {key}, skipping only this condition", file=sys.stderr)
         for name, collect in [("Host health", lambda: host_health(config.get("host_health"), existing, datetime.now(timezone.utc))),
