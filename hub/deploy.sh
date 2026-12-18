@@ -149,8 +149,12 @@ flock -n 9 || {
 umask 077
 
 [[ $("$root/bin/bd" --version) =~ ^bd\ version\ 1\.4\.0([[:space:]]|$) ]]
+# Beads sends anonymous usage metrics unless told not to, as clients are told
+# at install. The hub host runs the stock bd in deploy, reclaim and spaces.
+(cd "$HOME" && "$root/bin/bd" metrics off >/dev/null)
 # Dolt can append update notices to stdout, which breaks the exact version check.
 DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" config --global --add versioncheck.disabled true >/dev/null
+DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" config --global --add metrics.disabled true >/dev/null
 [[ $(DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" version 2>/dev/null) == 'dolt version 2.7.5' ]]
 config_files=(core-tokens gateway-token automation.json)
 if [[ -f $config/household.json ]]; then
@@ -440,7 +444,11 @@ if [[ ! -f $state/workspace/.beads/metadata.json ]]; then
   (
     cd "$state/workspace"
     git init -q
-    "$root/bin/bd" init --server --external --server-port 18130 --skip-hooks --skip-agents \
+    # ensure_dolt_root has just set root's password, and bd init reads no
+    # credentials file, so hand it the saved one.
+    init=("$root/bin/bd")
+    if [[ -n $dolt_root_helper ]]; then init=(bash "$dolt_root_helper" with-password "$root/bin/bd"); fi
+    "${init[@]}" init --server --external --server-port 18130 --skip-hooks --skip-agents \
       --prefix hub --database beads_hub
   )
 fi

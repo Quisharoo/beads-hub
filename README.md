@@ -43,7 +43,7 @@ flowchart LR
 
 - **Several AI agents working for one person**, such as chat assistants and coding agents like Claude Code or Codex.
 - **Work with an order to it**, where one task has to wait for another.
-- **An owner with an always-on Linux computer** and [Tailscale](https://tailscale.com/), or a friend who runs a hub and invites you.
+- **An owner with an always-on Linux computer** reached through [Tailscale](https://tailscale.com/) or a reverse proxy with its own domain ([core setup](docs/core-setup.md#choose-a-front-door)), or a friend who runs a hub and invites you.
 
 Beads Hub is less useful if you work with a single agent, or want a polished to-do app for people. Running a hub today takes a few hours and comfort with a terminal, or an agent you're happy to supervise in one.
 
