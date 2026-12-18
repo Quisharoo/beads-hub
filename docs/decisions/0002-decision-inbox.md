@@ -5,15 +5,20 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
 ## Decision
 
 - Anything only the owner can decide or do is a human gate on its bead.
-  `hub/inbox.js` opens one issue per open gate in the private `Quisharoo/inbox`
-  repo as the Quisharoo Agents app. GitHub notifies the named approvers assigned
-  to the issue. Each channel has one operator-configured list of individual
-  accounts. Roles and issue assignment confer no authority.
-- Any one listed approver can close a decision. The last comment by a listed
-  approver answers it. Without one, closing as completed accepts the
-  recommendation. The hub reopens issues closed by unlisted users. An authorized
-  answer resolves the gate, appends the decision to the blocked beads and labels
-  them `dispatch`, so work resumes with no further message.
+  `hub/inbox.js` sends each open gate through a decision channel. The first
+  channel, GitHub (`hub/inbox-github.js`), uses the Quisharoo Agents app to open
+  one issue per gate in the private `Quisharoo/inbox` repo. GitHub notifies the
+  named approvers assigned to the issue.
+- Each channel has one operator-configured list of individual accounts. Roles
+  and issue assignment confer no authority. The core checks who closed the gate
+  and whose replies count. It logs unauthorized closures and reopens the gate on
+  the channel. Every channel passes the same contract tests
+  (`hub/inbox-contract.js`).
+- Any listed approver can close a decision. The last comment by a listed
+  approver or a picked option on a channel with buttons answers it. Without
+  either, closing as completed accepts the recommendation. An authorized answer
+  resolves the gate, appends the decision to the blocked beads and labels them
+  `dispatch`, so work resumes with no further message.
 - A task with metadata `inbox_follow_up=external` already has an owner, such as
   a release train. Record only the issue link and closure time for that task.
   Its owner reads the current answer before acting, including comments added
@@ -48,6 +53,10 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
   going?" to learn something the inbox should have said.
 
 ## History
+
+- 2026-12-18 (hub-r37x2, hub-vq4wo, hub-sfgdz) The inbox became a channel
+  contract with GitHub as its first channel. The core checks who can answer
+  across all channels.
 
 - 2026-12-15 (hub-segw.26) Removed the phone alert fallback at the owner’s
   request. Missing inbox configuration now logs an error.

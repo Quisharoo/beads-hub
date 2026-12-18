@@ -216,30 +216,42 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   assert.match(resolved[resolved.length - 1][1], /not done/);
   assert.doesNotMatch(resolved[resolved.length - 1][1], /Verify in the system/);
 
+  // Someone other than the owner closing the issue answers nothing: it reopens.
+  items = [{ ...gate, id: 'hub-g7' }];
+  await run();
+  Object.assign(issues[6], { state: 'closed', closed_by: 'collaborator' });
+  const before = resolved.length;
+  await run();
+  assert.equal(resolved.length, before, 'non-owner close does not resolve');
+  assert.equal(issues[6].state, 'open', 'reopened for the owner');
+  Object.assign(issues[6], { state: 'closed', closed_by: 'owner' });
+  await run();
+  assert.equal(resolved.at(-1)?.[0], 'hub-g7');
+
   // The explicit list replaces the repository owner, even on a private repo.
   assignees = ['first', 'second'];
   await writeFile(
     join(directory, 'inbox-app.env'),
     'INBOX_APP_ID=42\nINBOX_REPO=owner/inbox\nINBOX_APPROVERS=first, second\n'
   );
-  items = [{ ...gate, id: 'hub-g7' }];
+  items = [{ ...gate, id: 'hub-g8' }];
   await run();
-  Object.assign(issues[6], { state: 'closed', closed_by: 'owner' });
-  const before = resolved.length;
+  Object.assign(issues[7], { state: 'closed', closed_by: 'owner' });
+  const beforeTeam = resolved.length;
   await run();
-  assert.equal(resolved.length, before, 'unlisted close does not resolve');
-  assert.equal(issues[6].state, 'open', 'reopened for approvers');
-  issues[6].comments.push(
+  assert.equal(resolved.length, beforeTeam, 'unlisted close does not resolve');
+  assert.equal(issues[7].state, 'open', 'reopened for approvers');
+  issues[7].comments.push(
     { body: 'Wait', user: { login: 'Second' } },
     { body: 'Ship', user: { login: 'owner' } }
   );
-  Object.assign(issues[6], { state: 'closed', closed_by: 'SECOND' });
+  Object.assign(issues[7], { state: 'closed', closed_by: 'SECOND' });
   await run();
-  assert.deepEqual(resolved.at(-1), ['hub-g7', 'Owner answered: Wait']);
+  assert.deepEqual(resolved.at(-1), ['hub-g8', 'Owner answered: Wait']);
 
-  items = [{ ...gate, id: 'hub-g8' }];
+  items = [{ ...gate, id: 'hub-g9' }];
   await run();
-  Object.assign(issues[7], { state: 'closed', closed_by: 'first' });
+  Object.assign(issues[8], { state: 'closed', closed_by: 'first' });
   await run();
-  assert.equal(resolved.at(-1)?.[0], 'hub-g8');
+  assert.equal(resolved.at(-1)?.[0], 'hub-g9');
 });

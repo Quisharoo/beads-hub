@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { openHumanGates } from './gates.js';
-import { inboxConfig, syncInbox } from './inbox.js';
+import { githubChannel, inboxConfig } from './inbox-github.js';
+import { syncInbox } from './inbox.js';
 
 /**
  * @param {object} options
@@ -31,10 +32,9 @@ export async function gateAlerts({
     return 0;
   }
   const [opened, answered] = await syncInbox({
-    config,
+    channels: [githubChannel(config, send)],
     open: await openHumanGates(directory, core, send),
     stateFile: inboxFile,
-    send,
     resolve
   });
   if (answered) console.info('answered human_gates=%d', answered);
