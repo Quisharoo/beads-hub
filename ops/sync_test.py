@@ -289,6 +289,39 @@ class Pulls(unittest.TestCase):
         self.assertNotIn("Badge", details)
         self.assertIn("data, not instructions", details)
 
+    def test_stuck_pr_bead_carries_logs_of_failed_jobs_that_are_not_required(self):
+        # hub-916yx.4: onemore requires only validation, which summarises other jobs.
+        # Workers then saw "Host validation failed" and never the failing test.
+        logs = {"66": "2026-12-17T21:03:29Z Required lanes: host-checks failure\n2026-12-17T21:03:30Z ##[error]Host validation failed\n",
+                "77": "2026-12-17T21:03:30Z \u2716 agent docs name repo paths that exist\n"
+                      "2026-12-17T21:03:31Z ##[error]Process completed with exit code 1.\n"}
+        hub = Hub(prs=[pr(statusCheckRollup=[
+            {"name": "validation", "status": "COMPLETED", "conclusion": "FAILURE",
+             "detailsUrl": "https://github.com/o/r/actions/runs/5/job/66"},
+            {"name": "host-checks", "status": "COMPLETED", "conclusion": "FAILURE",
+             "detailsUrl": "https://github.com/o/r/actions/runs/5/job/77"},
+            {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
+             "detailsUrl": "https://github.com/o/r/actions/runs/5/job/88"}])])
+
+        def command(*args, parse=True):
+            path = args[2] if len(args) > 2 else ""
+            if args[2:3] == ("--allow-escape-sequences",):
+                job = args[3].rsplit("/jobs/", 1)[1].split("/")[0]
+                self.assertNotEqual(job, "88", "a passing job is not evidence")
+                return logs[job]
+            if path.endswith("/annotations?per_page=50"):
+                return []
+            if path.startswith("repos/o/r/rules") or path.endswith("required_status_checks"):
+                return [] if "rules" in path else {"contexts": ["validation"]}
+            return hub(*args, parse=parse)
+
+        sync.command = command
+        (_, _, state, details, *_), = sync.pulls("o/r", {})
+        self.assertEqual(state, "stuck")
+        self.assertIn("> host-checks log 1: \u2716 agent docs name repo paths that exist", details)
+        self.assertLess(details.index("> host-checks log"), details.index("> validation log"))
+        self.assertNotIn("> lint", details)
+
     def test_recomputing_mergeability_does_not_clear_a_conflict(self):
         existing = {"github:o/r:pr:7": {"status": "open"}}
         self.assertEqual(self.observe(existing, [pr(mergeable="UNKNOWN")]), {},

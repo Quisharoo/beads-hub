@@ -44,6 +44,13 @@ require the owner go to the inbox.
   job waits for ops-sync (`awaiting_source`). Fresh failure releases the wait
   without refunding retries. Missing evidence leaves the task open. A green PR
   requires all required results. Merge alone cannot prove deployment.
+- A stuck-PR bead quotes the errors and log tail of every failed job, not only
+  the required ones, so a worker sees the failing lane behind a summary check.
+- For a conflicting PR the supervisor merges the PR's base into the worktree
+  without committing. The worker resolves the conflict markers and lists those
+  files. Publication commits the merge with the base's other changes and rejects
+  unresolved paths or leftover markers. A run that does not publish undoes the
+  merge.
 - Publication uses a conventional single-line subject. If a hook or push fails,
   inspect the linked recovery, preserved worktree and remote before retrying.
 - Work from a `sentry` or `betterstack` bead opens a draft PR plus an inbox

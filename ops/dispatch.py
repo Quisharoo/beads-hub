@@ -309,6 +309,7 @@ def repair_target(row, repo, *, before_push=False):
     ):
         raise ValueError("Outside repair scope")
     target = number, branch, pr["headRefOid"]
+    row["repair_base"] = pr["baseRefName"]
     if EXTERNAL_LABEL in {label.get("name") for label in pr.get("labels") or []}:
         row["external_pr"] = True
     if before_push:
@@ -353,6 +354,37 @@ def checkout(repo, ident, target=None):
     else:
         call("git", "worktree", "add", "--detach", str(root), sha, cwd=source)
     return root, sha
+
+
+def merge_base(repo, ident, root, number, base):
+    """A conflicting PR: merge its base without committing (hub-916yx.4).
+
+    The worker cannot run git, so conflicts it could resolve were reported as
+    needs:host. The supervisor merges; the worker edits the conflicted files and
+    publication commits the merge. Returns None when there is nothing to merge."""
+    if call("gh", "pr", "view", number, "-R", repo, "--json", "mergeable", "--jq", ".mergeable") != "CONFLICTING":
+        return None
+    fetched = "refs/dispatch/" + ident + "-base"
+    call("git", "fetch", "-q", "origin", "+refs/heads/" + base + ":" + fetched, cwd=root)
+    main = call("git", "rev-parse", fetched, cwd=root)
+    call("git", "update-ref", "-d", fetched, main, cwd=root)
+    merged = subprocess.run(["git", "merge", "--no-commit", "--no-ff", "--no-edit", main], cwd=root,
+                            capture_output=True, text=True, timeout=90, check=False)
+    if subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=root,
+                      capture_output=True, check=False).returncode:
+        if merged.returncode:
+            raise ValueError("Could not merge " + base)
+        return None
+    conflicted = sorted(set(call("git", "diff", "--name-only", "--diff-filter=U", cwd=root).splitlines()))
+    staged = sorted(set(call("git", "diff", "--cached", "--name-only", cwd=root).splitlines()) - set(conflicted))
+    return {"base": main, "conflicted": conflicted, "staged": staged}
+
+
+def abort_merge(root):
+    """Undo the supervisor's merge when the worker did not publish it."""
+    if not subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=root,
+                          capture_output=True, check=False).returncode:
+        call("git", "merge", "--abort", cwd=root)
 
 
 def publication_subject(row):
@@ -409,9 +441,10 @@ def previous_publication(repo, ident):
 
 def publish(row, repo, root, sha, report):
     files = report["files"]
+    merge = row.get("merge")
     if (
         not isinstance(files, list)
-        or not files
+        or (not files and not merge)
         or any(
             not isinstance(f, str)
             or not f
@@ -431,11 +464,19 @@ def publish(row, repo, root, sha, report):
     branch = target[1] if target else "dispatch/" + row["id"] + "-" + sha[:10]
     if not target and previous_publication(repo, row["id"]):
         raise ValueError("Publication appeared during worker run")
-    call("git", "--literal-pathspecs", "add", "--", *files, cwd=root)
-    if set(call("git", "diff", "--cached", "--name-only", cwd=root).splitlines()) != set(files):
+    if merge and not set(merge["conflicted"]) <= set(files):
+        raise ValueError("Unresolved merge conflicts")
+    if files:
+        call("git", "--literal-pathspecs", "add", "--", *files, cwd=root)
+    # A merge also stages what the base changed; only those paths may join the report.
+    expected = set(files) | set(merge["staged"] if merge else ())
+    if set(call("git", "diff", "--cached", "--name-only", cwd=root).splitlines()) != expected:
         raise ValueError("Staged changes differ from report")
+    if merge and call("git", "ls-files", "--unmerged", cwd=root):
+        raise ValueError("Unresolved merge conflicts")
+    # Also rejects leftover conflict markers.
     call("git", "diff", "--cached", "--check", cwd=root)
-    if changes(root, "--untracked-files=all").count("\n") + 1 != len(files):
+    if changes(root, "--untracked-files=all").count("\n") + 1 != len(expected):
         raise ValueError("Unreported changes")
     call("git", "commit", "-m", title, cwd=root)
     if target and repair_target(row, repo, before_push=True) is None:
@@ -530,6 +571,8 @@ def finish(row, repo, root, sha, report, workflow=None):
     note = report["summary"].strip()
     if not note:
         raise ValueError("Evidence required")
+    if row.get("merge") and action != "publish":
+        abort_merge(root)
     if action != "publish" and action != "blocked" and changes(root):
         return recover(row, "Unpublished changes: " + note)
     if action == "blocked" and report.get("needs") in ("host", "metrics", "media"):
@@ -733,6 +776,13 @@ def dispatch(row, default, workflows=None):
             ) + f"\nCheckout is PR {target[0]} head. publish updates this PR."
         try:
             root, sha = checkout(repo, ident, target)
+            if target and (merge := merge_base(repo, ident, root, target[0], row["repair_base"])):
+                row["merge"] = merge
+                row["notes"] = (row.get("notes") or "") + (
+                    f"\nThe supervisor merged {row['repair_base']} ({merge['base']}) into this checkout without "
+                    f"committing. Resolve every conflict marker in {json.dumps(merge['conflicted'])} and list those "
+                    "files in publish; the base's other changes are already staged and are committed with yours. "
+                    "If the merge alone settles the task, publish with \"files\": [].")
         except ValueError as exc:
             return recover(row, f"{exc}. Inspect the preserved checkout before resuming {ident}.")
         with (LOG / "dispatch.log").open("a") as log:
