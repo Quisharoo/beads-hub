@@ -8,7 +8,9 @@ import { syncInbox } from './inbox.js';
 
 /**
  * @typedef {object} Harness
- * @property {import('./inbox.js').DecisionChannel} channel
+ * @property {()=>import('./inbox.js').DecisionChannel} channel - A new channel
+ *   instance. The hub builds one per timer run, so anything a channel keeps
+ *   only in memory (an update offset, a button press) is gone by the next run.
  * @property {(ref:string, by:string, options?:{declined?:boolean})=>void} close - Someone answers on the platform.
  * @property {(ref:string, sender:string, text:string)=>void} reply
  * @property {(ref:string)=>boolean} isOpen - The ask is still in front of the owner.
@@ -34,7 +36,7 @@ export async function channelContract(make) {
   const directory = await mkdtemp(join(tmpdir(), 'inbox-contract-'));
   try {
     const h = await make();
-    const owner = h.channel.owner;
+    const owner = h.channel().owner;
     /** @type {[string,string,string][]} */
     const resolved = [];
     /** @type {{id:string,description?:string}[]} */
@@ -45,7 +47,8 @@ export async function channelContract(make) {
     const sync = async () => {
       const before = h.posted();
       const result = await syncInbox({
-        channels: [h.channel],
+        // A fresh instance every run: answers must survive a restart.
+        channels: [h.channel()],
         open,
         stateFile,
         resolve: async (id, reason, receipt) => {

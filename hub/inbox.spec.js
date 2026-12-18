@@ -18,7 +18,7 @@ function memoryHarness(owner) {
   const messages = [];
   const at = (/** @type {string} */ ref) => messages[Number(ref) - 1];
   return {
-    channel: {
+    channel: () => ({
       name: 'memory',
       owner,
       async open() {
@@ -38,7 +38,7 @@ function memoryHarness(owner) {
       async retire(/** @type {string} */ ref) {
         at(ref).open = false;
       }
-    },
+    }),
     /** @param {string} ref - @param {string} by @param {{declined?:boolean,choice?:string}} [o] */
     close(ref, by, o = {}) {
       const m = at(ref);
@@ -98,16 +98,14 @@ function githubHarness() {
       closed_by: issue.closed_by ? { login: issue.closed_by } : null
     });
   };
-  const channel = githubChannel(
-    {
-      appId: '42',
-      owner: 'owner',
-      repo: 'inbox',
-      assignee: 'Owner',
-      key: privateKey.export({ type: 'pkcs1', format: 'pem' }).toString()
-    },
-    send
-  );
+  const config = {
+    appId: '42',
+    owner: 'owner',
+    repo: 'inbox',
+    assignee: 'Owner',
+    key: privateKey.export({ type: 'pkcs1', format: 'pem' }).toString()
+  };
+  const channel = () => githubChannel(config, send);
   const at = (/** @type {string} */ ref) => issues[Number(ref) - 1];
   return {
     channel,
@@ -153,7 +151,7 @@ test('a picked option is the answer; the recommended pick reads as acceptance', 
   const reasons = [];
   const sync = (/** @type {{id:string,description:string}[]} */ open) =>
     syncInbox({
-      channels: [h.channel],
+      channels: [h.channel()],
       open,
       stateFile: join(directory, 'inbox.json'),
       resolve: async (_id, reason) => {
@@ -172,12 +170,12 @@ test('state from before channels existed still resolves through GitHub', async (
   const stateFile = join(directory, 'inbox.json');
   await writeFile(stateFile, JSON.stringify({ g1: 1 }));
   const h = githubHarness();
-  await h.channel.open('g1', undefined, 'Old ask');
+  await h.channel().open('g1', undefined, 'Old ask');
   h.close('1', 'owner');
   /** @type {string[]} */
   const ids = [];
   await syncInbox({
-    channels: [h.channel],
+    channels: [h.channel()],
     open: [{ id: 'g1', description: 'Old ask' }],
     stateFile,
     resolve: async (id) => {
