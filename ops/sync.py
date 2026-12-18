@@ -1044,8 +1044,15 @@ def reconcile(item, existing, apply):
     if bead:
         # A source that starts hitting more users raises its bead; nothing here lowers one.
         raise_to = ["--priority", urgency] if urgency and int(urgency) < int(bead.get("priority", 9)) else []
+        # A worker that could not read an older CI run's diagnostics marks needs:host,
+        # and dispatch then skips the bead. A fresh failure brings new evidence, so it
+        # goes back to dispatch; attempts stay counted, and two misses open recovery.
+        release = (["--remove-label", "needs:host"]
+                   if ref.startswith(("github:", "testflight:", "xcodecloud:")) and state not in CLEARED
+                   and bead["status"] == "open" and not bead.get("assignee")
+                   and "needs:host" in (bead.get("labels") or []) else [])
         command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
-                "--append-notes", note, *raise_to, "--json")
+                "--append-notes", note, *raise_to, *release, "--json")
     else:
         source = ref.split(":", 1)[0]
         area = {"vps-health": "ops", "sentry": "app", "github": "ci", "testflight": "ci", "xcodecloud": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
