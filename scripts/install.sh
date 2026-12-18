@@ -14,7 +14,7 @@ case "$mode" in
   wait|--no-wait|--dry-run) ;;
   *) echo 'Usage: install [--no-wait|--dry-run]' >&2; exit 2 ;;
 esac
-echo "HTTPS: $host:443, github.com:443 and release-assets.githubusercontent.com:443 (bd download). Owner approval and existing private clients: $host:10000 on Tailscale." >&2
+echo "HTTPS: $host:443, github.com:443 and release-assets.githubusercontent.com:443 (bd download). Owner approval and existing private clients: $host:10000OWNER_APPROVAL_PLACEHOLDER." >&2
 case ":$PATH:" in
   *":$bin:"*) ;;
   *) echo 'Add bdh to PATH: export PATH="$HOME/.local/bin:$PATH"' >&2 ;;

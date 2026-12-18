@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
 import { enrollment } from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
+import { approvalSteps } from './public.js';
 
 /** @import { TestContext } from 'node:test' */
 /** @import { Express } from 'express' */
@@ -236,4 +239,62 @@ test('Tailscale approval keeps no owner-key sign-in route', async (t) => {
     403,
     'Tailscale approval must keep refusing /admin off the private socket'
   );
+});
+
+const TAILSCALE_LINE =
+  'Owner approval and existing private clients: $host:10000 on Tailscale.';
+
+/**
+ * Serves the installer and the connector page wording for one enroll.json.
+ *
+ * @param {TestContext} t
+ * @param {unknown} config
+ */
+async function frontDoor(t, config) {
+  const directory = await mkdtemp(join(tmpdir(), 'front-door-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const enroll = enrollment(createGatewayApp(), directory, 'workspace', config);
+  const port = await start(t, enroll);
+  const portable = (await call(port, '/install/v2')).body;
+  const dry = spawnSync('bash', ['-c', portable, 'install', '--dry-run'], {
+    env: { ...process.env, HOME: directory, BEADS_HUB_HOST: host },
+    encoding: 'utf8'
+  });
+  assert.equal(dry.status, 0, dry.stderr);
+  return {
+    installers: [(await call(port, '/install')).body, portable],
+    output: dry.stdout + dry.stderr,
+    page: approvalSteps(enroll.approval.ownerKey)
+  };
+}
+
+test('an owner-key hub never tells the user to use Tailscale', async (t) => {
+  const { installers, output, page } = await frontDoor(t, {
+    host,
+    approval: 'owner-key',
+    owner_key_sha256: digest
+  });
+  for (const text of [...installers, output, page.open, page.here])
+    assert.doesNotMatch(
+      text,
+      /Tailscale/,
+      'Owner-key hubs name their own front door, not Tailscale (decision 0007)'
+    );
+  assert.match(
+    output,
+    new RegExp(
+      'Owner approval and existing private clients: ' + host + ':10000\\.'
+    )
+  );
+});
+
+test('a Tailscale hub keeps its Tailscale wording', async (t) => {
+  const { installers, output, page } = await frontDoor(t, { host, owner });
+  for (const installer of installers)
+    assert(installer.includes(TAILSCALE_LINE));
+  assert(output.includes(TAILSCALE_LINE.replace('$host', host)));
+  assert.deepEqual(page, {
+    open: 'Keep this tab open. On the owner’s phone, turn on Tailscale and open the Beads Hub alert or the private admin bookmark.',
+    here: 'If this is the owner’s Tailscale device'
+  });
 });

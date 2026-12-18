@@ -458,6 +458,25 @@ test('rejects a stale consumer before switching a prepared release', async (t) =
   );
 });
 
+test('refuses a prepared release pinned for another approval mode', async (t) => {
+  const { config, root, release, stub, prepared } = await preparedRelease(t);
+  await writeFile(join(prepared, 'installer.sha256'), 'a'.repeat(64));
+  await writeFile(join(prepared, 'installer.approval'), 'tailscale\n');
+  // The default jq stub echoes stdin; this read names the file instead.
+  await stub(
+    'jq',
+    'if [[ $1 == -r && $3 == */enroll.json ]]; then echo owner-key; else cat; fi'
+  );
+  await writeFile(
+    join(config, 'enroll.json'),
+    JSON.stringify({ host: 'hub.example.test', approval: 'owner-key' })
+  );
+  const result = await release();
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /approval changed since this release/);
+  await assert.rejects(stat(join(root, 'current')), { code: 'ENOENT' });
+});
+
 test('rechecks warehouse sync before activating a prepared release', async (t) => {
   const { root, release, stub } = await preparedRelease(t);
   await stub(

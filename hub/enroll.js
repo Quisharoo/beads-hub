@@ -64,6 +64,16 @@ const settings = z.union([
     owner_key_sha256: z.string().regex(/^[a-f0-9]{64}$/)
   })
 ]);
+/**
+ * The approval mode an enroll.json selects. The installer, the connector page
+ * and refresh-installer.js all read it from here.
+ *
+ * @param {unknown} config
+ * @returns {'tailscale'|'owner-key'}
+ */
+export function approvalMode(config) {
+  return settings.parse(config).approval ?? 'tailscale';
+}
 const SESSION = '__Host-beads-admin';
 const SESSION_MS = 12 * 3600000;
 const LOGIN_FAILURES = 5;
@@ -99,8 +109,15 @@ export async function clientRelease() {
   return hash.digest('hex');
 }
 
-/** @param {string} [host] */
-export async function renderInstaller(host = '${BEADS_HUB_HOST:-}') {
+/**
+ * @param {string} [host]
+ * @param {'tailscale'|'owner-key'} [approval] - Only a Tailscale hub tells
+ * the user that approval runs on Tailscale.
+ */
+export async function renderInstaller(
+  host = '${BEADS_HUB_HOST:-}',
+  approval = 'tailscale'
+) {
   const template = await readFile(new URL('install.sh', scripts), 'utf8');
   const binary = await readFile(new URL('install-binary.sh', scripts), 'utf8');
   const wrapper = (
@@ -116,6 +133,10 @@ export async function renderInstaller(host = '${BEADS_HUB_HOST:-}') {
     .replace('# CLIENT_DIGESTS', manifest.join('\n'))
     .replace('# INSTALL_WRAPPER', () => wrapper)
     .replace('HUB_HOST_PLACEHOLDER', host)
+    .replace(
+      'OWNER_APPROVAL_PLACEHOLDER',
+      approval === 'tailscale' ? ' on Tailscale' : ''
+    )
     .replace('# INSTALL_BINARY', () => binary);
 }
 
@@ -335,6 +356,7 @@ export function enrollment(
 ) {
   const parsed = settings.parse(config);
   const { host } = parsed;
+  const mode = parsed.approval ?? 'tailscale';
   const origin = 'https://' + host + ':10000';
   const signIn =
     'owner_key_sha256' in parsed ? ownerKey(parsed, now) : undefined;
@@ -350,7 +372,9 @@ export function enrollment(
   app.get(['/install', '/install/v2'], async (req, res) => {
     res
       .type('text')
-      .send(await renderInstaller(req.path === '/install' ? host : undefined));
+      .send(
+        await renderInstaller(req.path === '/install' ? host : undefined, mode)
+      );
   });
   app.get('/client/:file', async (req, res) => {
     const file = req.params.file;
@@ -408,6 +432,7 @@ export function enrollment(
   }
   /** @type {import('./public.js').Approval} */
   const approval = {
+    ownerKey: mode === 'owner-key',
     start(source, digest, space) {
       if (!Object.hasOwn(spaces, space)) return;
       const queued = enqueue({
