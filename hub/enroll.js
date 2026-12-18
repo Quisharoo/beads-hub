@@ -1,5 +1,10 @@
 import { execFile } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual
+} from 'node:crypto';
 import { lstat, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -39,10 +44,29 @@ export async function listenPrivate(app, directory) {
   return server.listen(path);
 }
 
-const settings = z.object({
-  host: z.string().regex(/^[a-z0-9][a-z0-9.-]+$/),
-  owner: z.string().min(1)
-});
+const hostName = z.string().regex(/^[a-z0-9][a-z0-9.-]+$/);
+/**
+ * How the owner proves who they are on /admin and /approve. `tailscale`, the
+ * default, trusts the Tailscale-User-Login header that only Serve can set on
+ * the private socket. `owner-key` asks for a key the owner holds, checked
+ * against its SHA-256 digest, so any TLS reverse proxy can front the page
+ * (decision 0007). It never reads the Tailscale header.
+ */
+const settings = z.union([
+  z.object({
+    host: hostName,
+    owner: z.string().min(1),
+    approval: z.literal('tailscale').optional()
+  }),
+  z.object({
+    host: hostName,
+    approval: z.literal('owner-key'),
+    owner_key_sha256: z.string().regex(/^[a-f0-9]{64}$/)
+  })
+]);
+const SESSION = '__Host-beads-admin';
+const SESSION_MS = 12 * 3600000;
+const LOGIN_FAILURES = 5;
 const scripts = new URL('../scripts/', import.meta.url);
 const assets = [
   'beads-attribution.py',
@@ -196,8 +220,100 @@ export async function renderJoin(host) {
 }
 
 /**
+ * Owner sign-in for hubs without Tailscale. The owner types a key whose
+ * SHA-256 digest is in enroll.json; the hub answers with a signed session
+ * cookie. Sessions are signed with a key made at start, so a restart (and a
+ * key rotation, which needs one) signs everyone out.
+ *
+ * @param {{owner_key_sha256: string}} config
+ * @param {()=>number} now
+ */
+export function ownerKey(config, now) {
+  const expected = Buffer.from(config.owner_key_sha256, 'hex');
+  const secret = randomBytes(32);
+  /** @type {Map<string,number[]>} */
+  const failures = new Map();
+  /** @param {string} expires */
+  function sign(expires) {
+    return createHmac('sha256', secret).update(expires).digest('base64url');
+  }
+  /** @param {import('express').Request} req */
+  function signedIn(req) {
+    for (const part of (req.get('cookie') ?? '').split(';')) {
+      const [name, value = ''] = part.trim().split('=');
+      if (name !== SESSION) continue;
+      const [expires, mac = ''] = value.split('.');
+      const given = Buffer.from(mac, 'base64url');
+      const want = Buffer.from(sign(expires), 'base64url');
+      if (
+        /^[0-9]+$/.test(expires) &&
+        Number(expires) > now() &&
+        given.length === want.length &&
+        timingSafeEqual(given, want)
+      )
+        return true;
+    }
+    return false;
+  }
+  /** @param {string|null} next */
+  function destination(next) {
+    return next && /^\/(admin|approve\/[a-f0-9]{32})$/.test(next)
+      ? next
+      : '/admin';
+  }
+  /**
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   * @param {string} origin
+   */
+  function login(req, res, origin) {
+    if (req.method === 'GET') {
+      const next = destination(
+        typeof req.query.next === 'string' ? req.query.next : null
+      );
+      return res
+        .type('html')
+        .send(
+          `${ownerHead}<h1>Beads Hub owner sign-in</h1><form method="post"><input type="hidden" name="next" value="${next}"><label>Owner key <input type="password" name="key" autocomplete="current-password" required></label><button>Sign in</button></form>`
+        );
+    }
+    if (req.method !== 'POST' || req.get('origin') !== origin)
+      return res.sendStatus(403);
+    const source = clientAddress(req);
+    const recent = (failures.get(source) ?? []).filter(
+      (at) => at > now() - 60000
+    );
+    if (recent.length >= LOGIN_FAILURES)
+      return res
+        .status(429)
+        .set('Retry-After', '60')
+        .send('Too many wrong keys. Wait a minute.');
+    const form = new URLSearchParams(res.locals.raw_body.toString('utf8'));
+    const given = createHash('sha256')
+      .update(form.get('key') ?? '')
+      .digest();
+    if (!timingSafeEqual(given, expected)) {
+      recent.push(now());
+      failures.set(source, recent);
+      if (failures.size > 4096)
+        failures.delete(failures.keys().next().value ?? '');
+      return res.status(403).send('Wrong owner key.');
+    }
+    failures.delete(source);
+    const expires = String(now() + SESSION_MS);
+    res.set(
+      'Set-Cookie',
+      `${SESSION}=${expires}.${sign(expires)}; Path=/; Max-Age=${SESSION_MS / 1000}; Secure; HttpOnly; SameSite=Strict`
+    );
+    return res.redirect(303, destination(form.get('next')));
+  }
+  return { signedIn, login };
+}
+
+/**
  * The public listener never mounts automation or the approval handler.
- * Only tailnet Serve may proxy the private listener.
+ * With Tailscale approval only Serve may proxy the private listener; with an
+ * owner key the documented proxy profile may (decision 0007).
  *
  * @param {Express} privateApp
  * @param {string} directory
@@ -217,8 +333,11 @@ export function enrollment(
   spaces = { work: workTools },
   custom = []
 ) {
-  const { host, owner } = settings.parse(config);
+  const parsed = settings.parse(config);
+  const { host } = parsed;
   const origin = 'https://' + host + ':10000';
+  const signIn =
+    'owner_key_sha256' in parsed ? ownerKey(parsed, now) : undefined;
   const app = createGatewayApp();
   app.locals.coreVersion = privateApp.locals.coreVersion;
   identityRoute(app, directory, project, custom);
@@ -379,9 +498,12 @@ export function enrollment(
     if ('url' in queued) return res.send(queued.url);
     return res.status(429).set('Retry-After', '60').send(queued.reason);
   });
-  privateApp.all(['/admin', '/approve/:id'], async (req, res) => {
-    // The TCP listener is still used for bearer-authorized automation.
-    if (!privateSockets.has(req.socket)) return res.sendStatus(403);
+  /**
+   * Headers every owner page sends.
+   *
+   * @param {import('express').Response} res
+   */
+  function ownerHeaders(res) {
     res.set({
       'Cache-Control': 'no-store',
       'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${ownerStyleHash}'; frame-ancestors 'none'; form-action 'self'`,
@@ -389,21 +511,64 @@ export function enrollment(
       // fails the origin check below. same-origin keeps the real origin.
       'Referrer-Policy': 'same-origin'
     });
-    // Serve rewrites Host on Unix backends and sets the original authority
-    // itself. Only trust this header on the private socket checked above.
+  }
+  /**
+   * The front door sets the original authority. Serve and the documented
+   * proxy profile both replace a client's own X-Forwarded-Host.
+   *
+   * @param {import('express').Request} req
+   */
+  function rightHost(req) {
     const authority = req.headersDistinct['x-forwarded-host'];
-    if (authority?.length !== 1 || authority[0] !== host + ':10000')
-      return res
-        .status(403)
-        .send(
-          'Wrong approval host. Open the original private link on Tailscale.'
+    return authority?.length === 1 && authority[0] === host + ':10000';
+  }
+  if (signIn)
+    privateApp.all('/admin/login', (req, res) => {
+      ownerHeaders(res);
+      if (!rightHost(req))
+        return res
+          .status(403)
+          .send('Wrong approval host. Open the original approval link.');
+      return signIn.login(req, res, origin);
+    });
+  privateApp.all(['/admin', '/approve/:id'], async (req, res) => {
+    if (signIn) {
+      // The owner key, not the transport, proves the owner here, so the
+      // proxy may reach the TCP listener. The Tailscale header is ignored.
+      ownerHeaders(res);
+      if (!rightHost(req))
+        return res
+          .status(403)
+          .send('Wrong approval host. Open the original approval link.');
+      if (!signIn.signedIn(req)) {
+        if (req.method !== 'GET') return res.sendStatus(403);
+        return res.redirect(
+          303,
+          '/admin/login?next=' + encodeURIComponent(req.path)
         );
-    if (req.get('tailscale-user-login') !== owner)
-      return res
-        .status(403)
-        .send(
-          'Owner identity required. Open this link on the owner’s signed-in Tailscale device.'
-        );
+      }
+    } else {
+      // The TCP listener is still used for bearer-authorized automation.
+      if (!privateSockets.has(req.socket)) return res.sendStatus(403);
+      ownerHeaders(res);
+      // Serve rewrites Host on Unix backends and sets the original authority
+      // itself. Only trust this header on the private socket checked above.
+      if (!rightHost(req))
+        return res
+          .status(403)
+          .send(
+            'Wrong approval host. Open the original private link on Tailscale.'
+          );
+      if (
+        req.get('tailscale-user-login') !==
+        /** @type {{owner:string}} */ (parsed).owner
+      )
+        return res
+          .status(403)
+          .send(
+            'Owner identity required. Open this link on the owner’s signed-in Tailscale device.'
+          );
+    }
     if (req.path === '/admin') {
       if (
         req.method !== 'GET' &&

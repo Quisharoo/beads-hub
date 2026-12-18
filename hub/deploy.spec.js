@@ -230,6 +230,49 @@ test('accepts every setting deploy.env.example documents', async (t) => {
   }
 });
 
+test('a proxy front door deploys without Tailscale only with owner-key approval', async (t) => {
+  const { config, deploy_config, release, stub } = await fixture(t);
+  await stub('tailscale', 'echo "tailscale: command not found" >&2; exit 127');
+  await stub(
+    'jq',
+    '[[ $1 == -e && $2 == \'.approval == "owner-key"\' ]] || exec cat\ngrep -q \'"approval": *"owner-key"\' "$3"'
+  );
+  const base = await readFile(deploy_config, 'utf8');
+
+  assert.equal((await release()).status, 127, 'Tailscale stays the default');
+
+  await writeFile(deploy_config, base + 'BEADS_FRONT_DOOR=funnel\n');
+  const unknown = await release();
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /BEADS_FRONT_DOOR to tailscale or proxy/);
+
+  await writeFile(deploy_config, base + 'BEADS_FRONT_DOOR=proxy\n');
+  assert.equal((await release()).status, 42);
+
+  const enroll = join(config, 'enroll.json');
+  await writeFile(
+    enroll,
+    JSON.stringify({ host: 'hub.example.test', owner: 'operator' })
+  );
+  const header = await release();
+  assert.equal(
+    header.status,
+    2,
+    'A proxy must never front approvals that trust the Tailscale header (decision 0007)'
+  );
+  assert.match(header.stderr, /requires "approval": "owner-key"/);
+
+  await writeFile(
+    enroll,
+    JSON.stringify(
+      { host: 'hub.example.test', approval: 'owner-key' },
+      null,
+      1
+    ).replace('":"', '": "')
+  );
+  assert.equal((await release()).status, 42);
+});
+
 test('refuses releases on a mismatched Tailscale node', async (t) => {
   const { release } = await fixture(t);
 
