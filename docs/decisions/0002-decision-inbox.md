@@ -5,12 +5,19 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
 ## Decision
 
 - Anything only the owner can decide or do is a human gate on its bead.
-  `hub/inbox.js` opens one issue per open gate in the private `Quisharoo/inbox`
-  repo, assigned to the owner, as the Quisharoo Agents app, so GitHub mobile
-  pushes it.
-- Closing a decision without a comment accepts the recommendation. A comment is
-  the answer. Either resolves the gate, appends the decision to the blocked
-  beads and labels them `dispatch`, so work resumes with no further message.
+  `hub/inbox.js` sends each open gate to the owner through a decision channel.
+  The inbox is that channel, whichever platform it runs on. The default, and the
+  only one today, is GitHub (`hub/inbox-github.js`): one issue per open gate in
+  the private `Quisharoo/inbox` repo, assigned to the owner, as the Quisharoo
+  Agents app, so GitHub mobile pushes it.
+- Only the owner answers. The core, not the channel, checks that whoever closed
+  or replied is the owner's identity on that channel. Anyone else's close is
+  undone and logged. Every channel passes the same contract tests
+  (`hub/inbox-contract.js`) before it can reach the owner.
+- Closing a decision without a comment accepts the recommendation. A comment, or
+  a picked option on a channel that has buttons, is the answer. Either resolves
+  the gate, appends the decision to the blocked beads and labels them
+  `dispatch`, so work resumes with no further message.
 - A task with metadata `inbox_follow_up=external` already has an owner, such as
   a release train. Record only the issue link and closure time for that task.
   Its owner reads the current answer before acting, including comments added
@@ -45,6 +52,11 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
   going?" to learn something the inbox should have said.
 
 ## History
+
+- 2026-12-18 (hub-r37x2, hub-vq4wo, hub-sfgdz) Answers count only from the
+  owner. The inbox became a channel contract with GitHub as its first channel,
+  so another platform can be added without a second decision on how decisions
+  reach the owner.
 
 - 2026-12-15 (hub-segw.26) Removed the phone alert fallback at the owner’s
   request. Missing inbox configuration now logs an error.
