@@ -1,11 +1,11 @@
 // Sync open human gates with the decision inbox. Polling recovers missed runs.
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { configuredChannels } from './channels.js';
 import { openHumanGates } from './gates.js';
-import { githubChannel, inboxConfig } from './inbox-github.js';
 import { syncInbox } from './inbox.js';
 
 /**
@@ -15,16 +15,23 @@ import { syncInbox } from './inbox.js';
  * @param {typeof fetch} [options.send]
  * @param {string} options.inboxFile - Gate id to inbox issue number.
  * @param {(id:string, reason:string, receipt:string)=>Promise<void>} [options.resolve]
+ * @param {Record<string, import('./channels.js').ChannelFactory>} [options.known] - Channel registry, for tests.
  */
 export async function gateAlerts({
   directory,
   core = 'http://127.0.0.1:18131',
   send = fetch,
   inboxFile,
-  resolve
+  resolve,
+  known
 }) {
-  const config = await inboxConfig(directory);
-  if (!config) {
+  const channels = await configuredChannels({
+    directory,
+    stateDir: join(dirname(inboxFile), 'channels'),
+    send,
+    known
+  });
+  if (!channels.length) {
     console.error(
       'Decision inbox requires inbox-app.env and inbox-app.pem in %s',
       directory
@@ -32,7 +39,7 @@ export async function gateAlerts({
     return 0;
   }
   const [opened, answered] = await syncInbox({
-    channels: [githubChannel(config, send)],
+    channels,
     open: await openHumanGates(directory, core, send),
     stateFile: inboxFile,
     resolve

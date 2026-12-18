@@ -9,8 +9,8 @@ import { syncInbox } from './inbox.js';
 /**
  * @typedef {object} Harness
  * @property {()=>import('./inbox.js').DecisionChannel} channel - A new channel
- *   instance. The hub builds one per timer run, so anything a channel keeps
- *   only in memory (an update offset, a button press) is gone by the next run.
+ * instance. The hub builds one per timer run, so anything a channel keeps
+ * only in memory (an update offset, a button press) is gone by the next run.
  * @property {(ref:string, by:string, options?:{declined?:boolean})=>void} close - Someone answers on the platform.
  * @property {(ref:string, sender:string, text:string)=>void} reply
  * @property {(ref:string)=>boolean} isOpen - The ask is still in front of the owner.

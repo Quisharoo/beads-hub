@@ -696,6 +696,26 @@ It polls instead of following `events:watch` because the events journal is off,
 and enabling it adds a journal write to every mutation. Revisit if: something
 else needs the journal.
 
+## Choose decision channels
+
+Decisions reach approvers through the channels named in
+`~/.config/beads-hub/channels.json` (mode 600):
+
+```json
+{ "decisions": ["github"] }
+```
+
+The first channel posts new decisions. A channel later in the list keeps
+answering decisions it already posted, so you can switch channels without losing
+open asks. Without the file the hub uses GitHub when `inbox-app.env` and
+`inbox-app.pem` exist, as before. A listed channel that is unknown, or whose own
+configuration is missing, stops the run with an error naming it. Each channel
+keeps durable state under `~/.local/state/beads-hub/channels/<name>/`.
+
+GitHub is the only channel today. To add one, implement `DecisionChannel` in
+`hub/inbox.js`, register it in `hub/channels.js` and pass `channelContract` from
+`hub/inbox-contract.js`.
+
 ## Wake an agent for its handoffs
 
 `beads-hub-handoff-wake.timer` checks every minute for open, unclaimed beads
