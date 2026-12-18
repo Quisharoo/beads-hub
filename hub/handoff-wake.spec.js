@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { RESEND_MS, handoffWake } from './handoff-wake.js';
+
+/** @param {import('node:test').TestContext} t */
+async function setup(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'handoff-wake-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, 'gateway-token'), 'token\n');
+  return { directory, stateFile: join(directory, 'state', 'wake.json') };
+}
+
+test('without config it logs and contacts nothing', async (t) => {
+  const { directory, stateFile } = await setup(t);
+  const sent = await handoffWake({
+    directory,
+    stateFile,
+    send: () => assert.fail('no request expected')
+  });
+  assert.equal(sent, 0);
+});
+
+test('wakes once per unclaimed handoff, resends after an hour, retries a failed webhook', async (t) => {
+  const { directory, stateFile } = await setup(t);
+  await writeFile(
+    join(directory, 'handoff-wake.json'),
+    JSON.stringify({
+      targets: [{ label: 'handoff-grokbot', url: 'https://bot.test/wake' }]
+    })
+  );
+  let items = [
+    { id: 'a', status: 'open', assignee: null },
+    { id: 'b', status: 'open', assignee: 'grokbot/shell/1' },
+    { id: 'c', status: 'in_progress', assignee: 'grokbot/shell/1' }
+  ];
+  /** @type {string[][]} */
+  const posts = [];
+  let hookStatus = 200;
+  let clock = 0;
+  /** @type {typeof fetch} */
+  const send = async (url, init) => {
+    const u = String(url);
+    if (u.startsWith('http://127.0.0.1')) {
+      assert.match(u, /label=handoff-grokbot/);
+      assert.match(u, /status=open/);
+      return Response.json({ has_more: false, items });
+    }
+    assert.equal(u, 'https://bot.test/wake');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.label, 'handoff-grokbot');
+    posts.push(body.ids);
+    return new Response(null, { status: hookStatus });
+  };
+  const run = () =>
+    handoffWake({ directory, stateFile, send, now: () => clock });
+
+  assert.equal(await run(), 1);
+  assert.deepEqual(posts, [['a']]);
+
+  clock = RESEND_MS - 1;
+  assert.equal(await run(), 0, 'no repeat within the hour');
+
+  items.push({ id: 'd', status: 'open', assignee: null });
+  hookStatus = 503;
+  assert.equal(await run(), 0);
+  assert.deepEqual(posts.at(-1), ['d']);
+
+  hookStatus = 200;
+  assert.equal(await run(), 1, 'failed webhook retried next run');
+  assert.deepEqual(posts.at(-1), ['d']);
+
+  clock = RESEND_MS;
+  assert.equal(await run(), 1, 'a still unclaimed after an hour');
+  assert.deepEqual(posts.at(-1), ['a']);
+
+  items = items.filter((i) => i.id !== 'a');
+  const state = JSON.parse(await readFile(stateFile, 'utf8'));
+  assert.ok('a' in state);
+  await run();
+  assert.ok(!('a' in JSON.parse(await readFile(stateFile, 'utf8'))));
+});
+
+test('rejects a non-https webhook', async (t) => {
+  const { directory, stateFile } = await setup(t);
+  await writeFile(
+    join(directory, 'handoff-wake.json'),
+    JSON.stringify({
+      targets: [{ label: 'handoff-grokbot', url: 'http://bot.test/wake' }]
+    })
+  );
+  await assert.rejects(handoffWake({ directory, stateFile, send: fetch }));
+});

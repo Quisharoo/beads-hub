@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for unclaimed agent handoffs
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
