@@ -696,12 +696,17 @@ test('a first deploy initializes the workspace as Dolt root with the saved passw
     'curl',
     '[[ " $* " == *" --config - "* ]] && cat >/dev/null\n[[ " $* " == *" -w "* ]] && echo 401\nexit 0'
   );
-  // Deploy waits for Dolt's port before using it.
+  // Deploy waits for something to accept on Dolt's port. Release preparation
+  // runs these tests on the hub itself, where the real Dolt already does.
   const dolt = createServer((socket) => socket.end());
-  await new Promise((resolve, reject) =>
-    dolt.once('error', reject).listen(18130, '127.0.0.1', () => resolve(null))
+  const listening = await new Promise((resolve, reject) =>
+    dolt
+      .once('error', (/** @type {NodeJS.ErrnoException} */ error) =>
+        error.code === 'EADDRINUSE' ? resolve(false) : reject(error)
+      )
+      .listen(18130, '127.0.0.1', () => resolve(true))
   );
-  t.after(() => dolt.close());
+  if (listening) t.after(() => dolt.close());
   await mkdir(join(prepared, 'hub'));
   await writeFile(
     join(prepared, 'hub/dolt-root.sh'),
