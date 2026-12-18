@@ -1,11 +1,10 @@
-// GitHub decision channel: each gate is an issue in a private repo, assigned to
-// the owner and opened by a GitHub App so GitHub mobile pushes it. Closing the
-// issue is the answer; the owner's last comment, if any, is the reply.
+// The GitHub App assigns one private issue per gate to the named approvers.
 import { createSign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { renderGate } from './human-gate.js';
+import { inboxApprovers } from './inbox-approvers.js';
 
 const api = 'https://api.github.com';
 
@@ -43,7 +42,10 @@ export async function inboxConfig(directory) {
     appId: parsed.INBOX_APP_ID,
     owner,
     repo,
-    assignee: values.INBOX_ASSIGNEE || owner,
+    approvers: inboxApprovers(
+      values.INBOX_ASSIGNEE || owner,
+      values.INBOX_APPROVERS
+    ),
     key
   };
 }
@@ -135,7 +137,7 @@ export function githubChannel(config, send = fetch) {
     );
   return {
     name: 'github',
-    owner: config.assignee,
+    approvers: config.approvers,
     async open(id, ask, legacy) {
       const { title, body } = ask
         ? renderGate(id, ask)
@@ -146,11 +148,12 @@ export function githubChannel(config, send = fetch) {
               `\n\n---\nClose this issue with no comment to accept the recommendation. ` +
               `To answer differently, comment first, then close. Beads gate: \`${id}\`.`
           };
-      const issue = z
-        .object({ number: z.number() })
-        .parse(
-          await call('POST', '', { title, body, assignees: [config.assignee] })
-        );
+      const created = await call('POST', '', {
+        title,
+        body,
+        assignees: config.approvers.assignees
+      });
+      const issue = z.object({ number: z.number() }).parse(created);
       return String(issue.number);
     },
     async read(ref) {

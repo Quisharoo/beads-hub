@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { inboxApprovers } from './inbox-approvers.js';
 import { channelContract } from './inbox-contract.js';
 import { githubChannel } from './inbox-github.js';
 import { syncInbox } from './inbox.js';
@@ -20,7 +21,7 @@ function memoryHarness(owner) {
   return {
     channel: () => ({
       name: 'memory',
-      owner,
+      approvers: inboxApprovers(owner),
       async open() {
         messages.push({
           open: true,
@@ -102,7 +103,7 @@ function githubHarness() {
     appId: '42',
     owner: 'owner',
     repo: 'inbox',
-    assignee: 'Owner',
+    approvers: inboxApprovers('Owner'),
     key: privateKey.export({ type: 'pkcs1', format: 'pem' }).toString()
   };
   const channel = () => githubChannel(config, send);

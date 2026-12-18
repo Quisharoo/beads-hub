@@ -30,13 +30,13 @@ const decision = JSON.stringify({
 });
 
 /**
- * @param {() => Promise<Harness>} make - A fresh harness; its channel's owner is the owner.
+ * @param {() => Promise<Harness>} make - A fresh harness; 'owner' is a listed approver.
  */
 export async function channelContract(make) {
   const directory = await mkdtemp(join(tmpdir(), 'inbox-contract-'));
   try {
     const h = await make();
-    const owner = h.channel().owner;
+    const owner = 'owner';
     /** @type {[string,string,string][]} */
     const resolved = [];
     /** @type {{id:string,description?:string}[]} */

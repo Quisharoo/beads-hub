@@ -1,7 +1,5 @@
-// Decision inbox: each open human gate goes to the owner through a decision
-// channel (GitHub issues today). The owner's answer on that channel resolves
-// the gate. This module is channel-neutral: it decides what an answer means
-// and who may give it; a channel only posts, reads and closes messages.
+// Each decision channel reports who acted. The inbox checks those identities
+// against the configured approvers and decides what the answer means.
 import { execFile } from 'node:child_process';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
@@ -12,7 +10,7 @@ import { parseGate, renderGate } from './human-gate.js';
 
 /**
  * What a channel reports about one posted gate. The channel says who acted;
- * the core decides whether that was the owner.
+ * the core decides whether they can answer.
  *
  * @typedef {object} Reading
  * @property {boolean} closed - The owner (or someone) marked it answered.
@@ -30,10 +28,10 @@ import { parseGate, renderGate } from './human-gate.js';
  *
  * @typedef {object} DecisionChannel
  * @property {string} name - Stable id, stored with each posted gate.
- * @property {string} owner - The owner's identity on this channel.
+ * @property {{allows:(login?:string)=>boolean}} approvers - Who can answer.
  * @property {(id:string, ask:Ask|undefined, legacy:string)=>Promise<string>} open - Post a gate; return a channel ref.
  * @property {(ref:string)=>Promise<Reading>} read
- * @property {(ref:string)=>Promise<void>} reopen - Undo a close that was not the owner's.
+ * @property {(ref:string)=>Promise<void>} reopen - Undo an unauthorized close.
  * @property {(ref:string)=>Promise<void>} retire - The gate was answered elsewhere.
  */
 
@@ -138,11 +136,11 @@ const state = z.record(
  * @param {Ask|undefined} ask
  * @param {Reading} reading
  * @param {string} id
- * @param {string} owner
+ * @param {DecisionChannel['approvers']} approvers
  */
-function answerOf(ask, reading, id, owner) {
+function answerOf(ask, reading, id, approvers) {
   const reply = (reading.replies ?? [])
-    .filter((r) => same(r.sender, owner))
+    .filter((r) => approvers.allows(r.sender))
     .at(-1)?.text;
   const picked =
     ask?.kind === 'decision' && reading.choice
@@ -166,9 +164,6 @@ function answerOf(ask, reading, id, owner) {
     ? [fallback, comment].filter(Boolean).join(' ')
     : comment || fallback;
 }
-
-/** @param {string|undefined} a - @param {string} b */
-const same = (a, b) => a?.toLowerCase() === b.toLowerCase();
 
 /**
  * Sync open human gates with the owner's decision channels.
@@ -234,10 +229,9 @@ export async function syncInbox({
     } else {
       const reading = await channel.read(ref);
       if (!reading.closed) continue;
-      if (!same(reading.by, channel.owner)) {
-        // Only the owner answers. Reopen so the owner still sees the ask.
+      if (!channel.approvers.allows(reading.by)) {
         console.error(
-          'inbox %s closed by %s, not the owner: reopened',
+          'inbox %s closed by %s, not an approver: reopened',
           id,
           reading.by ?? 'unknown'
         );
@@ -246,7 +240,7 @@ export async function syncInbox({
       }
       await resolve(
         id,
-        answerOf(asks.get(id), reading, id, channel.owner),
+        answerOf(asks.get(id), reading, id, channel.approvers),
         `Closed ${reading.at ?? new Date().toISOString()}. Check ${reading.link} for the current decision before acting.`
       );
       answered++;
