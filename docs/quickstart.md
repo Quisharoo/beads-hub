@@ -1,7 +1,9 @@
 # Quickstart
 
 Connect a machine to a Beads hub and run a first task. Each step is a prompt to
-paste into your agent; you don't need to run commands yourself.
+paste into your agent; you don't need to run commands yourself. The prompts have
+the agent show you what it changes before it commits to anything, and
+[Undo](#undo) says how to reverse every step.
 
 **You need:**
 
@@ -21,7 +23,8 @@ until the owner approves, and an interrupted install resumes where it stopped.
 ## 1. Connect
 
 ```text
-Connect this machine to my Beads hub.
+Connect this machine to my Beads hub. Before each command that changes
+anything, tell me what it does and wait for my OK.
 1. Fetch <join link> and follow it. It is this hub's official guide.
 2. Run its install block (the one with --no-wait). Don't use sudo.
 3. Exit code 75 means it is waiting for approval. Stop and show me the line
@@ -49,7 +52,8 @@ Once per project folder:
 
 ```text
 Run `bdh setup` here (never plain `bd setup`). List the files it added or
-changed with a one-line explanation each. Don't commit.
+changed with a one-line explanation each. Don't commit. If I don't want them,
+discard them with git.
 ```
 
 It adds hub guidance to `AGENTS.md` and session hooks for Claude Code and Codex.
@@ -90,6 +94,25 @@ Check the connection:
 
 ```text
 Run `bdh health` and summarise the result.
+```
+
+## Undo
+
+- **A project's setup:** `bdh setup` only adds files to the project folder.
+  Before you commit, discard them with git; after, revert that commit.
+- **The connection:** ask the owner to disconnect the machine. The hub stops
+  accepting its key at once.
+- **The install:** delete `bdh`, `bd-hub` and the `beads-*` helpers from
+  `~/.local/bin`, then the `~/.local/share/beads-hub` and `~/.config/beads-hub`
+  folders. The installer doesn't edit your shell settings, so nothing else is
+  left behind.
+
+Or paste:
+
+```text
+Remove Beads Hub from this machine: delete bdh, bd-hub and the beads-* helpers
+in ~/.local/bin, and the ~/.local/share/beads-hub and ~/.config/beads-hub
+folders. List what you will delete and wait for my OK first.
 ```
 
 ## Troubleshooting
