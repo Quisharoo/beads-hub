@@ -828,7 +828,22 @@ later is sent again, and a failed webhook is retried on the next run. Configure
 }
 ```
 
-Without it the timer logs once per run and sends nothing. Check
+An agent without a webhook, such as one on a laptop, can name a decision channel
+instead of a URL. The hub then messages you through that channel with each
+bead's id and title, and you start the agent:
+
+```json
+{ "targets": [{ "label": "handoff-example", "channel": "telegram" }] }
+```
+
+The message is plain text with no buttons. Replying to it answers nothing, and
+it never resolves a gate. It resends and retries on the same schedule as a
+webhook. Only `telegram` can send these notices, using `telegram.env` from
+[Choose decision channels](#choose-decision-channels). A target whose channel is
+unknown or not configured is logged and skipped, and the other targets still
+run.
+
+Without `handoff-wake.json` the timer logs once per run and sends nothing. Check
 `journalctl --user -u beads-hub-handoff-wake`.
 
 ## Approve on a phone

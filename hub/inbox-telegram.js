@@ -333,6 +333,10 @@ export function telegramChannel(config, stateDir, send = fetch) {
       delete s.readings[ref];
       await save(s);
       if (wasOpen) await settle(ref, 'Answered elsewhere. Nothing to do here.');
+    },
+    async notify(text) {
+      // No buttons and nothing recorded: a reply to it answers nothing.
+      await bot('sendMessage', { chat_id: config.chat, text });
     }
   };
 }
