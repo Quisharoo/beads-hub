@@ -6,11 +6,14 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
 
 - Anything only the owner can decide or do is a human gate on its bead.
   `hub/inbox.js` opens one issue per open gate in the private `Quisharoo/inbox`
-  repo, assigned to the owner, as the Quisharoo Agents app, so GitHub mobile
-  pushes it.
-- Closing a decision without a comment accepts the recommendation. A comment is
-  the answer. Either resolves the gate, appends the decision to the blocked
-  beads and labels them `dispatch`, so work resumes with no further message.
+  repo as the Quisharoo Agents app. GitHub notifies the named approvers assigned
+  to the issue. Each channel has one operator-configured list of individual
+  accounts. Roles and issue assignment confer no authority.
+- Any one listed approver can close a decision. The last comment by a listed
+  approver answers it. Without one, closing as completed accepts the
+  recommendation. The hub reopens issues closed by unlisted users. An authorized
+  answer resolves the gate, appends the decision to the blocked beads and labels
+  them `dispatch`, so work resumes with no further message.
 - A task with metadata `inbox_follow_up=external` already has an owner, such as
   a release train. Record only the issue link and closure time for that task.
   Its owner reads the current answer before acting, including comments added
@@ -48,3 +51,6 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
 
 - 2026-12-15 (hub-segw.26) Removed the phone alert fallback at the owner’s
   request. Missing inbox configuration now logs an error.
+- 2026-12-18 (hub-8of83, inbox hub-ba8la) The owner accepted named approvers for
+  teams. The original single recipient kept one person's queue simple. Teams
+  keep one inbox and can share responsibility. Area routing is deferred.
