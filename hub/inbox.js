@@ -1,5 +1,5 @@
-// Decision inbox: each open human gate becomes a GitHub issue assigned to the
-// owner, opened by a GitHub App so the owner is notified. Closing the issue
+// Decision inbox: each open human gate becomes a GitHub issue assigned to named
+// approvers by a GitHub App. Closing the issue
 // reports task completion or answers a decision.
 import { execFile } from 'node:child_process';
 import { createSign } from 'node:crypto';
@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { parseGate, renderGate } from './human-gate.js';
+import { inboxApprovers } from './inbox-approvers.js';
 
 const api = 'https://api.github.com';
 const accepted =
@@ -52,7 +53,10 @@ export async function inboxConfig(directory) {
     appId: parsed.INBOX_APP_ID,
     owner,
     repo,
-    assignee: values.INBOX_ASSIGNEE || owner,
+    approvers: inboxApprovers(
+      values.INBOX_ASSIGNEE || owner,
+      values.INBOX_APPROVERS
+    ),
     key
   };
 }
@@ -263,16 +267,13 @@ export async function syncInbox({
       await github(send, 'POST', path, auth, {
         title,
         body,
-        assignees: [config.assignee]
+        assignees: config.approvers.assignees
       })
     );
     issues[gate.id] = issue.number;
     opened++;
     await save();
   }
-  /** @param {string} [login] */
-  const isOwner = (login) =>
-    login?.toLowerCase() === config.assignee.toLowerCase();
   const openIds = new Set(open.map((gate) => gate.id));
   for (const [id, number] of Object.entries(issues)) {
     const issue = z
@@ -290,10 +291,12 @@ export async function syncInbox({
           state: 'closed',
           state_reason: 'completed'
         });
-    } else if (issue.state === 'closed' && !isOwner(issue.closed_by?.login)) {
-      // Only the owner answers. Reopen so the owner still sees the ask.
+    } else if (
+      issue.state === 'closed' &&
+      !config.approvers.allows(issue.closed_by?.login)
+    ) {
       console.error(
-        'inbox %s closed by %s, not the owner: reopened',
+        'inbox %s closed by %s, not an approver: reopened',
         id,
         issue.closed_by?.login ?? 'unknown'
       );
@@ -315,7 +318,7 @@ export async function syncInbox({
           )
         );
       const answer = comments
-        .filter((c) => isOwner(c.user.login))
+        .filter((c) => config.approvers.allows(c.user.login))
         .at(-1)
         ?.body.trim();
       const ask = asks.get(id);
