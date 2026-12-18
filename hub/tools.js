@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
+import { parseGate } from './human-gate.js';
 import { loadPolicy, refusal } from './policy.js';
 
 /** @import { CallToolResult } from '@modelcontextprotocol/sdk/types.js' */
@@ -16,6 +17,9 @@ const PRIORITY = z.number().int().min(0).max(4);
 const LABEL = z.string().regex(/^[a-z\d][\w:.-]{0,63}$/i);
 const STATUS = z.enum(['open', 'in_progress', 'blocked', 'closed']);
 const ISSUE_TYPE = z.enum(['task', 'bug', 'feature', 'epic', 'chore']);
+// A gate reason as JSON text or the object itself. parseGate checks the shape,
+// so the assistant gets its message rather than a generic schema error.
+const GATE_REASON = z.union([z.string(), z.record(z.string(), z.unknown())]);
 
 /** @typedef {{method: string, path: string, params?: Record<string, string | number | undefined>, body?: object}} CoreRequest */
 /** @typedef {(name: string, actor: string, request: CoreRequest) => Promise<unknown>} Gateway */
@@ -44,14 +48,22 @@ export function createGateway(tokenFile, project_id, port, policyFile) {
     throw new Error('Beads project ID is required');
   }
   return async (name, actor, { method, path, params, body }) => {
-    if (policyFile && method === 'POST' && path === '/issues') {
+    // The policy's operation for each write a tool sends: a label edit is an
+    // issues.update, so dispatch labels stay with dispatch_actors (policy.js).
+    const operation =
+      method === 'POST' && path === '/issues'
+        ? 'issues.create'
+        : method === 'PATCH' && /^\/issues\/[^/]+$/.test(path)
+          ? 'issues.update'
+          : undefined;
+    if (policyFile && operation) {
       const policy = await loadPolicy(policyFile).catch(() => {
         throw new ToolError(
           'The hub write policy is invalid. The hub owner must fix policy.json.',
           503
         );
       });
-      const reason = refusal(policy, 'issues.create', body, actor);
+      const reason = refusal(policy, operation, body, actor);
       if (reason) throw new ToolError(reason, 400);
     }
     const url = new URL(base + '/v0/beads' + path);
@@ -120,7 +132,7 @@ function tool(description, shape, buildRequest) {
      * @param {string} actor
      * @param {unknown} input
      */
-    execute(gateway, name, actor, input) {
+    async execute(gateway, name, actor, input) {
       return gateway(name, actor, buildRequest(schema.parse(input), actor));
     }
   };
@@ -237,6 +249,65 @@ const TOOLS = Object.freeze({
       path: '/dependencies:remove',
       body: { actor, issue_id: id, depends_on_id: depends_on }
     })
+  ),
+  gate: tool(
+    'Ask the owner something only they can answer, as a human gate that blocks an issue until they close it (bdh gate create --type=human). ' +
+      'reason is a decision: {"kind":"decision","authority":"taste|voice|money|irreversible_risk|permission","question":"<one plain sentence>","why":"<one or two sentences>","you_do":"nothing, just decide" or ["<step>"],"options":[{"label":"<a>","outcome":"<what happens>","recommended":true},{"label":"<b>","outcome":"<what happens>"}],"details":["<links, ids>"]}, ' +
+      'or a task: {"kind":"task","what":"<one plain sentence>","when_where":"<when and where>","steps":["<step>"],"done_when":"<check>","details":["<links, ids>"]}. ' +
+      'Mark exactly one option recommended. Keep links and bead IDs in details.',
+    { blocks: ID, reason: GATE_REASON },
+    ({ blocks, reason }, actor) => {
+      const description =
+        'Ad-hoc gate blocking ' +
+        blocks +
+        '\n\nReason: ' +
+        (typeof reason === 'string' ? reason : JSON.stringify(reason));
+      // Every space checks the gate, not only one whose policy.json is on.
+      const { error } = parseGate(description);
+      if (error)
+        throw new ToolError(
+          'Principle 5. Give the owner a complete human gate. ' + error,
+          400
+        );
+      return {
+        method: 'POST',
+        path: '/issues',
+        body: {
+          title: 'Gate: human',
+          description,
+          issue_type: 'gate',
+          await_type: 'human',
+          priority: 2,
+          actor,
+          owner: actor,
+          dependencies: [{ target_id: blocks, type: 'blocks', reverse: true }]
+        }
+      };
+    }
+  ),
+  label: tool(
+    'Add or remove labels on an issue, such as handoff-<agent> to hand it to another agent. Removal wins over addition.',
+    {
+      id: ID,
+      add: z.array(LABEL).max(20).optional(),
+      remove: z.array(LABEL).max(20).optional()
+    },
+    ({ id, add, remove }, actor) => {
+      if (!add?.length && !remove?.length) {
+        throw new ToolError('Provide labels to add or remove.', 400);
+      }
+      return {
+        method: 'PATCH',
+        path: `/issues/${id}`,
+        body: {
+          actor,
+          patch: {
+            ...(add?.length ? { add_labels: add } : {}),
+            ...(remove?.length ? { remove_labels: remove } : {})
+          }
+        }
+      };
+    }
   )
 });
 

@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createAutomationApp, mountTasks } from './automation.js';
+import { LOOPBACK, createGatewayServer } from './http.js';
+import { parseGate } from './human-gate.js';
+import { ToolError, createGateway, invokeTool } from './tools.js';
+
+const decision = {
+  kind: 'decision',
+  authority: 'money',
+  question: 'Renew the plan?',
+  why: 'Access ends tomorrow.',
+  you_do: 'nothing, just decide',
+  options: [
+    { label: 'Stop', outcome: 'Access ends.', recommended: true },
+    { label: 'Renew', outcome: 'We pay for a year.' }
+  ]
+};
+const task = {
+  kind: 'task',
+  what: 'Sign in to the store.',
+  when_where: 'On your laptop, about 2 minutes',
+  steps: ['Open Settings.', 'Choose Sign in.'],
+  done_when: 'Your name appears.'
+};
+
+/**
+ * A fake core that records each request and answers with an id.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {string} [policyJson] - Written to policy.json when given.
+ */
+async function core(t, policyJson) {
+  const directory = await mkdtemp(join(tmpdir(), 'tools-'));
+  /** @type {{method?: string, url?: string, body: Record<string, any>}[]} */
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    let text = '';
+    for await (const chunk of request) text += chunk;
+    requests.push({
+      method: request.method,
+      url: request.url,
+      body: JSON.parse(text)
+    });
+    response.setHeader('content-type', 'application/json');
+    response.end('{"id":"hub-g1"}');
+  }).listen(0, '127.0.0.1');
+  t.after(async () => {
+    server.close();
+    await rm(directory, { force: true, recursive: true });
+  });
+  await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  await writeFile(join(directory, 'token'), 'internal');
+  let policy;
+  if (policyJson !== undefined) {
+    policy = join(directory, 'policy.json');
+    await writeFile(policy, policyJson);
+  }
+  const gateway = createGateway(
+    join(directory, 'token'),
+    'workspace',
+    address.port,
+    policy
+  );
+  return { gateway, requests };
+}
+
+test('gate creates a typed human gate blocking the issue, as the actor', async (t) => {
+  const { gateway, requests } = await core(t, '{"projects":["repo:*"]}');
+  for (const reason of [decision, JSON.stringify(task)])
+    assert.deepEqual(
+      await invokeTool(gateway, 'gate', 'claude-app', {
+        blocks: 'hub-x',
+        reason
+      }),
+      { id: 'hub-g1' }
+    );
+  assert.equal(requests.length, 2);
+  const [first] = requests;
+  assert.equal(first.method, 'POST');
+  assert.equal(first.url, '/v0/beads/issues');
+  assert.equal(first.body.issue_type, 'gate');
+  assert.equal(first.body.await_type, 'human');
+  assert.deepEqual(first.body.dependencies, [
+    { target_id: 'hub-x', type: 'blocks', reverse: true }
+  ]);
+  // The same description bdh gate create writes, which the inbox reads back.
+  assert.equal(parseGate(first.body.description).data?.kind, 'decision');
+  assert.match(first.body.description, /^Ad-hoc gate blocking hub-x\n\n/);
+  // Attribution is the authenticated actor, never an argument.
+  assert.equal(first.body.actor, 'claude-app');
+  assert.equal(first.body.owner, 'claude-app');
+  await assert.rejects(
+    invokeTool(gateway, 'gate', 'claude-app', {
+      blocks: 'hub-x',
+      reason: decision,
+      actor: 'pro'
+    })
+  );
+  assert.equal(requests.length, 2);
+});
+
+test('gate refuses an incomplete reason with parseGate’s message', async (t) => {
+  // No policy.json, as in a custom space: the tool checks the gate itself.
+  const { gateway, requests } = await core(t);
+  const incomplete = { ...decision, options: [decision.options[1]] };
+  const expected = parseGate(JSON.stringify(incomplete)).error;
+  assert(expected);
+  for (const [reason, message] of [
+    [incomplete, expected],
+    ['not json', parseGate('not json').error ?? '']
+  ])
+    await assert.rejects(
+      invokeTool(gateway, 'gate', 'claude-app', { blocks: 'hub-x', reason }),
+      (error) =>
+        error instanceof ToolError &&
+        error.status === 400 &&
+        error.message.includes(String(message))
+    );
+  assert.equal(requests.length, 0);
+});
+
+test('label adds and removes labels, and keeps dispatch labels to dispatch machines', async (t) => {
+  const { gateway, requests } = await core(
+    t,
+    '{"dispatch_labels":["dispatch"],"dispatch_actors":["pro"]}'
+  );
+  await invokeTool(gateway, 'label', 'claude-app', {
+    id: 'hub-x',
+    add: ['handoff-codex'],
+    remove: ['handoff-claude']
+  });
+  assert.deepEqual(requests[0], {
+    method: 'PATCH',
+    url: '/v0/beads/issues/hub-x',
+    body: {
+      actor: 'claude-app',
+      patch: {
+        add_labels: ['handoff-codex'],
+        remove_labels: ['handoff-claude']
+      }
+    }
+  });
+  await invokeTool(gateway, 'label', 'claude-app', {
+    id: 'hub-x',
+    remove: ['dispatch']
+  });
+  assert.deepEqual(requests[1].body.patch, { remove_labels: ['dispatch'] });
+  await assert.rejects(
+    invokeTool(gateway, 'label', 'claude-app', {
+      id: 'hub-x',
+      add: ['dispatch']
+    }),
+    (error) =>
+      error instanceof ToolError &&
+      error.status === 400 &&
+      /may not add dispatch/.test(error.message)
+  );
+  await assert.rejects(
+    invokeTool(gateway, 'label', 'claude-app', { id: 'hub-x' }),
+    (error) => error instanceof ToolError && error.status === 400
+  );
+  await assert.rejects(
+    invokeTool(gateway, 'label', 'claude-app', {
+      id: 'hub-x',
+      add: ['bad label']
+    })
+  );
+  assert.equal(requests.length, 2);
+  await invokeTool(gateway, 'label', 'pro', { id: 'hub-x', add: ['dispatch'] });
+  assert.equal(requests.length, 3);
+});
+
+test('a grant without gate or label gets neither, over HTTP or MCP', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'grant-'));
+  const file = join(dir, 'automation.json');
+  const reader = randomBytes(32).toString('hex');
+  const writer = randomBytes(32).toString('hex');
+  /** @param {string} key */
+  const digest = (key) => createHash('sha256').update(key).digest('hex');
+  await writeFile(file, '{}');
+  await writeFile(
+    join(dir, 'cli.json'),
+    JSON.stringify({
+      reader: {
+        sha256: digest(reader),
+        tools: [],
+        grants: { garden: ['list', 'show'] }
+      },
+      writer: {
+        sha256: digest(writer),
+        tools: [],
+        grants: { garden: ['gate', 'label'] }
+      }
+    })
+  );
+  /** @type {string[]} */
+  const calls = [];
+  const app = createAutomationApp(async () => assert.fail(), file);
+  mountTasks(app, file, {
+    name: 'garden',
+    tools: ['list', 'show', 'gate', 'label'],
+    gateway: async (name, actor) => {
+      calls.push(name + ':' + actor);
+      return { id: 'hub-g1' };
+    }
+  });
+  const server = createGatewayServer(app).listen(0, LOOPBACK);
+  t.after(async () => {
+    server.close();
+    server.closeAllConnections();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr === 'object');
+  /**
+   * @param {string} key
+   * @param {string} path
+   * @param {object} body
+   */
+  const post = (key, path, body) =>
+    fetch('http://127.0.0.1:' + addr.port + path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: 'Bearer ' + key
+      },
+      body: JSON.stringify(body)
+    });
+  const gate = { blocks: 'hub-x', reason: decision };
+  const label = { id: 'hub-x', add: ['handoff-codex'] };
+  assert.equal((await post(reader, '/garden/tools/gate', gate)).status, 403);
+  assert.equal((await post(reader, '/garden/tools/label', label)).status, 403);
+  /**
+   * @param {string} key
+   * @param {string} method
+   * @param {object} [params]
+   */
+  const rpc = async (key, method, params) =>
+    (
+      await (
+        await post(key, '/garden/mcp', {
+          jsonrpc: '2.0',
+          id: 1,
+          method,
+          params
+        })
+      ).json()
+    ).result;
+  /** @param {{tools: {name: string}[]}} result */
+  const names = (result) => result.tools.map((tool) => tool.name).sort();
+  assert.deepEqual(names(await rpc(reader, 'tools/list')), ['list', 'show']);
+  const refused = await rpc(reader, 'tools/call', {
+    name: 'gate',
+    arguments: gate
+  });
+  assert.equal(refused.isError, true);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(names(await rpc(writer, 'tools/list')), ['gate', 'label']);
+  const invalid = await rpc(writer, 'tools/call', {
+    name: 'gate',
+    arguments: { blocks: 'hub-x', reason: { kind: 'decision' } }
+  });
+  assert.equal(invalid.isError, true);
+  assert.match(invalid.content[0].text, /^Principle 5\. .*question/);
+  assert.deepEqual(calls, []);
+  assert.equal(
+    (await rpc(writer, 'tools/call', { name: 'gate', arguments: gate }))
+      .isError,
+    undefined
+  );
+  assert.equal((await post(writer, '/garden/tools/label', label)).status, 200);
+  assert.deepEqual(calls, ['gate:writer', 'label:writer']);
+});
