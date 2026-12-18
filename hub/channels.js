@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { githubChannel, inboxConfig } from './inbox-github.js';
+import { telegramChannel, telegramConfig } from './inbox-telegram.js';
 
 /**
  * Build one channel from operator config, or null when it isn't set up.
@@ -21,6 +22,10 @@ export const decisionChannels = {
   github: async ({ directory, send }) => {
     const config = await inboxConfig(directory);
     return config && githubChannel(config, send);
+  },
+  telegram: async ({ directory, stateDir, send }) => {
+    const config = await telegramConfig(directory);
+    return config && telegramChannel(config, stateDir, send);
   }
 };
 
