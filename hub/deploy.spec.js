@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import {
   appendFile,
   chmod,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -13,6 +14,7 @@ import {
   unlink,
   writeFile
 } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -92,6 +94,8 @@ async function fixture(t) {
       'git',
       `
 if [[ "$*" == 'rev-parse --show-toplevel' ]]; then echo "$HOME"; exit 0; fi
+# A first deploy makes the workspace a repository.
+if [[ "$*" == 'init -q' ]]; then exit 0; fi
 [[ $1 == -C && $2 == "$HOME" ]] || exit 98
 shift 2
 case "$*" in
@@ -407,6 +411,10 @@ async function preparedRelease(t) {
     `#!/bin/bash
 dolt_root="$HOME/.local/state/beads-hub/dolt-config"
 case "$*" in
+  'config --global --add metrics.disabled true')
+    [[ $DOLT_ROOT_PATH == "$dolt_root" ]] || exit 98
+    touch "$HOME/dolt-metrics-off"
+    ;;
   'config --global --add versioncheck.disabled true')
     [[ $DOLT_ROOT_PATH == "$dolt_root" ]] || exit 98
     printf '%s\\n' true > "$dolt_root/versioncheck.disabled"
@@ -571,6 +579,7 @@ async function upgradeWith(t, read) {
     join(root, 'bin', 'bd'),
     `#!/bin/bash
 if [[ $1 == --version ]]; then echo "bd version 1.4.0"; exit 0; fi
+if [[ $* == 'metrics off' ]]; then touch "$HOME/bd-metrics-off"; exit 0; fi
 [[ $1 == -C && $3 == list ]] || exit 98
 ${read}
 `,
@@ -644,6 +653,7 @@ test('a deploy sets the saved Dolt root password before Beads reads the database
     `#!/bin/bash
 case "$*" in
   'config --global --add versioncheck.disabled true') exit 0 ;;
+  'config --global --add metrics.disabled true') exit 0 ;;
   version) echo 'dolt version 2.7.5'; exit 0 ;;
   '--host 127.0.0.1 --port 18130 --no-tls -u root sql') ;;
   *) exit 98 ;;
@@ -669,5 +679,81 @@ done
   assert.equal(
     await readlink(join(root, 'current')),
     'releases/' + 'a'.repeat(40)
+  );
+});
+
+test('a first deploy initializes the workspace as Dolt root with the saved password', async (t) => {
+  const { root, release, prepared, stub } = await preparedRelease(t);
+  const home = join(root, '..', '..');
+  // Activation uses GNU mv -T.
+  if (process.platform === 'darwin') await stub('mv', 'exec gmv "$@"');
+  // Units start and pass their checks; this test is about bd init.
+  await stub(
+    'systemctl',
+    '[[ "$*" == "--user is-active --quiet example-sync.service" ]] && exit 1\nexit 0'
+  );
+  await stub(
+    'curl',
+    '[[ " $* " == *" --config - "* ]] && cat >/dev/null\n[[ " $* " == *" -w "* ]] && echo 401\nexit 0'
+  );
+  // Deploy waits for Dolt's port before using it.
+  const dolt = createServer((socket) => socket.end());
+  await new Promise((resolve, reject) =>
+    dolt.once('error', reject).listen(18130, '127.0.0.1', () => resolve(null))
+  );
+  t.after(() => dolt.close());
+  await mkdir(join(prepared, 'hub'));
+  await writeFile(
+    join(prepared, 'hub/dolt-root.sh'),
+    await readFile(new URL('dolt-root.sh', import.meta.url))
+  );
+  await cp(new URL('units', import.meta.url), join(prepared, 'hub/units'), {
+    recursive: true
+  });
+  // A fresh Dolt: root starts with the default empty password.
+  await writeFile(join(home, 'server-password'), '');
+  await writeFile(
+    join(root, 'bin', 'dolt'),
+    `#!/bin/bash
+case "$*" in
+  'config --global --add versioncheck.disabled true') exit 0 ;;
+  'config --global --add metrics.disabled true') exit 0 ;;
+  version) echo 'dolt version 2.7.5'; exit 0 ;;
+  '--host 127.0.0.1 --port 18130 --no-tls -u root sql') ;;
+  config*) exit 0 ;;
+  *) exit 98 ;;
+esac
+[[ $DOLT_CLI_PASSWORD == "$(< "$HOME/server-password")" ]] || exit 1
+while IFS= read -r line; do
+  if [[ $line =~ ^ALTER\\ USER\\ IF\\ EXISTS\\ \\'root\\'@\\'localhost\\'\\ IDENTIFIED\\ BY\\ \\'([0-9a-f]+)\\'\\;$ ]]; then
+    printf '%s' "\${BASH_REMATCH[1]}" > "$HOME/server-password"
+  fi
+done
+`,
+    { mode: 0o700 }
+  );
+  // bd init reads no credentials file; it must be given the password.
+  await writeFile(
+    join(root, 'bin', 'bd'),
+    `#!/bin/bash
+if [[ $1 == --version ]]; then echo "bd version 1.4.0"; exit 0; fi
+if [[ $* == 'metrics off' ]]; then touch "$HOME/bd-metrics-off"; exit 0; fi
+[[ $1 == init ]] || exit 98
+[[ \${BEADS_DOLT_PASSWORD-} == "$(< "$HOME/server-password")" ]] || { echo "Access denied for user 'root'" >&2; exit 1; }
+touch "$HOME/initialized"
+`,
+    { mode: 0o700 }
+  );
+
+  const result = await release();
+
+  assert.doesNotMatch(
+    result.stderr,
+    /Access denied/,
+    'deploy.sh must run bd init through dolt-root.sh with-password (one owner for core credentials)'
+  );
+  for (const off of ['bd-metrics-off']) await stat(join(home, off));
+  await stat(join(home, 'initialized')).catch(() =>
+    assert.fail('bd init did not run:\n' + result.stderr)
   );
 });

@@ -117,11 +117,11 @@ dependencies from `hub/package-lock.json`.
    release. Rollbacks stay available.
 
    SSH to the hub host, then deploy manually from the beads-hub checkout on
-   `main` with the canonical GitHub remote. The host keeps that checkout at its
-   clone path. The script fetches `origin/main` again before accepting the
-   requested full SHA. The default starts Dolt, core, automation, a backup and
-   the nightly timer, and the reclaim timer. The public unit is installed,
-   stopped and disabled.
+   `main`, whose `origin` is `BEADS_RELEASE_ORIGIN`. The host keeps that
+   checkout at its clone path. The script fetches `origin/main` again before
+   accepting the requested full SHA. The default starts Dolt, core, automation,
+   a backup and the nightly timer, and the reclaim timer. The public unit is
+   installed, stopped and disabled.
 
    ```bash
    cd ~/code/beads-hub
