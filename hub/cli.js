@@ -92,6 +92,8 @@ export const spaceOperations = {
   comment: ['issues.addComment'],
   dep_add: ['dependencies.add'],
   dep_remove: ['dependencies.remove']
+  // gate and label map to no CLI operation: their routes (issues.create,
+  // issues.update) would grant every create and update. A machine has bdh.
 };
 
 /**
