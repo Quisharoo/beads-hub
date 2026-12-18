@@ -129,12 +129,13 @@ installer checks the upstream archive separately. The installer pins each helper
 by SHA-256.
 
 For a split proxy, keep your normal HTTPS proxy for GitHub and set
-`export BEADS_HUB_PROXY=http://127.0.0.1:1055` to your Tailscale HTTP proxy. The
-installer saves it in `bdh`, so later calls and self-updates use it from any
-shell; a value set in the environment still wins. A proxy URL with credentials
-is not saved: keep that one set for every `bdh` call. It overrides both
-spellings of `NO_PROXY` for the hub. Without it, curl and Go use their normal
-proxy settings. The block below scopes the initial download the same way.
+`export BEADS_HUB_PROXY=http://127.0.0.1:1055` to the HTTP proxy that reaches
+the hub, such as Tailscale's on a Tailscale hub. The installer saves it in
+`bdh`, so later calls and self-updates use it from any shell; a value set in the
+environment still wins. A proxy URL with credentials is not saved: keep that one
+set for every `bdh` call. It overrides both spellings of `NO_PROXY` for the hub.
+Without it, curl and Go use their normal proxy settings. The block below scopes
+the initial download the same way.
 
 ```sh
 export BEADS_HUB_HOST=hub.example.test
@@ -157,7 +158,8 @@ export BEADS_HUB_HOST=hub.example.test
 
 Replace `--dry-run` with `--no-wait` for unattended installs. Exit 75 prints
 `status=pending machine=... approval_url=... match_code=...` on stdout. Give the
-line to the owner. Only the owner opens the link on Tailscale port 10000. Rerun
+line to the owner. Only the owner opens the link on port 10000: a Tailscale hub
+needs their signed-in Tailscale device, an owner-key hub their owner key. Rerun
 the same command after approval. Repeated requests keep the original deadline.
 Changing the proposed name replaces the previous link. If the name is taken,
 choose a unique `BEADS_CLIENT_NAME`. An expired link or gateway restart requires

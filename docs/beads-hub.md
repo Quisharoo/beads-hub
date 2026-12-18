@@ -106,13 +106,14 @@ dependencies from `hub/package-lock.json`.
    `owner/repo` per line. Use an empty file if there are no consumers. Include
    the hub repository itself when it consumes the hook. Keep the 64 zeros in the
    setup template. Release preparation runs `scripts/refresh-installer.js` on
-   the archived commit and records the final SHA-256 in `installer.sha256`.
-   Auto-deploy then opens an auto-merging PR with the generated
-   `.claude/hooks/beads-cloud.py` in each stale consumer, closes older generated
-   PRs there and deploys once the hooks match. Before stopping services the
-   deploy uses authenticated `gh api` to compare each consumer's main branch
-   with the candidate. A stale hook or failed lookup stops the release.
-   Rollbacks stay available.
+   the archived commit and records the final SHA-256 in `installer.sha256`. The
+   installer names the `approval` mode from `enroll.json`, so changing it needs
+   a newly prepared release. Auto-deploy then opens an auto-merging PR with the
+   generated `.claude/hooks/beads-cloud.py` in each stale consumer, closes older
+   generated PRs there and deploys once the hooks match. Before stopping
+   services the deploy uses authenticated `gh api` to compare each consumer's
+   main branch with the candidate. A stale hook or failed lookup stops the
+   release. Rollbacks stay available.
 
    SSH to the hub host, then deploy manually from the beads-hub checkout on
    `main` with the canonical GitHub remote. The host keeps that checkout at its

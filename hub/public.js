@@ -23,7 +23,24 @@ import { ACTOR, registerTools } from './tools.js';
  * @import { Gateway } from './tools.js'
  */
 
-/** @typedef {{start:(source:string,digest:string,space:string)=>string|undefined,consume:(digest:string)=>{actor:string,tools:string[]}|{url:string}|undefined}} Approval */
+/** @typedef {{ownerKey:boolean,start:(source:string,digest:string,space:string)=>string|undefined,consume:(digest:string)=>{actor:string,tools:string[]}|{url:string}|undefined}} Approval */
+/**
+ * Where the owner approves, in the words of the hub's approval mode. Only a
+ * Tailscale hub sends the owner to Tailscale (decision 0007).
+ *
+ * @param {boolean} ownerKey
+ */
+export function approvalSteps(ownerKey) {
+  return ownerKey
+    ? {
+        open: 'Keep this tab open. On the owner’s phone, open the Beads Hub alert or the admin bookmark and sign in with the owner key.',
+        here: 'If this is the owner’s device'
+      }
+    : {
+        open: 'Keep this tab open. On the owner’s phone, turn on Tailscale and open the Beads Hub alert or the private admin bookmark.',
+        here: 'If this is the owner’s Tailscale device'
+      };
+}
 // Poll without consuming the one-use proof or creating more requests.
 const poll = `const form=document.querySelector('form');
 const statusLine=document.getElementById('status');
@@ -454,12 +471,13 @@ export async function createPublicApp(gateway, config) {
           .send('This request ended. Start a new connection from your app.');
       if ('url' in grant) {
         if (!grant.url) return response.sendStatus(429);
+        const steps = approvalSteps(approval.ownerKey);
         return response.status(proof ? 202 : 200).type('html')
           .send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Approve ${space}</title>
 <h1>Approve ${space} on your phone</h1>
-<p>Keep this tab open. On the owner’s phone, turn on Tailscale and open the Beads Hub alert or the private admin bookmark.</p>
+<p>${steps.open}</p>
 <h2>Match this code <strong>${digest.slice(0, 12)}</strong></h2>
-<p>Select the matching request, check the ${space} tools and tap Approve. If this is the owner’s Tailscale device, <a href="${grant.url}" target="_blank" rel="noreferrer">open the approval page here</a>.</p>
+<p>Select the matching request, check the ${space} tools and tap Approve. ${steps.here}, <a href="${grant.url}" target="_blank" rel="noreferrer">open the approval page here</a>.</p>
 <p id="status" role="status">Waiting for approval. This page checks automatically.</p>
 <form method="post" data-digest="${digest}"><input type="hidden" name="oauth_query" value="${escapeAttribute(oauth_query)}"><input type="hidden" name="proof" value="${escapeAttribute(nonce)}"><button>Check approval now</button></form>
 <script>${poll}</script>`);

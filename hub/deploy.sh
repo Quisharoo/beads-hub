@@ -176,7 +176,10 @@ if [[ $mode == deploy ]]; then
       cd "$stage/release"
       npm ci --prefix hub --omit=dev --ignore-scripts --no-audit --no-fund
       "$node_path" --test hub/*.spec.js
-      "$node_path" scripts/refresh-installer.js > installer.sha256
+      enroll=()
+      [[ ! -f $config/enroll.json ]] || enroll=("$config/enroll.json")
+      # The served installer names the hub's approval mode, so pin that copy.
+      "$node_path" scripts/refresh-installer.js ${enroll[@]+"${enroll[@]}"} > installer.sha256
       bash hub/prepare-core.sh "$stage/release" "$stage"
       ln -s "$node_path" node
       touch .prepared
@@ -193,6 +196,12 @@ fi
 if [[ $mode == deploy && -f $config/enroll.json ]]; then
   installer_sha=$(< "$release/installer.sha256")
   [[ $installer_sha =~ ^[a-f0-9]{64}$ ]]
+  # Older releases render one installer for every mode and record none.
+  if [[ -f $release/installer.approval ]] &&
+     [[ $(< "$release/installer.approval") != "$(jq -r '.approval // "tailscale"' "$config/enroll.json")" ]]; then
+    echo 'enroll.json approval changed since this release was prepared, so its pinned installer is stale. Deploy a newer commit.' >&2
+    exit 2
+  fi
   consumers="$config/cloud-hook-repos"
   [[ -f $consumers ]] || {
     echo 'List cloud hook consumers (owner/repo per line) in cloud-hook-repos. Use an empty file for none.' >&2
