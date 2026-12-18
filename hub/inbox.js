@@ -33,6 +33,8 @@ import { parseGate, renderGate } from './human-gate.js';
  * @property {(ref:string)=>Promise<Reading>} read
  * @property {(ref:string)=>Promise<void>} reopen - Undo an unauthorized close.
  * @property {(ref:string)=>Promise<void>} retire - The gate was answered elsewhere.
+ * @property {(text:string)=>Promise<void>} [notify] - Send plain text with nothing
+ * to answer, such as a handoff wake. It never opens or resolves a gate.
  */
 
 const accepted =
