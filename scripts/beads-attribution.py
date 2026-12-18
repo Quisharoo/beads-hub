@@ -253,8 +253,10 @@ def unclaim(bead, want_json):
     try:
         token = Path(env["BEADS_HUB_TOKEN_FILE"]).read_text().strip()
         headers = f"Authorization: Bearer {token}{env['BEADS_HUB_LEASE']}\n"
+        # A private-CA hub: trust only the CA the installer saved.
+        ca = env.get("BEADS_HUB_CA_FILE")
         result = subprocess.run([
-            "curl", "-qsS", "--max-time", "20", "-H", "@-",
+            "curl", "-qsS", *(["--cacert", ca] if ca else []), "--max-time", "20", "-H", "@-",
             "-H", f"Bd-Project-Id: {env['BEADS_HUB_PROJECT']}",
             "-H", "Content-Type: application/json",
             "--data", json.dumps({"expected_assignee": env["BEADS_ACTOR"]}),

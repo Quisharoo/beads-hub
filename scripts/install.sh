@@ -54,6 +54,19 @@ trap 'rm -rf -- "$stage"' EXIT
 scripts=$stage
 # INSTALL_BINARY
 use_hub_proxy
+# Private CA: the owner hands out the CA file and its SHA-256 out of band.
+hub_ca="$config/ca.pem"
+if [[ -n ${BEADS_HUB_CA:-} ]]; then
+  [[ ${BEADS_HUB_CA_SHA256:-} =~ ^[a-f0-9]{64}$ ]] || { echo 'Set BEADS_HUB_CA_SHA256 to the CA checksum the owner gave you with BEADS_HUB_CA.' >&2; exit 2; }
+  cat -- "$BEADS_HUB_CA" > "$stage/ca.pem" || { echo "Cannot read BEADS_HUB_CA. Give the path to the owner's CA file." >&2; exit 2; }
+  if [[ $("${check[@]}" "$stage/ca.pem" | cut -d' ' -f1) != "$BEADS_HUB_CA_SHA256" ]]; then
+    echo "Nothing was sent to $host: BEADS_HUB_CA does not match BEADS_HUB_CA_SHA256. Get both from the owner again." >&2
+    exit 1
+  fi
+  mv -f "$stage/ca.pem" "$hub_ca"
+fi
+# Without a saved CA, hub traffic uses the system store exactly as before.
+[[ -f $hub_ca ]] || hub_ca=
 
 # Keep existing workers on their private endpoint when it is reachable.
 endpoint=$host
@@ -71,7 +84,7 @@ if [[ -f ${files[0]} ]]; then
     exit 1
   fi
   if grep -Fq "https://$host:10000" "$client/.beads/http_target.json" 2>/dev/null &&
-    curl -qsS --max-time 4 "https://$host:10000/identity" >/dev/null 2>&1; then
+    hub_curl -sS --max-time 4 "https://$host:10000/identity" >/dev/null 2>&1; then
     endpoint=$host:10000
   fi
 elif [[ -n $cloud_key ]]; then
@@ -88,7 +101,7 @@ fi
 token=$(cat "$token_file")
 [[ $token =~ ^[a-f0-9]{64}$ ]] || { echo 'Invalid local gateway credential. Restore the machine token from backup or contact the owner.' >&2; exit 1; }
 authenticated() {
-  printf 'Authorization: Bearer %s\n' "$token" | curl -qsS --max-time 15 -H @- "$@"
+  printf 'Authorization: Bearer %s\n' "$token" | hub_curl -sS --max-time 15 -H @- "$@"
 }
 identify() {
   status=$(authenticated -o "$stage/identity" -w '%{http_code}' "https://$endpoint/identity") || network_error "$endpoint"
@@ -101,7 +114,7 @@ if [[ $status == 401 && $token_file == "$pending" ]]; then
     exit 2
   }
   digest=$(printf %s "$token" | "${check[@]}" | cut -d' ' -f1)
-  code=$(curl -qsS --max-time 15 -H "X-Beads-Client: $machine" --data-binary "$digest" -o "$stage/link" -w '%{http_code}' "https://$host/enroll") || network_error "$host"
+  code=$(hub_curl -sS --max-time 15 -H "X-Beads-Client: $machine" --data-binary "$digest" -o "$stage/link" -w '%{http_code}' "https://$host/enroll") || network_error "$host"
   case $code in
     200) link=$(cat "$stage/link") ;;
     400|409|429) cat "$stage/link" >&2; echo >&2; exit 1 ;;
@@ -115,7 +128,7 @@ if [[ $status == 401 && $token_file == "$pending" ]]; then
     sleep 4
     identify
     if [[ $status == 401 ]]; then
-      state=$(curl -qsS --max-time 15 --data-binary "$digest" -o "$stage/state" -w '%{http_code}' "https://$host/enroll/status") || network_error "$host"
+      state=$(hub_curl -sS --max-time 15 --data-binary "$digest" -o "$stage/state" -w '%{http_code}' "https://$host/enroll/status") || network_error "$host"
       case $state in
         202) ;;
         409|410)
