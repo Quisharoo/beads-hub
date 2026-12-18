@@ -139,3 +139,89 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "A  example.txt")
         self.assertEqual(dispatch.call("git", "for-each-ref", cwd=self.origin), "")
         self.assertFalse(self.request.exists())
+
+
+class ConflictingRepair(unittest.TestCase):
+    """hub-916yx.4: the worker cannot run git, so conflicting PRs ended needs:host."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        self.root = home / "checkout"
+        self.origin = home / "origin.git"
+        environment = patch.dict(os.environ, dict(HOME=str(home), PATH=f"{home}:{os.environ['PATH']}",
+                                                  GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file"), clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+        gh = home / "gh"
+        gh.write_text('#!/bin/sh\ncase "$2" in view) echo CONFLICTING;; list) echo "[]";; *) echo https://github.com/org/app/pull/42;; esac\n')
+        gh.chmod(0o755)
+        dispatch.call("git", "init", "-q", "--bare", str(self.origin))
+        dispatch.call("git", "init", "-q", "-b", "main", str(self.root))
+        for key, value in (("user.name", "Test"), ("user.email", "test@example.com")):
+            self.git("config", key, value)
+        self.git("remote", "add", "origin", str(self.origin))
+        (self.root / "shared.txt").write_text("start\n")
+        self.git("add", "shared.txt")
+        self.git("commit", "-q", "-m", "chore: initial")
+        start = self.git("rev-parse", "HEAD")
+        (self.root / "shared.txt").write_text("main\n")
+        (self.root / "other.txt").write_text("from main\n")
+        self.git("add", "shared.txt", "other.txt")
+        self.git("commit", "-q", "-m", "chore: main moves")
+        self.main = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "main")
+        self.git("switch", "-q", "--detach", start)
+        (self.root / "shared.txt").write_text("pr\n")
+        self.git("commit", "-q", "-am", "chore: pr change")
+        self.sha = self.git("rev-parse", "HEAD")
+        self.row = dict(id="hub-43", title="Fix the helper.")
+        previous = patch.object(dispatch, "previous_publication", return_value=None)
+        previous.start()
+        self.addCleanup(previous.stop)
+
+    def git(self, *args):
+        return dispatch.call("git", *args, cwd=self.root)
+
+    def merge(self):
+        self.row["merge"] = dispatch.merge_base("org/app", "hub-43", self.root, "42", "main")
+        return self.row["merge"]
+
+    def test_supervisor_merges_base_and_publication_commits_the_resolved_merge(self):
+        self.assertEqual(self.merge(), {"base": self.main, "conflicted": ["shared.txt"], "staged": ["other.txt"]})
+        (self.root / "shared.txt").write_text("pr and main\n")
+        report = dict(files=["shared.txt"], summary="Resolved the conflict")
+        self.assertEqual(dispatch.publish(self.row, "org/app", self.root, self.sha, report), "42")
+        self.assertEqual(self.git("rev-parse", "HEAD^1", "HEAD^2").splitlines(), [self.sha, self.main])
+        self.assertEqual(self.git("show", "HEAD:other.txt"), "from main")
+        self.assertEqual(self.git("show", "HEAD:shared.txt"), "pr and main")
+
+    def test_unresolved_conflicts_are_never_published(self):
+        self.merge()
+        with self.assertRaisesRegex(ValueError, "Unresolved merge conflicts"):
+            dispatch.publish(self.row, "org/app", self.root, self.sha, dict(files=["other.txt"], summary="x"))
+        with self.assertRaises(subprocess.CalledProcessError) as markers:
+            dispatch.publish(self.row, "org/app", self.root, self.sha, dict(files=["shared.txt"], summary="x"))
+        self.assertEqual(markers.exception.cmd[:3], ("git", "diff", "--cached"))
+        self.assertEqual(dispatch.call("git", "for-each-ref", "--format=%(refname)", cwd=self.origin), "refs/heads/main")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.sha)
+
+    def test_clean_merge_publishes_with_no_worker_files(self):
+        self.git("checkout", "-q", "--detach", self.main + "^")
+        (self.root / "new.txt").write_text("pr only\n")
+        self.git("add", "new.txt")
+        self.git("commit", "-q", "-m", "chore: pr adds a file")
+        self.sha = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.merge()["conflicted"], [])
+        dispatch.publish(self.row, "org/app", self.root, self.sha, dict(files=[], summary="Merged main"))
+        self.assertEqual(self.git("rev-parse", "HEAD^2"), self.main)
+
+    def test_nothing_to_merge_and_unpublished_merges_leave_a_clean_checkout(self):
+        self.git("checkout", "-q", "--detach", self.main)
+        self.assertIsNone(dispatch.merge_base("org/app", "hub-43", self.root, "42", "main"))
+        self.git("checkout", "-q", "--detach", self.sha)
+        self.merge()
+        dispatch.abort_merge(self.root)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.sha)

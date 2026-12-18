@@ -329,10 +329,11 @@ def required_checks(repo):
     return names
 
 
-def check_results(pr, required):
+def check_results(pr, required=None):
+    """Each check's result, limited to the required ones when given."""
     return {name: (check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
             for check in pr["statusCheckRollup"]
-            if (name := check.get("name") or check.get("context")) in required}
+            if (name := check.get("name") or check.get("context")) and (required is None or name in required)}
 
 
 def stuck_reasons(pr, required, now):
@@ -388,11 +389,13 @@ def open_findings(repo, number):
             if (first.get("author") or {}).get("login", "").startswith(CODEX)]
 
 
-def stuck_evidence(repo, pr, failed):
+def stuck_evidence(repo, pr, failed, required=()):
     """What a dispatched worker needs to act on a stuck PR without GitHub access:
-    each failed job's errors and log tail, and the text of open Codex findings."""
+    each failed job's errors and log tail, and the text of open Codex findings.
+    A required check can only summarise other jobs (onemore's validation), so
+    the jobs that actually failed come first."""
     fields = {}
-    for check in pr["statusCheckRollup"]:
+    for check in sorted(pr["statusCheckRollup"], key=lambda item: (item.get("name") or item.get("context")) in required):
         name = check.get("name") or check.get("context")
         job = re.search(r"/actions/runs/\d+/job/(\d+)", check.get("detailsUrl") or "")
         if name not in failed or not job:
@@ -427,10 +430,11 @@ def pulls(repo, existing):
         title = f"PR {repo.split('/')[-1]}#{pr['number']} stuck"
         reasons = stuck_reasons(pr, required, now)
         if reasons:
-            failed = {name for name, result in check_results(pr, required).items() if result in PR_FAILED}
+            # Required checks decide whether it is stuck; every failed job is evidence (hub-916yx.4).
+            failed = {name for name, result in check_results(pr).items() if result in PR_FAILED}
             details = (f"Last updated {pr['updatedAt']}. Blocked by: {'; '.join(reasons)}."
                        + quoted("GitHub", title=pr["title"], branch=pr["headRefName"])
-                       + stuck_evidence(repo, pr, failed))
+                       + stuck_evidence(repo, pr, failed, required))
             yield observation(ref, title, "stuck", pr["url"], details, done, reasons)
         elif (ref in tracked and pr["mergeable"] == "MERGEABLE" and not pr["isDraft"]
               and pr["reviewDecision"] != "CHANGES_REQUESTED" and required

@@ -270,6 +270,35 @@ class Lifecycle(unittest.TestCase):
             recovery.assert_called_once()
             self.assertIn("total cycles", recovery.call_args.args[1])
 
+    def test_conflicting_pr_repair_merges_base_and_names_the_conflicts_for_the_worker(self):
+        # hub-916yx.4: two of ten stuck-PR runs ended needs:host because the worker cannot run git.
+        held = dict(task(), assignee="pro", status="in_progress")
+        merge = {"base": "def", "conflicted": ["src/a.js"], "staged": ["src/b.js"]}
+
+        def target(row, repo, **_):
+            row["repair_base"] = "main"
+            return ("7", "fix/helper", "abc")
+
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(d, "LOG", Path(temp)),
+            patch.object(d, "board", return_value=[held]),
+            patch.object(d, "call"),
+            patch.object(d, "previous_publication", return_value=None),
+            patch.object(d, "merged_prs_naming", return_value=[]),
+            patch.object(d, "repair_target", side_effect=target),
+            patch.object(d, "checkout", return_value=(Path(temp), "abc")),
+            patch.object(d, "merge_base", return_value=merge) as merged,
+            patch.object(d, "work", return_value=dict(action="blocked", needs="host", summary="x")) as work,
+            patch.object(d, "abort_merge") as aborted,
+        ):
+            d.dispatch(task(), "org/app")
+        merged.assert_called_once_with("org/app", "hub-43", Path(temp), "7", "main")
+        row = work.call_args.args[0]
+        self.assertEqual(row["merge"], merge)
+        self.assertIn('Resolve every conflict marker in ["src/a.js"]', row["notes"])
+        aborted.assert_called_once_with(Path(temp))
+
     def test_crash_records_error_and_log_before_unclaim(self):
         held = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
         with (
