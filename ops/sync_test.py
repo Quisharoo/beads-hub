@@ -367,86 +367,6 @@ class LatePushes(unittest.TestCase):
                 self.assertEqual(scan(), [])
 
 
-class ClaudeReview(unittest.TestCase):
-    def setUp(self):
-        self.prs = [dict(number=7, headRefName="dispatch/task", headRefOid="head", baseRefOid="base")]
-        self.posted = []
-        self.diff = "diff --git a/file b/file\n+untrusted"
-        self.message = "chore: dispatch task"
-        self.path = "src/file"
-        fake = patch.object(sync, "command", self.gh)
-        fake.start()
-        self.addCleanup(fake.stop)
-
-    def gh(self, *args, parse=True):
-        if args[1] == "pr":
-            return self.prs
-        if "POST" in args:
-            self.assertIn("repos/o/r/statuses/head", args)
-            self.posted.insert(0, dict(a.split("=", 1) for a in args if "=" in a))
-        elif "/statuses?" in args[-1]:
-            return self.posted
-        elif "/contents/" in args[-1]:
-            return '{"paths":["src/*"]}'
-        elif "/compare/" in args[-1]:
-            if not parse:
-                return self.diff
-            return dict(files=[dict(filename=self.path)], total_commits=1,
-                        commits=[dict(commit=dict(message=self.message, author=dict(name="developer")))])
-        else:
-            self.fail(args)
-
-    def review(self, verdict="PASS", apply=True):
-        with patch.object(subprocess, "run") as run:
-            run.return_value.stdout = json.dumps(dict(subtype="success", is_error=False, result=verdict))
-            sync.claude_status("o/r", apply)
-            return run
-
-    def test_receipt_requires_complete_review_and_covers_all_bases(self):
-        self.review(apply=False).assert_not_called()
-        self.assertFalse(self.posted)
-        run = self.review()
-        self.assertEqual(run.call_args.kwargs["input"], self.diff)
-        self.assertIn("--tools", run.call_args.args[0])
-        self.assertEqual(self.posted[0]["context"], "claude-review")
-        self.assertEqual(self.posted[0]["state"], "success")
-        self.review().assert_not_called()
-        self.prs.append(dict(self.prs[0], baseRefOid="other", number=8))
-        self.assertEqual(self.review().call_count, 2)
-
-    def test_invalid_or_missing_result_retries_but_findings_stick(self):
-        self.review("PASS with issues")
-        self.assertEqual(self.posted[0]["state"], "error")
-        self.review("BLOCK src/file:1 bypass")
-        self.assertEqual(self.posted[0]["state"], "failure")
-        self.review().assert_not_called()
-        self.prs[0]["baseRefOid"] = "new"
-        self.diff = None
-        self.review().assert_not_called()
-        self.assertEqual(self.posted[0]["state"], "error")
-
-    def test_dispatch_repair_on_codex_exempt_bot_pr_still_needs_claude(self):
-        self.prs[0].update(headRefName="dependency-update", author={"login": "bot"})
-        watch = dict(reviewed_repos=["o/r"], review_exempt_authors=["bot"])
-        with patch.object(sync.Path, "read_text", return_value=json.dumps(watch)), \
-                patch.object(sync, "claude_verdict", return_value=("failure", "BLOCK unsafe")) as review:
-            self.assertEqual(sync.pro_reviews(True), 0)
-        review.assert_called_once_with(self.diff)
-        self.assertEqual(self.posted[0]["state"], "failure")
-
-    def test_repair_on_existing_branch_and_scope(self):
-        self.prs[0]["headRefName"] = "feature"
-        self.path = "docs/file"
-        self.review().assert_not_called()
-        self.assertEqual(self.posted[0]["state"], "success")
-        self.path = "src/file"
-        self.message = "manual"
-        self.review().assert_not_called()
-        self.message = "chore: dispatch repair"
-        self.review().assert_called_once()
-        self.assertTrue(self.posted[0]["description"].endswith(" PASS"))
-
-
 class AutoMerge(unittest.TestCase):
     def run_with(self, prs, apply, refuse=()):
         """Arming mechanics, with a repo that has required checks and no review gate."""
@@ -482,7 +402,7 @@ class AutoMerge(unittest.TestCase):
         enabled, hub = self.run_with([{"number": 7, "isDraft": False, "autoMergeRequest": None}], apply=False)
         self.assertEqual((enabled, hub.writes), ([7], []))
 
-    def gh(self, prs, review="completed", threads=(), required=("validation", "codex-review", "claude-review"), more=False,
+    def gh(self, prs, review="completed", threads=(), required=("validation", "codex-review"), more=False,
            posted=(), reviewed="abc", diffs=None, asked=(), scope=None, files=None, receipts=()):
         """A fake gh: required checks, open PRs, Codex's summary and threads, commit statuses."""
         seen, writes = [], []
@@ -558,8 +478,7 @@ class AutoMerge(unittest.TestCase):
     def test_a_repo_without_required_checks_is_never_armed(self):
         # docs/decisions/0001: unattended landing only behind required checks.
         pr = {"number": 1, "isDraft": False, "autoMergeRequest": None}
-        for required, message in [((), "no required checks"), (("validation",), "codex-review is not a required check"),
-                                  (("codex-review",), "claude-review is not a required check")]:
+        for required, message in [((), "no required checks"), (("validation",), "codex-review is not a required check")]:
             seen, writes, armed, arm = self.gh([pr], required=required)
             with arm, self.assertRaisesRegex(RuntimeError, message):
                 sync.auto_merge("o/r", True)

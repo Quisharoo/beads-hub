@@ -2,4 +2,3 @@ contract
 build (22.x)
 build (24.x)
 any source: codex-review
-any source: claude-review
