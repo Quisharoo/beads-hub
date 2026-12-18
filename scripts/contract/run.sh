@@ -187,6 +187,50 @@ check 'human gate resolve' bd gate resolve "$gate" --reason 'contract test'
 check 'resolved gate leaves inbox feed' test "$(open_gates)" = 0
 check 'close own claimed work' bd close "$id" --reason 'contract test'
 
+# Security abuse cases: a registered machine is still fenced in. Raw requests
+# carry forged identity and reserved labels that the native client never sends,
+# so these drive the gateway with curl and assert it refuses against the real
+# core. The fake-core unit tests (cli.spec.js, policy.spec.js) assert the same
+# refusals; running them here proves the live core accepts the envelopes the
+# gateway inspects (owner/assignee/sender on create, add_labels, batch update),
+# so a refusal is the gateway's, not core rejecting an unknown shape.
+g=http://127.0.0.1:$gateway_port/v0/beads
+abuse() { curl -sS --fail-with-body -H "Authorization: Bearer $machine" -H 'Content-Type: application/json' "$@"; }
+target=$(abuse --data '{"title":"abuse target","description":"d","acceptance_criteria":"a","issue_type":"task","status":"open","labels":["ops","repo:contract"]}' "$g/issues" | jq -r .id)
+check 'seed an abuse-case target bead' test -n "$target"
+refused 'gateway refuses a forged created_by' 'identity' \
+  abuse --data '{"title":"t","description":"d","acceptance_criteria":"a","issue_type":"task","status":"open","labels":["ops","repo:contract"],"created_by":"victim"}' "$g/issues"
+refused 'gateway refuses a forged assignee on create' 'identity' \
+  abuse --data '{"title":"t","description":"d","acceptance_criteria":"a","issue_type":"task","status":"open","labels":["ops","repo:contract"],"assignee":"victim"}' "$g/issues"
+refused 'gateway refuses force_assignee_transfer (claim steal)' 'identity' \
+  abuse -X PATCH --data '{"patch":{"notes":"x"},"force_assignee_transfer":true}' "$g/issues/$target"
+refused 'gateway refuses force on release' 'identity' \
+  abuse --data '{"force":true}' "$g/issues/$target:release"
+refused 'gateway refuses forged owner/assignee/sender in a batchApply create' 'identity' \
+  abuse --data '{"items":[{"kind":"create","create":{"title":"t","description":"d","acceptance_criteria":"a","issue_type":"task","status":"open","labels":["ops","repo:contract"],"owner":"victim","assignee":"victim","sender":"victim"}}]}' "$g/issues:batchApply"
+refused 'gateway disables delete' 'Delete and sweep are disabled' \
+  abuse -X DELETE "$g/issues/$target"
+refused 'gateway pins the project id' 'Project mismatch' \
+  curl -sS --fail-with-body -H "Authorization: Bearer $machine" -H 'Bd-Project-Id: 00000000-0000-0000-0000-000000000000' "$g/issues?limit=1"
+refused 'gateway rejects an unsupported write query parameter' 'Unsupported query parameter' \
+  abuse --data '{"title":"t","description":"d","acceptance_criteria":"a","issue_type":"task","status":"open","labels":["ops","repo:contract"]}' "$g/issues?assignee=x"
+refused 'gateway rejects a path-traversal issue id on the raw target' 'permission_denied' \
+  curl -sS --fail-with-body --path-as-is -H "Authorization: Bearer $machine" "$g/issues/$target/../../ready"
+# The dispatch-label guard, end to end: only dispatch_actors may add the labels
+# that hand work to an agent holding the operator's keys (policy.js). Swap in a
+# policy whose dispatch_actors excludes this machine; the walk must catch every
+# create, update and batch spelling against the live core.
+cp "$work/config/policy.json" "$work/config/policy.save"
+jq '.dispatch_labels=["dispatch","ci-review"] | .dispatch_actors=["someone-else"]' \
+  "$work/config/policy.save" > "$work/config/policy.json"
+refused 'dispatch guard: create cannot add a dispatch label' 'may not add dispatch' \
+  abuse --data '{"title":"t","description":"d","acceptance_criteria":"a","issue_type":"task","status":"open","labels":["dispatch","repo:contract"]}' "$g/issues"
+refused 'dispatch guard: update add_labels cannot add a dispatch label' 'may not add dispatch' \
+  abuse -X PATCH --data '{"patch":{"add_labels":["ci-review"]}}' "$g/issues/$target"
+refused 'dispatch guard: batchApply update cannot add a dispatch label' 'may not add dispatch' \
+  abuse --data '{"items":[{"kind":"update","update":{"target":"'"$target"'","patch":{"labels":["dispatch"]}}}]}' "$g/issues:batchApply"
+mv -f "$work/config/policy.save" "$work/config/policy.json"
+
 if ((failures)); then
   echo "$failures contract check(s) failed. Logs:" >&2
   tail -n 15 "$work/gateway.log" "$work/core.log" >&2
