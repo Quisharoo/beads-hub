@@ -84,7 +84,13 @@ async function fakeCurl(bin) {
     join(bin, 'curl'),
     `#!/bin/bash
 printf '%s\\n' "$*" >> "$HOME/curl.log"
-for arg; do [[ $arg != https://* ]] || url=$arg; done
+for arg; do
+  # Like curl -H @-, consume the header before the writer can hit a broken pipe.
+  if [[ $arg == @- ]]; then
+    IFS= read -r header && [[ $header == "Authorization: Bearer "* ]] || exit 1
+  fi
+  [[ $arg != https://* ]] || url=$arg
+done
 out=/dev/stdout
 args=("$@")
 for ((i = 0; i < \${#args[@]}; i++)); do [[ \${args[i]} != -o ]] || out=\${args[i+1]}; done
@@ -185,6 +191,31 @@ async function privateCa(directory) {
   ]);
   return join(directory, 'ca.pem');
 }
+
+test('the SSH connector installs and checks bdh with system trust', async (t) => {
+  const { home } = await enrolledHome();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const bin = join(home, 'bin');
+  await fakeCurl(bin);
+  const fakeSsh = '#!/bin/bash\ncat >/dev/null\necho workspace\n';
+  await writeFile(join(bin, 'ssh'), fakeSsh, { mode: 0o700 });
+  const args = ['scripts/connect-machine.sh', 'test-client'];
+  const result = spawnSync('bash', args, {
+    encoding: 'utf8',
+    env: {
+      HOME: home,
+      PATH: bin + ':' + process.env.PATH,
+      BEADS_HUB_HOST: host,
+      BEADS_HUB_SSH_TARGET: 'example',
+      BEADS_HUB_NO_AUTO_UPDATE: '1'
+    }
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /connected=true identity=test-client/);
+  assert.deepEqual(await lines(home, 'bd.log'), [
+    `connect https://${host}:10000 --expect-project-id workspace`
+  ]);
+});
 
 test('installer and bdh trust a pinned private CA for hub traffic only', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'private-ca-'));
