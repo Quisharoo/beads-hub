@@ -10,7 +10,7 @@ import sys
 home = Path.home()
 config = home / ".config/beads-hub"
 binary = home / ".local/bin/bdh"
-digest = "b221557fb592c8f90c07cfe0b7e7a0c78ca34d766d5389851054759121e3e344"
+digest = "8664540fd0c1c5cf4e136ce415f6ef0bfbca6639be40a96b546f1a7810fae73b"
 
 
 def install():
@@ -31,7 +31,7 @@ def install():
             ["curl", "-qfsS", "--max-time", "15", f"https://{host}/install/v2"],
             env=download,
         )
-        own = b"647c49795aa06d778ba681b81aa85e70b3cdaf4af185f450a8ce1580a9e93cfd  beads-agent-setup.js"
+        own = b"11a0bad38c0ddb0c3bcfcd4565baf43fc01d2e1af7a6f87b0e9c72dcfcb53b34  beads-agent-setup.js"
         if script.count(own) != 1:
             return
         canonical = script.replace(own, b"0" * 64 + b"  beads-agent-setup.js")
