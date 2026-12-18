@@ -777,9 +777,39 @@ open asks. Without the file the hub uses GitHub when `inbox-app.env` and
 configuration is missing, stops the run with an error naming it. Each channel
 keeps durable state under `~/.local/state/beads-hub/channels/<name>/`.
 
-GitHub is the only channel today. To add one, implement `DecisionChannel` in
-`hub/inbox.js`, register it in `hub/channels.js` and pass `channelContract` from
-`hub/inbox-contract.js`.
+Channels:
+
+| Name       | Config file (mode 600)           | How answers arrive                              |
+| ---------- | -------------------------------- | ----------------------------------------------- |
+| `github`   | `inbox-app.env`, `inbox-app.pem` | Closing or commenting on the inbox issue        |
+| `telegram` | `telegram.env`                   | A button press, or a reply to the hub's message |
+
+### Telegram
+
+1. Create a bot with BotFather and keep it for the hub alone. Telegram hands
+   each update to one reader, and a bot with a webhook can't be polled.
+2. Send the bot any message from your account, so it may write to you. Your
+   numeric user id is the chat id of that private chat.
+3. Write `~/.config/beads-hub/telegram.env` (mode 600):
+
+   ```sh
+   TELEGRAM_BOT_TOKEN=<token from BotFather>
+   TELEGRAM_CHAT_ID=<your numeric user id, or a group id>
+   # Optional. Defaults to TELEGRAM_CHAT_ID. Needed for a group chat.
+   TELEGRAM_APPROVERS=<user id>,<user id>
+   ```
+
+4. Put `telegram` first in `channels.json`, followed by `github` if GitHub still
+   has open asks.
+
+Each decision arrives with one button per option, recommended first, and a "None
+of these" button that declines. A task arrives with Done and Not done. Reply to
+the message to answer in your own words. Presses and replies from anyone not in
+`TELEGRAM_APPROVERS` never answer. The hub polls `getUpdates` on the gate-alerts
+timer, so it needs no public address.
+
+To add another channel, implement `DecisionChannel` in `hub/inbox.js`, register
+it in `hub/channels.js` and pass `channelContract` from `hub/inbox-contract.js`.
 
 ## Wake an agent for its handoffs
 

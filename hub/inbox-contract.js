@@ -14,7 +14,9 @@ import { syncInbox } from './inbox.js';
  * @property {(ref:string, by:string, options?:{declined?:boolean})=>void} close - Someone answers on the platform.
  * @property {(ref:string, sender:string, text:string)=>void} reply
  * @property {(ref:string)=>boolean} isOpen - The ask is still in front of the owner.
- * @property {()=>number} posted - Messages posted so far.
+ * @property {()=>number} posted - Asks posted so far.
+ * @property {()=>string} [latest] - Ref of the newest ask, when refs are not
+ * simply 1, 2, 3 (a chat numbers every message, notes included).
  */
 
 const decision = JSON.stringify({
@@ -63,7 +65,7 @@ export async function channelContract(make) {
       open = [...open, { id, description: decision }];
       const { newPosts } = await sync();
       assert.equal(newPosts, 1, `${id} posted once`);
-      refs[id] = String(h.posted());
+      refs[id] = h.latest?.() ?? String(h.posted());
     };
     /** @param {string} id */
     const done = (id) => {
