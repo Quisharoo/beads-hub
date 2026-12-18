@@ -1,5 +1,7 @@
 # Beads hub
 
+Not the owner? Start with [core-setup.md](core-setup.md).
+
 Beads tracks shared agent tasks. The hub keeps its database outside the
 checkout. Why the hand-off loop works as it does:
 [decision records](decisions/README.md).

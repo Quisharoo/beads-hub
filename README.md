@@ -53,11 +53,11 @@ Beads Hub is less useful if you work with a single agent, or want a polished to-
 
 **You use a chat assistant with custom connectors:** follow [connect a chat app](docs/beads-hub.md#chatgpt-and-claude), using the address the hub's owner gives you.
 
-**You want your own hub:** follow the [runbook](docs/beads-hub.md), then send people your hub's `/join` link.
+**You want your own hub:** start with [core setup](docs/core-setup.md), the minimum path to a hub and one client. The [runbook](docs/beads-hub.md) covers the rest. Then send people your hub's `/join` link.
 
 ---
 
-**[Quickstart](docs/quickstart.md)** · [Client guide](docs/client.md) · [Runbook](docs/beads-hub.md) · [Decision records](docs/decisions/README.md) · [Dispatch](docs/dispatch.md)
+**[Quickstart](docs/quickstart.md)** · [Core setup](docs/core-setup.md) · [Client guide](docs/client.md) · [Runbook](docs/beads-hub.md) · [Decision records](docs/decisions/README.md) · [Dispatch](docs/dispatch.md)
 
 ## Develop
 
