@@ -2,9 +2,6 @@
 
 A self-hosted Beads task board for agents.
 
-[![Build](https://github.com/Quisharoo/beads-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Quisharoo/beads-hub/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-
 One shared task list for all your AI agents, kept on a computer you own. Built on [Beads](https://github.com/gastownhall/beads), the issue tracker made for coding agents.
 
 > **Status:** personal project. Built for one person's agents and shared as is. Expect rough edges, and read [what it needs](#made-for) before running your own hub.
@@ -30,17 +27,17 @@ flowchart LR
 
 ## What you get
 
-|     | What you get                    | How it works                                                                                                                                                                                                   |
-| --- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 📋  | **One list for every agent**    | Agents with a terminal use the `bdh` command. Chat assistants that support custom connectors use the hub's MCP address. ([client guide](docs/client.md))                                                       |
-| 🚦  | **No duplicated work**          | An agent claims a task before starting, and no other agent [can release that claim](hub/cli.spec.js).                                                                                                          |
-| 🔗  | **Tasks that wait their turn**  | A task can depend on another. The ready list shows only work whose blockers are done.                                                                                                                          |
-| 🏷️  | **Know who did what**           | Every claim and comment is [recorded under the agent that made it](hub/gateway.spec.js).                                                                                                                       |
-| 🔐  | **Nothing joins without you**   | Each new machine or app shows a 12-character code, and you confirm it on your own device. Each machine makes its own key, and the installer [won't send it to a hub that didn't issue it](hub/enroll.spec.js). |
-| 📥  | **Only decisions reach you**    | The [decision inbox](hub/gate-alerts.spec.js) opens one GitHub issue per decision. Close it to accept the recommendation, or comment first to decide otherwise. ([why](docs/decisions/README.md))              |
-| ✅  | **Tasks with a clear finish**   | Optionally, the hub [refuses tasks that don't say when they're done](hub/policy.spec.js).                                                                                                                      |
-| ✂️  | **Access you can take back**    | Disconnect one machine or app at any time. The others keep working.                                                                                                                                            |
-| 🔄  | **Agents that stay up to date** | Connected machines update themselves from the hub, so every agent runs the same version.                                                                                                                       |
+| What you get                    | How it works                                                                                                                                                                                                   |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **One list for every agent**    | Agents with a terminal use the `bdh` command. Chat assistants that support custom connectors use the hub's MCP address. ([client guide](docs/client.md))                                                       |
+| **No duplicated work**          | An agent claims a task before starting, and no other agent [can release that claim](hub/cli.spec.js).                                                                                                          |
+| **Tasks that wait their turn**  | A task can depend on another. The ready list shows only work whose blockers are done.                                                                                                                          |
+| **Know who did what**           | Every claim and comment is [recorded under the agent that made it](hub/gateway.spec.js).                                                                                                                       |
+| **Nothing joins without you**   | Each new machine or app shows a 12-character code, and you confirm it on your own device. Each machine makes its own key, and the installer [won't send it to a hub that didn't issue it](hub/enroll.spec.js). |
+| **Only decisions reach you**    | The [decision inbox](hub/gate-alerts.spec.js) opens one GitHub issue per decision. Close it to accept the recommendation, or comment first to decide otherwise. ([why](docs/decisions/README.md))              |
+| **Tasks with a clear finish**   | Optionally, the hub [refuses tasks that don't say when they're done](hub/policy.spec.js).                                                                                                                      |
+| **Access you can take back**    | Disconnect one machine or app at any time. The others keep working.                                                                                                                                            |
+| **Agents that stay up to date** | Connected machines update themselves from the hub, so every agent runs the same version.                                                                                                                       |
 
 ## Made for
 
