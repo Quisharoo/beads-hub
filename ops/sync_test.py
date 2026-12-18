@@ -830,6 +830,21 @@ class Reconcile(unittest.TestCase):
         kinds, _ = self.run_with(noted, "recovered", "github:o/r:nightly-ci:build")
         self.assertEqual(kinds, [("bdh", "close")])
 
+    def test_fresh_ci_failure_returns_a_needs_host_bead_to_dispatch(self):
+        # hub-bfb6n: a worker could not read the runner log, marked needs:host, and the
+        # next nightly failure was appended to a bead dispatch skips; nobody saw it.
+        def updates(bead, ref):
+            calls = []
+            sync.command = lambda *args, parse=True: [bead] if args[1] == "show" else calls.append(args)
+            sync.reconcile(sync.observation(ref, "t", "failed", "https://link", "details", "done"), {ref: bead}, True)
+            return [c for c in calls if c[:2] == ("bdh", "update")]
+        (update,) = updates(self.bead(labels=["ci", "needs:host"]), "github:o/r:nightly-ci:build")
+        self.assertEqual(update[update.index("--remove-label") + 1], "needs:host")
+        for bead, ref in [(self.bead(labels=["needs:host"], assignee="pro/claude/1"), "github:o/r:nightly-ci:build"),
+                          (self.bead(labels=["needs:host"]), "betterstack:heartbeat:1"),
+                          (self.bead(labels=["ci"]), "github:o/r:nightly-ci:build")]:
+            self.assertFalse(any("--remove-label" in c for c in updates(bead, ref)), ref)
+
     def test_claimed_bead_is_noted_once_and_left_to_its_holder(self):
         kinds, _ = self.run_with(self.bead(assignee="pro/codex/abc"), "unstuck")
         self.assertEqual(kinds, [("bdh", "update")])

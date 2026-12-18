@@ -34,7 +34,9 @@ require the owner go to the inbox.
   `host`, `media` or `metrics`. An authorized operator can find the original
   item with `bdh ready --label needs:host` (or its equivalent), claim it and
   remove the need only after resolving it. No extra task or owner gate is
-  needed.
+  needed. A CI bead (GitHub, TestFlight, Xcode Cloud) is the exception: a fresh
+  failure on it, unassigned, removes `needs:host`, since the new run carries new
+  evidence. Attempts stay counted, so a second miss opens recovery.
 - Host health and stalled deployment observations go directly to ops. A held
   release already has its own incident or decision. The health monitor checks
   disk, health and backup freshness together. It leaves assigned, blocked and
