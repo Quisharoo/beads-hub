@@ -270,13 +270,17 @@ export async function syncInbox({
     opened++;
     await save();
   }
+  /** @param {string} [login] */
+  const isOwner = (login) =>
+    login?.toLowerCase() === config.assignee.toLowerCase();
   const openIds = new Set(open.map((gate) => gate.id));
   for (const [id, number] of Object.entries(issues)) {
     const issue = z
       .object({
         state: z.string(),
         state_reason: z.string().nullish(),
-        closed_at: z.string().nullish()
+        closed_at: z.string().nullish(),
+        closed_by: z.object({ login: z.string() }).nullish()
       })
       .parse(await github(send, 'GET', `${path}/${number}`, auth));
     if (!openIds.has(id)) {
@@ -286,10 +290,21 @@ export async function syncInbox({
           state: 'closed',
           state_reason: 'completed'
         });
+    } else if (issue.state === 'closed' && !isOwner(issue.closed_by?.login)) {
+      // Only the owner answers. Reopen so the owner still sees the ask.
+      console.error(
+        'inbox %s closed by %s, not the owner: reopened',
+        id,
+        issue.closed_by?.login ?? 'unknown'
+      );
+      await github(send, 'PATCH', `${path}/${number}`, auth, {
+        state: 'open'
+      });
+      continue;
     } else if (issue.state === 'closed') {
       const comments = z
         .array(
-          z.object({ body: z.string(), user: z.object({ type: z.string() }) })
+          z.object({ body: z.string(), user: z.object({ login: z.string() }) })
         )
         .parse(
           await github(
@@ -300,7 +315,7 @@ export async function syncInbox({
           )
         );
       const answer = comments
-        .filter((c) => c.user.type !== 'Bot')
+        .filter((c) => isOwner(c.user.login))
         .at(-1)
         ?.body.trim();
       const ask = asks.get(id);
