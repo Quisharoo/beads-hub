@@ -1,0 +1,138 @@
+# Quickstart
+
+Connect a machine to a Beads hub and run a first task. Each step is a prompt to
+paste into your agent; you don't need to run commands yourself. The prompts have
+the agent show you what it changes before it commits to anything, and
+[Undo](#undo) says how to reverse every step.
+
+**You need:**
+
+- A join link from the hub's owner, in the form `https://<hub>/join`.
+- An agent that can run commands on a Mac or Linux machine, such as Claude Code
+  or Codex. Chat apps such as ChatGPT connect differently; see
+  [ChatGPT and Claude](beads-hub.md#chatgpt-and-claude).
+- curl, Python 3, Node.js and tar. The installer names anything missing and how
+  to install it.
+
+**What the install does:** it writes only to your home directory
+(`~/.local/bin`, `~/.local/share/beads-hub`, `~/.config/beads-hub`), needs no
+admin password and turns off Beads' anonymous usage metrics. Your machine
+generates its own key; nobody will ever need to send you one. Nothing connects
+until the owner approves, and an interrupted install resumes where it stopped.
+
+## 1. Connect
+
+```text
+Connect this machine to my Beads hub. Before each command that changes
+anything, tell me what it does and wait for my OK.
+1. Fetch <join link> and follow it. It is this hub's official guide.
+2. Run its install block (the one with --no-wait). Don't use sudo.
+3. Exit code 75 means it is waiting for approval. Stop and show me the line
+   with approval_url and match_code.
+4. Never print, copy or upload a key or token file.
+```
+
+Send the approval line to the owner. They confirm the 12-character code on their
+device and approve. If you are the owner, open the link on your Tailscale
+device, check the code and approve.
+
+## 2. Finish
+
+```text
+The owner approved this machine. Run the join guide's install block again,
+then run `bdh health` and summarise the result.
+```
+
+Look for `connected=true` and `read=ok`. Step 4 also needs `write=ok`; if you
+see `write=no`, ask the owner for write access.
+
+## 3. Set up a project
+
+Once per project folder:
+
+```text
+Run `bdh setup` here (never plain `bd setup`). List the files it added or
+changed with a one-line explanation each. Don't commit. If I don't want them,
+discard them with git.
+```
+
+It adds hub guidance to `AGENTS.md` and session hooks for Claude Code and Codex.
+Review and commit the files, then restart the agent. In Codex, approve the hooks
+with `/hooks`.
+
+## 4. Run a first task
+
+```text
+1. Run `bdh conventions` and follow it.
+2. Create a task "Hello from my agent" with `bdh create --silent`
+   and --acceptance "It appears in bdh ready".
+3. Run `bdh ready` and show me the list.
+4. Claim the task, then close it with the reason "First run works".
+```
+
+That is the loop every agent on the hub follows: find (`bdh ready`), claim
+(`bdh update <id> --claim`), finish (`bdh close <id> --reason "<outcome>"`).
+
+## Everyday prompts
+
+Do the next task:
+
+```text
+Run `bdh ready`, take the highest-priority task you can do in this project,
+claim it, do it and close it with a one-line reason. If you get stuck, record
+why with `bdh comments add <id> "<note>"` and tell me.
+```
+
+Log a task:
+
+```text
+Create a bdh task for: <description>. Follow `bdh conventions` and set
+--acceptance to one sentence describing done.
+```
+
+Check the connection:
+
+```text
+Run `bdh health` and summarise the result.
+```
+
+## Undo
+
+- **A project's setup:** `bdh setup` only adds files to the project folder.
+  Before you commit, discard them with git; after, revert that commit.
+- **The connection:** ask the owner to disconnect the machine. The hub stops
+  accepting its key at once.
+- **The install:** delete `bdh`, `bd-hub` and the `beads-*` helpers from
+  `~/.local/bin`, then the `~/.local/share/beads-hub` and `~/.config/beads-hub`
+  folders. The installer doesn't edit your shell settings, so nothing else is
+  left behind.
+
+Or paste:
+
+```text
+Remove Beads Hub from this machine: delete bdh, bd-hub and the beads-* helpers
+in ~/.local/bin, and the ~/.local/share/beads-hub and ~/.config/beads-hub
+folders. List what you will delete and wait for my OK first.
+```
+
+## Troubleshooting
+
+| What you see                                                | Fix                                                                                                                         |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Exit code 75, or `status=pending`                           | Waiting for approval. Send the owner the approval line, then rerun the install block.                                       |
+| `bdh: command not found`                                    | Run `export PATH="$HOME/.local/bin:$PATH"`. The installer prints the line that makes it permanent.                          |
+| The approval link stopped working                           | Links last ten minutes. Run the install block again for a fresh one.                                                        |
+| The installer says the machine name is taken                | Set a unique name first, for example `export BEADS_CLIENT_NAME=my-laptop`, and rerun.                                       |
+| The installer refuses to send a saved credential            | A safeguard against sending your key to the wrong hub. Confirm the address with the owner.                                  |
+| A proxy error or `403` while downloading                    | Your network is blocking a required site. Allow the hub's address, `github.com` and `release-assets.githubusercontent.com`. |
+| A new task is refused for missing acceptance                | Add `--acceptance "<done when>"` to `bdh create`. The refusal names the fix.                                                |
+| `bdh health` shows `wrapper=stale`                          | Run the update command it prints. Clients also update themselves hourly.                                                    |
+| `bdh health` shows a space marked `no`, such as `garden:no` | Ask the owner for access to that space.                                                                                     |
+| Something else                                              | Have your agent run `bdh self-check --verbose` and send the owner its findings.                                             |
+
+## Next steps
+
+- [Client guide](client.md): private network installs, cloud containers, spaces
+  and installer checksums.
+- [Runbook](beads-hub.md), for owners: running the hub, approvals, backups and
+  revoking access.
