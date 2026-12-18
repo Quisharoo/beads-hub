@@ -62,25 +62,26 @@ function fakeTelegram() {
     messages,
     calls,
     /** @param {number} message - @param {number} from @param {number} index */
-    press(message, from, index) {
+    press(message, from, index, chatId = Number(chat)) {
       updates.push({
         update_id: next++,
         callback_query: {
           id: 'cb' + next,
           from: { id: from },
           data: String(index),
-          message: { message_id: message }
+          message: { message_id: message, chat: { id: chatId } }
         }
       });
     },
     /** @param {number} message - @param {number} from @param {string} text */
-    reply(message, from, text) {
+    reply(message, from, text, chatId = Number(chat)) {
       updates.push({
         update_id: next++,
         message: {
+          chat: { id: chatId },
           from: { id: from },
           text,
-          reply_to_message: { message_id: message }
+          reply_to_message: { message_id: message, chat: { id: chatId } }
         }
       });
     }
@@ -120,6 +121,38 @@ async function dir(t) {
 test('the Telegram channel keeps the decision channel contract', async (t) => {
   const stateDir = join(await dir(t), 'telegram');
   await channelContract(async () => telegramHarness(stateDir));
+});
+
+test('matching message IDs in another chat cannot answer gates', async (t) => {
+  const h = telegramHarness(await dir(t));
+  const channel = h.channel();
+  const button = await channel.open('g1', undefined, 'Approve?');
+  const reply = await channel.open('g2', undefined, 'Approve?');
+  h.api.press(Number(button), ids.owner, 0, -100200);
+  h.api.reply(Number(reply), ids.owner, 'Yes', -100200);
+  for (const ref of [button, reply]) {
+    assert.equal((await channel.read(ref)).closed, false);
+    assert.ok(h.isOpen(ref));
+  }
+  h.api.reply(Number(reply), ids.owner, 'Later');
+  assert.equal((await h.channel().read(reply)).by, chat);
+});
+
+test('unlisted presses cannot affect a same-batch reply', async (t) => {
+  const h = telegramHarness(await dir(t));
+  const channel = h.channel();
+  for (const index of [0, 1]) {
+    const ref = await channel.open('g' + index, undefined, 'Approve?');
+    h.api.press(Number(ref), ids['someone-else'], index);
+    h.api.reply(Number(ref), ids.owner, 'Finished');
+  }
+  for (const ref of ['1', '2']) {
+    const answer = await channel.read(ref);
+    assert.equal(answer.by, chat);
+    assert.equal(answer.declined, undefined);
+    assert.equal(answer.choice, undefined);
+    assert.deepEqual(answer.replies, [{ sender: chat, text: 'Finished' }]);
+  }
 });
 
 test('a decision posts its options as buttons, recommended first', async (t) => {

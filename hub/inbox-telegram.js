@@ -83,6 +83,7 @@ const state = z.object({
     .default({})
 });
 
+const chat = z.object({ id: z.number() });
 const update = z.object({
   update_id: z.number(),
   callback_query: z
@@ -90,12 +91,13 @@ const update = z.object({
       id: z.string(),
       from: z.object({ id: z.number() }),
       data: z.string().optional(),
-      message: z.object({ message_id: z.number() }).optional()
+      message: z.object({ message_id: z.number(), chat }).optional()
     })
     .optional(),
   message: z
     .object({
       from: z.object({ id: z.number() }).optional(),
+      chat,
       text: z.string().optional(),
       reply_to_message: z.object({ message_id: z.number() }).optional()
     })
@@ -234,12 +236,15 @@ export function telegramChannel(config, stateDir, send = fetch) {
       const press = u.callback_query;
       if (press?.message) {
         acks.push(press.id);
+        // Telegram message IDs are unique only within a chat.
+        if (String(press.message.chat.id) !== config.chat) continue;
+        const by = String(press.from.id);
+        if (!config.approvers.has(by)) continue;
         const ref = String(press.message.message_id);
         const message = s.messages[ref];
         const index = Number(press.data);
         if (!message?.open || !Number.isInteger(index)) continue;
         const declinedAt = message.choices.length - 1;
-        const by = String(press.from.id);
         s.readings[ref] = {
           ...s.readings[ref],
           closed: true,
@@ -249,28 +254,25 @@ export function telegramChannel(config, stateDir, send = fetch) {
           at: new Date().toISOString()
         };
         // An approver's answer is final for this message, even in this batch.
-        if (config.approvers.has(by)) {
-          message.open = false;
-          answered.push(ref);
-        }
+        message.open = false;
+        answered.push(ref);
       }
       const reply = u.message;
       if (reply?.reply_to_message && reply.from && reply.text) {
+        if (String(reply.chat.id) !== config.chat) continue;
+        const sender = String(reply.from.id);
+        if (!config.approvers.has(sender)) continue;
         const ref = String(reply.reply_to_message.message_id);
         if (!s.messages[ref]?.open) continue;
-        const sender = String(reply.from.id);
         const previous = s.readings[ref];
         s.readings[ref] = {
-          ...previous,
           closed: true,
           by: sender,
           at: new Date().toISOString(),
           replies: [...(previous?.replies ?? []), { sender, text: reply.text }]
         };
-        if (config.approvers.has(sender)) {
-          s.messages[ref].open = false;
-          answered.push(ref);
-        }
+        s.messages[ref].open = false;
+        answered.push(ref);
       }
     }
     // Save before confirming: once the next getUpdates passes this offset,
