@@ -2,10 +2,10 @@
 
 ## reporting a vulnerability
 
-Report suspected vulnerabilities privately through GitHub, with
-[private vulnerability reporting](https://github.com/Quisharoo/beads-hub/security/advisories/new).
-Please do not open a public issue, pull request or discussion for a suspected
-vulnerability first.
+Report suspected vulnerabilities privately through GitHub's private
+vulnerability reporting: open this repository's **Security** tab and choose
+**Report a vulnerability** under _Security advisories_. Please do not open a
+public issue, pull request or discussion for a suspected vulnerability first.
 
 Include the affected version or commit, the steps to reproduce, and the impact
 you observed. We acknowledge reports as soon as we can and will keep you updated
