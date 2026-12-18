@@ -32,9 +32,17 @@ jobs:
       - name: Check
         if: matrix.node-version == '24.x'
         run: npm run all
-      - name: Test hub
+      # Release preparation runs these tests on the hub while the live hub holds
+      # its ports (hub-juaa0). A test that binds one fails here: let it share
+      # an existing listener instead.
+      - name: Test hub with the live hub's ports taken
         if: matrix.node-version != '24.x'
-        run: npm run test:hub
+        run: |
+          node -e "for (let p = 18130; p <= 18136; p++) require('node:net').createServer((s) => s.end()).listen(p, '127.0.0.1')" &
+          holder=$!
+          sleep 1
+          npm run test:hub
+          kill "$holder"
 
   # The gateway in front of the pinned real core, driven by the pinned client.
   # Unit tests use a fake core; this catches core behaviour changes.

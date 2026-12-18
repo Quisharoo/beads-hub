@@ -179,6 +179,20 @@ test(
 );
 
 test(
+  "a deferral names deploy.sh's reason on the unit's own line",
+  { skip: !GPG && 'needs gpg' },
+  (t) => {
+    const { run } = fixture(t);
+    const deferred = run({ SYNC_LOCK: 'held' });
+    assert.equal(deferred.status, 0);
+    assert.match(
+      deferred.stdout,
+      /^Deferred: sync lock held\. The next run retries\.$/m
+    );
+  }
+);
+
+test(
   'a deferred deploy retries on the next run without filing anything',
   { skip: !GPG && 'needs gpg' },
   (t) => {

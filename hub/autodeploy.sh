@@ -176,7 +176,10 @@ $(tail -n 40 "$log")" \
       filed=filed
     fi
     printf '%s %s %s\n' "$sha" "$since" "${filed:-}" > "$deferred"
-    echo 'Deferred; the next run retries.'
+    # journalctl -u can drop lines from short-lived children, so this line,
+    # written by the unit's own process, carries deploy.sh's reason.
+    reason=$(grep -v '^deploy.sh failed at line' -- "$log" | grep . | tail -n 1 || :)
+    echo "Deferred: ${reason:-deploy.sh gave no reason}. The next run retries."
     exit 0
     ;;
   3)
