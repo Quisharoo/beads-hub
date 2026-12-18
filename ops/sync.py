@@ -704,6 +704,12 @@ def arm(repo, number):
     """Enable squash auto-merge; return gh's reason when it refuses (its errors carry no secrets)."""
     result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo, "--auto", "--squash"],
                             capture_output=True, text=True, timeout=55)
+    if result.returncode and "clean status" in result.stderr:
+        # GitHub refuses to arm a PR whose required checks already pass, so one that went
+        # green while ops-sync was down would wait forever. Merge it now: branch protection
+        # still enforces the same required checks (no --admin).
+        result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo, "--squash"],
+                                capture_output=True, text=True, timeout=55)
     if result.returncode:
         lines = [line for line in result.stderr.splitlines() if line.strip()]
         return safe(lines[-1] if lines else f"gh exited {result.returncode}")
