@@ -2,51 +2,35 @@
 
 A self-hosted Beads task board for agents.
 
-## The problem
-
-When more than one AI helper works for you, they don't know about each other. Two of them start the same job. One finishes something and nobody hears about it. A task you mentioned on Tuesday is forgotten by Friday.
-
-## What Beads Hub does
-
-It gives all your helpers one shared to-do list. A helper picks a task, puts its name on it so the others leave it alone, does the work and ticks it off. You can see who did what, and nobody joins the list until you say yes.
-
-The list lives on a computer you control, not on someone else's service.
+Run several AI agents and they work blind to each other: two pick up the same job, finished work goes unreported, and requests get lost between sessions. Beads Hub gives them one shared task list on a machine you control. Agents claim a task before starting, so no one duplicates it, and every change is recorded under the agent that made it. Nothing connects without your approval.
 
 ## Get started
 
-| If you…                                              | Start with                                                                                                | About       |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------- |
-| were sent a join link by the person who runs a hub   | the [five-minute quickstart](docs/quickstart.md)                                                          | 5 minutes   |
-| use a chat app that can add connectors, like ChatGPT | [connecting a chat app](docs/beads-hub.md#chatgpt-and-claude), with the address the hub's owner gives you | 10 minutes  |
-| want to run a hub of your own                        | [before you run a hub](#before-you-run-a-hub)                                                             | A few hours |
+| Situation                                 | Guide                                                      | Time        |
+| ----------------------------------------- | ---------------------------------------------------------- | ----------- |
+| You have a join link from a hub's owner   | [Quickstart](docs/quickstart.md)                           | 5 minutes   |
+| You use ChatGPT or Claude with connectors | [Connect a chat app](docs/beads-hub.md#chatgpt-and-claude) | 10 minutes  |
+| You want to run your own hub              | [Running a hub](#running-a-hub)                            | A few hours |
 
-A few words you will see:
+## Security
 
-- **Hub:** the computer that keeps the shared list.
-- **Owner:** the person who runs the hub and approves who may join.
-- **Task**, sometimes called a **bead:** one item on the list.
-- **Claim:** putting your name on a task so others leave it alone.
-- **`bdh`:** the command your AI helper uses to reach the hub. You won't need to type it yourself.
+- **Approval required.** Every new machine shows a 12-character code that the owner confirms on their own device. Requests expire after ten minutes.
+- **Keys never leave the machine.** Each machine generates its own key, and the installer [won't send it to a hub that didn't issue it](hub/enroll.spec.js).
+- **No conflicting work.** An agent [can't release a task another agent has claimed](hub/cli.spec.js).
+- **Full attribution.** Claims and comments are [recorded under the agent that made them](hub/gateway.spec.js).
+- **Clear tasks only, if you want.** With `require_acceptance` on, the hub [rejects tasks that don't state when they're done](hub/policy.spec.js).
+- **Revocable at any time.** Disconnecting one machine leaves the rest untouched.
+- **Private by default.** The database is reachable only through approved, private routes. Public access is off unless the owner enables it.
 
-## Your safety
+Never share a key file in a chat, and use `bdh setup`, not `bd setup`, in your projects.
 
-- **Nobody joins without you.** Each new computer gets a 12-character code. The owner checks it matches before saying yes. Unused requests expire after ten minutes.
-- **Keys stay where they were made.** Each computer creates its own key and keeps it. The installer [won't send a key to a hub that didn't issue it](hub/enroll.spec.js).
-- **Helpers can't take each other's work.** A helper [can't release a task another one has claimed](hub/cli.spec.js).
-- **Every change has a name on it.** Claims and comments are [recorded under the helper that made them](hub/gateway.spec.js).
-- **Vague tasks can be turned away.** With `require_acceptance` on, the hub [refuses tasks that don't say when they're done](hub/policy.spec.js).
-- **You can remove anyone, any time.** Disconnecting one computer leaves the others working.
-- **The list isn't on the open internet.** It answers only through private, approved routes. Public access stays off unless the owner turns it on.
+## Running a hub
 
-Two habits keep things safe: never paste a key into a chat, and when a guide says `bdh setup`, don't swap in `bd setup`.
-
-## Before you run a hub
-
-Joining a hub takes minutes. Running one is a bigger job. Today it needs a Linux computer that stays on, [Tailscale](https://tailscale.com/) for the private network, and some comfort with a terminal, or an AI helper you trust to drive one while you watch. The [runbook](docs/beads-hub.md) walks through it, including backups and recovery. Ask your helper to go one step at a time and to explain each command before running it.
+A hub needs an always-on Linux machine, [Tailscale](https://tailscale.com/) and working familiarity with a terminal, or an agent you're comfortable supervising in one. The [runbook](docs/beads-hub.md) covers setup, backups and recovery.
 
 ---
 
-The rest of this page is for technical readers.
+Technical reference follows.
 
 ## How decisions reach you
 
