@@ -78,12 +78,14 @@ dependencies from `hub/package-lock.json`.
    | Setting                 | Value                                                                                                 |
    | ----------------------- | ----------------------------------------------------------------------------------------------------- |
    | `BEADS_EXPECTED_HOST`   | The node’s Tailscale DNS name without the trailing dot. Verify it against `tailscale status --json`.  |
+   | `BEADS_FRONT_DOOR`      | Optional. `tailscale` (default) or `proxy`; see [Without Tailscale](#without-tailscale).              |
    | `BEADS_PUBLIC_URL`      | The intended HTTPS origin, with no port, path or trailing slash. For Funnel, use the node’s DNS name. |
    | `BEADS_GITHUB_OWNER_ID` | The positive numeric GitHub account ID that can authorize public MCP.                                 |
 
-   Every release checks this file and matches the expected DNS name against the
-   running Tailscale node. The core service uses it for its allowed host and the
-   public service reads the URL and owner ID from it.
+   Every release checks this file and, unless `BEADS_FRONT_DOOR=proxy`, matches
+   the expected DNS name against the running Tailscale node. The core service
+   uses it for its allowed host and the public service reads the URL and owner
+   ID from it.
 
    Provision the following files directly from your secret store on the hub
    host, with shell tracing off and file mode 0600.
@@ -435,7 +437,8 @@ Serve port 10000 private and mapped to the service socket as shown above. On
 upgrade, repeat the port 10000 command after deployment. Keep the configuration
 directory mode 0700. TCP approval attempts are refused. Only Tailscale Serve may
 supply the Tailscale-User-Login header there. Protect the service account. Never
-forward a public proxy to that port.
+forward a public proxy to that port. For a hub without Tailscale, follow
+[Without Tailscale](#without-tailscale) instead.
 
 Create a mode 0600 `~/.config/beads-hub/enroll.json` with the hub DNS name and
 the owner's exact Tailscale login. Initialize `cli.json` to `{}` with mode 0600
@@ -456,6 +459,66 @@ device before approving the new client. Revoke with
 `scripts/disconnect-machine.sh <client-name>`. To disable public CLI access,
 turn off the 443 Funnel, move enroll.json aside and restart the automation
 service. Existing private access remains available.
+
+## Without Tailscale
+
+A plain VPS or home server can run its own reverse proxy instead of Tailscale
+Serve and Funnel
+([decision 0007](decisions/0007-front-door-without-tailscale.md)). The proxy
+keeps the same ports, 443 for the installer and 10000 for owner approval, so
+clients and the installer work unchanged. Approval then uses an owner key
+instead of a Tailscale login.
+
+1. Point a public DNS name at the host and set it as `BEADS_EXPECTED_HOST`. Add
+   `BEADS_FRONT_DOOR=proxy` to `deploy.env`.
+2. Make the owner key on the hub host. Save the key in your password manager;
+   the hub keeps only its digest.
+
+   ```sh
+   key=$(openssl rand -hex 32); echo "$key"
+   printf %s "$key" | sha256sum | cut -d' ' -f1
+   ```
+
+3. Write `enroll.json` (mode 0600) with the digest. Deploy refuses
+   `BEADS_FRONT_DOOR=proxy` with any other approval.
+
+   ```json
+   {
+     "host": "hub.example.test",
+     "approval": "owner-key",
+     "owner_key_sha256": "<64 lowercase hex characters>"
+   }
+   ```
+
+4. Install Caddy and use this profile. Caddy gets certificates automatically and
+   replaces client `X-Forwarded-*` headers, which the per-network limits rely
+   on. Only approval paths go through on 10000; core, Dolt and the CLI and
+   automation listener get no route.
+
+   ```caddyfile
+   hub.example.test {
+     reverse_proxy 127.0.0.1:18135
+   }
+   hub.example.test:10000 {
+     @owner path /admin /admin/login /approve/*
+     handle @owner {
+       reverse_proxy 127.0.0.1:18133
+     }
+     respond 404
+   }
+   ```
+
+   If the owner reaches the hub over a LAN or WireGuard, also limit 10000 with a
+   `remote_ip` matcher.
+
+5. Deploy, open `https://<host>:10000/admin`, sign in with the key and approve
+   the hub host's own machine from `/join`. Sessions last 12 hours and end when
+   the automation service restarts. To rotate the key, replace the digest and
+   restart `beads-hub-automation.service`.
+
+Not covered yet: a custom CA for `bdh`, the installer and `bd` (the hub needs a
+publicly trusted certificate for now), installer and connector wording that
+still names Tailscale, and passkey sign-in.
 
 ## Conventions
 

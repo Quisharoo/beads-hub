@@ -16,3 +16,4 @@ rejected, and when to change course.
 | [0003 One worker, no budgets, no dashboards](0003-capacity-and-visibility.md)   | Accepted 2026-12-14           |
 | [0004 Claims follow activity, for any agent](0004-claims-follow-activity.md)    | Accepted 2026-12-14           |
 | [0005 One repo owns the loop](0005-one-repo-owns-the-loop.md)                   | Accepted direction 2026-12-14 |
+| [0007 A front door without Tailscale](0007-front-door-without-tailscale.md)     | Accepted direction 2026-12-18 |

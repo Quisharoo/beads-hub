@@ -27,13 +27,13 @@ if [[ $(uname -s) != Linux || ! -f $deploy_config || -L $deploy_config ||
 fi
 
 # Read literal assignments. This file also serves as a systemd EnvironmentFile.
-unset BEADS_EXPECTED_HOST BEADS_PUBLIC_URL BEADS_GITHUB_OWNER_ID
+unset BEADS_EXPECTED_HOST BEADS_FRONT_DOOR BEADS_PUBLIC_URL BEADS_GITHUB_OWNER_ID
 unset BEADS_RELEASE_ORIGIN BEADS_SYNC_WINDOWS_UTC BEADS_SYNC_LOCK BEADS_SYNC_UNIT BEADS_DEPLOY_FAILURE_LABELS
 unset BEADS_DEPLOY_GNUPGHOME BEADS_DEPLOY_ALLOWED_SIGNERS BEADS_DEPLOY_DEFER_ALERT_SECONDS
 while IFS= read -r line || [[ -n $line ]]; do
   case $line in
     ''|\#*) ;;
-    BEADS_EXPECTED_HOST=*|BEADS_PUBLIC_URL=*|BEADS_GITHUB_OWNER_ID=*|BEADS_RELEASE_ORIGIN=*|\
+    BEADS_EXPECTED_HOST=*|BEADS_FRONT_DOOR=*|BEADS_PUBLIC_URL=*|BEADS_GITHUB_OWNER_ID=*|BEADS_RELEASE_ORIGIN=*|\
     BEADS_SYNC_WINDOWS_UTC=*|BEADS_SYNC_LOCK=*|BEADS_SYNC_UNIT=*|BEADS_DEPLOY_FAILURE_LABELS=*|\
     BEADS_DEPLOY_GNUPGHOME=*|BEADS_DEPLOY_ALLOWED_SIGNERS=*|BEADS_DEPLOY_DEFER_ALERT_SECONDS=*)
       key=${line%%=*}
@@ -45,7 +45,14 @@ while IFS= read -r line || [[ -n $line ]]; do
 done < "$deploy_config"
 dns='[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+'
 if [[ ! ${BEADS_EXPECTED_HOST:-} =~ ^$dns$ ]]; then
-  echo 'Set BEADS_EXPECTED_HOST to the Tailscale DNS hostname in deploy.env.' >&2
+  echo 'Set BEADS_EXPECTED_HOST to the hub DNS hostname in deploy.env.' >&2
+  exit 2
+fi
+# What terminates TLS in front of the hub (decision 0007). Tailscale Serve is
+# the default; proxy is an operator-run reverse proxy such as Caddy.
+front_door=${BEADS_FRONT_DOOR:-tailscale}
+if [[ ! $front_door =~ ^(tailscale|proxy)$ ]]; then
+  echo 'Set BEADS_FRONT_DOOR to tailscale or proxy in deploy.env.' >&2
   exit 2
 fi
 if [[ $option == --enable-public ]] &&
@@ -54,9 +61,17 @@ if [[ $option == --enable-public ]] &&
   echo '--enable-public requires a valid BEADS_PUBLIC_URL and BEADS_GITHUB_OWNER_ID in deploy.env.' >&2
   exit 2
 fi
-actual_host=$(tailscale status --json | jq -er .Self.DNSName)
-if [[ ${actual_host%.} != "$BEADS_EXPECTED_HOST" ]]; then
-  echo 'Tailscale DNS name does not match deploy.env.' >&2
+if [[ $front_door == tailscale ]]; then
+  actual_host=$(tailscale status --json | jq -er .Self.DNSName)
+  if [[ ${actual_host%.} != "$BEADS_EXPECTED_HOST" ]]; then
+    echo 'Tailscale DNS name does not match deploy.env.' >&2
+    exit 2
+  fi
+elif [[ -e $config/enroll.json ]] &&
+     ! jq -e '.approval == "owner-key"' "$config/enroll.json" >/dev/null; then
+  # A proxy forwards whatever headers a client sends, so it must never front
+  # approvals that trust the Tailscale identity header.
+  echo 'BEADS_FRONT_DOOR=proxy requires "approval": "owner-key" in enroll.json.' >&2
   exit 2
 fi
 
