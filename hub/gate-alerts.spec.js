@@ -51,7 +51,7 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   );
   /** @type {{id:string,status:string,await_type:string,description?:string}[]} */
   let items = [];
-  /** @type {{state:string, state_reason?:string, comments:{body:string,user:{type:string}}[]}[]} */
+  /** @type {{state:string, state_reason?:string, comments:{body:string,user:{login:string}}[], closed_by?:string}[]} */
   const issues = [];
   /** @type {string[]} */
   const calls = [];
@@ -108,8 +108,16 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
         }
         const issue = issues[Number(match[1]) - 1];
         if (match[2]) return Response.json(issue.comments);
-        if (method === 'PATCH') issue.state = 'closed';
+        if (method === 'PATCH') {
+          const patch = JSON.parse(String(options?.body));
+          issue.state = patch.state;
+          if (patch.state === 'closed') issue.closed_by = 'inbox-app[bot]';
+        }
         return Response.json({
+          closed_by:
+            issue.state === 'closed'
+              ? { login: issue.closed_by ?? 'owner' }
+              : null,
           state: issue.state,
           state_reason: issue.state_reason ?? null,
           closed_at: issue.state === 'closed' ? '2026-12-17T08:55:54Z' : null
@@ -139,12 +147,13 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
     ]
   ]);
 
-  // A comment answers differently; bot comments are not answers.
+  // A comment answers differently; only the owner's comments are answers.
   items = [{ ...gate, id: 'hub-g2' }];
   assert.equal(await run(), 1);
   issues[1].comments.push(
-    { body: 'Hold until Monday', user: { type: 'User' } },
-    { body: 'automated note', user: { type: 'Bot' } }
+    { body: 'Hold until Monday', user: { login: 'Owner' } },
+    { body: 'automated note', user: { login: 'inbox-app[bot]' } },
+    { body: 'Ship it now', user: { login: 'collaborator' } }
   );
   issues[1].state = 'closed';
   await run();
@@ -175,7 +184,7 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   ];
   await run();
   issues[3].state = 'closed';
-  issues[3].comments.push({ body: 'Finished', user: { type: 'User' } });
+  issues[3].comments.push({ body: 'Finished', user: { login: 'owner' } });
   await run();
   assert.match(resolved[2][1], /Verify in the system.*Name appears.*Finished/);
 
@@ -205,4 +214,16 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   await run();
   assert.match(resolved[resolved.length - 1][1], /not done/);
   assert.doesNotMatch(resolved[resolved.length - 1][1], /Verify in the system/);
+
+  // Someone other than the owner closing the issue answers nothing: it reopens.
+  items = [{ ...gate, id: 'hub-g7' }];
+  await run();
+  Object.assign(issues[6], { state: 'closed', closed_by: 'collaborator' });
+  const before = resolved.length;
+  await run();
+  assert.equal(resolved.length, before, 'non-owner close does not resolve');
+  assert.equal(issues[6].state, 'open', 'reopened for the owner');
+  Object.assign(issues[6], { state: 'closed', closed_by: 'owner' });
+  await run();
+  assert.equal(resolved.at(-1)?.[0], 'hub-g7');
 });
