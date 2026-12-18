@@ -65,11 +65,12 @@ dependencies from `hub/package-lock.json`.
    build uses go1.27.3) and the systemd user manager are available. Release
    preparation installs the locked hub dependencies, runs the gateway tests, and
    builds the HTTP core from the checksum-pinned Beads v1.4.0 source
-   (`hub/prepare-core.sh`), unpatched. The core units run `current/core/bd` and
-   use the same workspace, host allowlist and gateway token registry; the stock
-   `bin/bd` handles workspace initialization and administrative commands. Before
-   checking the pinned Dolt version, it disables update notices in the hub’s
-   isolated Dolt config under `~/.local/state/beads-hub/dolt-config`.
+   (`hub/prepare-core.sh`), with one patch, `hub/core-memory-author.patch`. The
+   core units run `current/core/bd` and use the same workspace, host allowlist
+   and gateway token registry; the stock `bin/bd` handles workspace
+   initialization and administrative commands. Before checking the pinned Dolt
+   version, it disables update notices in the hub’s isolated Dolt config under
+   `~/.local/state/beads-hub/dolt-config`.
 2. Create `~/.config/beads-hub` mode 0700 on the hub host. Copy the structure of
    [deploy.env.example](../hub/deploy.env.example) to an operator-owned, mode
    0600 `~/.config/beads-hub/deploy.env`. Use literal assignments without quotes
