@@ -690,6 +690,24 @@ It polls instead of following `events:watch` because the events journal is off,
 and enabling it adds a journal write to every mutation. Revisit if: something
 else needs the journal.
 
+## Wake an agent for its handoffs
+
+`beads-hub-handoff-wake.timer` checks every minute for open, unclaimed beads
+labelled `handoff-<agent>` and POSTs `{"label", "ids"}` to that agent's webhook.
+The agent then reads and claims the beads with its own `bdh` credentials, so the
+payload carries no bead content and no secret. A bead still unclaimed an hour
+later is sent again, and a failed webhook is retried on the next run. Configure
+`~/.config/beads-hub/handoff-wake.json` (mode 600; the URL is the only secret):
+
+```json
+{
+  "targets": [{ "label": "handoff-example", "url": "https://example.com/wake" }]
+}
+```
+
+Without it the timer logs once per run and sends nothing. Check
+`journalctl --user -u beads-hub-handoff-wake`.
+
 ## Approve on a phone
 
 On the owner's Tailscale device, bookmark `https://<host>:10000/admin`. The
