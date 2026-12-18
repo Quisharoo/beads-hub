@@ -174,6 +174,33 @@ pair is core 1.4.0 and client 1.4.0. Older clients lack `connect`. The gateway
 reads the deployed core version at startup. A mismatch fails `bdh self-check`.
 Redeploy the pinned core and rerun the installer.
 
+## Private CA
+
+A hub whose certificate comes from a private CA (Caddy's internal CA, step-ca, a
+`.lan` name) needs its root certificate on each client. Never turn off TLS
+verification and never add the CA to the system store. Get the CA file and its
+SHA-256 from the owner through a channel you already trust, then pass both to
+the first download and the installer:
+
+```sh
+export BEADS_HUB_HOST=hub.example.lan
+export BEADS_HUB_CA=$HOME/hub-root.crt
+export BEADS_HUB_CA_SHA256=<64 hex characters from the owner>
+printf '%s  %s\n' "$BEADS_HUB_CA_SHA256" "$BEADS_HUB_CA" | sha256sum -c - &&
+  installer=$(curl -qfsS --cacert "$BEADS_HUB_CA" --retry 5 --retry-delay 2 --retry-connrefused "https://$BEADS_HUB_HOST/install") &&
+  bash -c "$installer" install --no-wait &&
+  export PATH="$HOME/.local/bin:$PATH"
+```
+
+On macOS use `shasum -a 256 -c -`. The installer refuses a CA without its pin or
+with the wrong one before it contacts the hub. It saves the CA as
+`~/.config/beads-hub/ca.pem` (0600) and uses it only for the hub: `bdh`,
+self-update and `bd` (through `bd connect --ca-file`) trust that file alone for
+hub requests, while GitHub downloads keep the system store. Later runs need
+neither variable. When the owner rotates the CA, rerun with the new file and
+pin. If the hub moves to a publicly trusted certificate, remove `ca.pem` and
+`~/.local/share/beads-hub/client/spaces`, then rerun the installer.
+
 ## Cloud containers
 
 Use one identity per trusted environment. Every job with the secret can read

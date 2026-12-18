@@ -520,9 +520,15 @@ instead of a Tailscale login.
    the automation service restarts. To rotate the key, replace the digest and
    restart `beads-hub-automation.service`.
 
-Not covered yet: a custom CA for `bdh`, the installer and `bd` (the hub needs a
-publicly trusted certificate for now), installer and connector wording that
-still names Tailscale, and passkey sign-in.
+With a private CA instead of ACME (Caddy's `tls internal`, step-ca, a `.lan`
+name), give each client the root certificate and its SHA-256 out of band; see
+[Private CA](client.md#private-ca). With `tls internal` the root is
+`/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt` for the apt
+package; get its pin with `sha256sum` on the hub host. Clients never need the CA
+in the system store.
+
+Not covered yet: a private CA for cloud containers and `scripts/join.sh`,
+installer and connector wording that still names Tailscale, and passkey sign-in.
 
 ## Conventions
 

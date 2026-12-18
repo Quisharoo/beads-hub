@@ -19,7 +19,8 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
     fi
   fi
   printf 'client_release=%s\n' CLIENT_RELEASE_PLACEHOLDER
-  declare -f use_hub_proxy
+  printf 'hub_ca=%q\n' "$hub_ca"
+  declare -f use_hub_proxy hub_curl
   cat <<'CHECK'
 # bdh --space NAME COMMAND... runs the native client against a custom hub
 # space with this machine's credential, in a workspace of its own.
@@ -38,7 +39,7 @@ if [[ ${1:-} == --space ]]; then
     use_hub_proxy
     mkdir -p -m 700 "$space_dir"
     if command -v git >/dev/null; then git -C "$space_dir" init -q --template=; fi
-    ( cd -- "$space_dir" && BEADS_DIR="$space_dir/.beads" "$bin/bd-hub" connect "https://$endpoint/$2" >/dev/null ) || {
+    ( cd -- "$space_dir" && BEADS_DIR="$space_dir/.beads" "$bin/bd-hub" connect "https://$endpoint/$2" ${hub_ca:+--ca-file "$hub_ca"} >/dev/null ) || {
       echo "Cannot reach space $2. Run bdh health: it lists the spaces this machine can use." >&2
       rm -rf -- "${space_dir:?}/.beads"
       exit 1
@@ -54,7 +55,7 @@ if [[ -z $space_dir && ( ${1:-} == help || ${1:-} == --help || ${1:-} == -h ) ]]
   printf '%s\n' 'bdh --space NAME COMMAND  Run any command below in a hub space (bdh health lists them).' ''
 fi
 if [[ -z $space_dir && ${1:-} == unclaim ]]; then
-  export BEADS_HUB_URL="https://$endpoint" BEADS_HUB_TOKEN_FILE="$token_file" BEADS_HUB_PROJECT="$expected_project"
+  export BEADS_HUB_URL="https://$endpoint" BEADS_HUB_TOKEN_FILE="$token_file" BEADS_HUB_PROJECT="$expected_project" BEADS_HUB_CA_FILE="$hub_ca"
 fi
 # Every command starts the hourly update check in the background, so agents
 # without session hooks stay current too. It never delays or fails the command.
@@ -74,7 +75,7 @@ if [[ -n $limit || ${1:-} == self-check || ${1:-} == health || ${1:-} == convent
   probe() {
     printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
       # Retry briefly so a hub restart (every deploy) reads as slow, not down.
-      curl -qfsS --connect-timeout 2 --max-time 3 --retry 3 --retry-delay 1 --retry-connrefused -H @- -H "BD-Project-ID: $expected_project" "https://$endpoint/$1"
+      hub_curl -fsS --connect-timeout 2 --max-time 3 --retry 3 --retry-delay 1 --retry-connrefused -H @- -H "BD-Project-ID: $expected_project" "https://$endpoint/$1"
   }
   ready_read() {
     probe "v0/beads/ready?limit=${limit:-1}&sort=priority&exclude_type=epic&brief=true" |
@@ -108,7 +109,7 @@ if sys.argv[1]:
     info=$(probe "identity?versions=2&client=$client_release") || exit 0
     [[ ${info##* client=} != "$client_release" ]] || exit 0
     echo "$(date -u +%FT%TZ) updating client $client_release -> ${info##* client=}"
-    installer=$(curl -qfsS --connect-timeout 2 --max-time 20 --retry 5 --retry-delay 2 --retry-connrefused "https://${endpoint%%:*}/install") || {
+    installer=$(hub_curl -fsS --connect-timeout 2 --max-time 20 --retry 5 --retry-delay 2 --retry-connrefused "https://${endpoint%%:*}/install") || {
       if [[ -n ${BEADS_HUB_PROXY:-} ]]; then
         # Never print a proxy's credentials: background updates log stderr.
         proxy=$BEADS_HUB_PROXY
@@ -127,7 +128,7 @@ if sys.argv[1]:
   if [[ $1 == conventions ]]; then
     # Read the status code: curl's exit code for HTTP errors varies by transport.
     reply=$(printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
-      curl -qsS --connect-timeout 2 --max-time 3 -H @- -w '\n%{http_code}' "https://$endpoint/conventions") || {
+      hub_curl -sS --connect-timeout 2 --max-time 3 -H @- -w '\n%{http_code}' "https://$endpoint/conventions") || {
       echo "Cannot reach $endpoint. Run bdh health." >&2
       exit 1
     }
@@ -187,7 +188,7 @@ if sys.argv[1]:
   if [[ $release != "$client_release" ]]; then
     wrapper=stale
     # shellcheck disable=SC2016
-    printf 'wrapper=stale This bdh is older than the hub. Update it: installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused https://%s/install) && bash -c "$installer" install --no-wait\n' "${endpoint%%:*}" >&2
+    printf 'wrapper=stale This bdh is older than the hub. Update it: installer=$(curl -qfsS %s--retry 5 --retry-delay 2 --retry-connrefused https://%s/install) && bash -c "$installer" install --no-wait\n' "${hub_ca:+--cacert $hub_ca }" "${endpoint%%:*}" >&2
   fi
   echo "connected=true identity=$actor project=$project read=ok write=$write delete=no sweep=no metrics=off core=$core client=$version wrapper=$wrapper"
   if [[ -n $spaces ]]; then
@@ -212,7 +213,8 @@ CHECK
   unset BEADS_HTTP_TOKEN
   export BEADS_DIR="$client/.beads" BD_BACKUP_ENABLED=0
   export BEADS_HTTP_TOKEN_COMMAND="$endpoint=cat \"$token_file\""
-  "$bin/bd-hub" connect "https://$endpoint" --expect-project-id "$project_id" >/dev/null
+  # bd records the CA in its sidecar and trusts only it for this hub.
+  "$bin/bd-hub" connect "https://$endpoint" --expect-project-id "$project_id" ${hub_ca:+--ca-file "$hub_ca"} >/dev/null
 )
 # bd warns on every call unless its directory is private.
 chmod 700 "$client/.beads"

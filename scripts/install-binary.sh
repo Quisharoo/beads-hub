@@ -37,3 +37,8 @@ use_hub_proxy() {
     unset NO_PROXY no_proxy
   fi
 }
+# A hub on a private CA: hub requests trust only the owner's CA. GitHub and
+# every other host keep the system store.
+hub_curl() {
+  if [[ -n $hub_ca ]]; then curl -q --cacert "$hub_ca" "$@"; else curl -q "$@"; fi
+}
