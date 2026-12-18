@@ -1,24 +1,26 @@
 # Five-minute quickstart
 
-This page gets one computer onto a Beads hub and gives you a first win: your
-agent adds a task, sees it on the shared list and ticks it off.
+By the end of this page, your AI helper will be on a shared list with the other
+helpers you use. You'll know it worked because it adds a task, sees it on the
+list and ticks it off.
+
+You won't need to type commands yourself. Each step is a message you paste to
+your AI helper, and each message tells it when to stop and show you what it
+found.
 
 You need two things before you start:
 
 - **A join link from the hub's owner.** It looks like `https://<hub>/join`. If
   you run the hub yourself, you are the owner.
-- **An agent that can run terminal commands**, such as Claude Code or Codex, on
-  a Mac or Linux computer. Chat apps without a terminal connect a different way:
-  see [ChatGPT and Claude](beads-hub.md#chatgpt-and-claude).
+- **An AI helper that can run commands on your computer**, such as Claude Code
+  or Codex, on a Mac or Linux computer. Chat apps without a terminal connect a
+  different way: see [ChatGPT and Claude](beads-hub.md#chatgpt-and-claude).
 
-The computer also needs curl, Python 3, Node.js and tar. Most Macs and Linux
-machines have them. If one is missing, the installer names it and prints the
-command that installs it.
+The computer also needs curl, Python 3, Node.js and tar. Many computers already
+have most of them; Node.js is often the one to add. If anything is missing, the
+installer says which and prints the command that installs it.
 
-You can do every step by pasting a prompt into your agent. Each prompt says what
-the agent should stop and show you, so nothing happens behind your back.
-
-## What is safe here
+## What's safe
 
 - The install puts files only in your home folder (`~/.local/bin`,
   `~/.local/share/beads-hub` and `~/.config/beads-hub`). It does not need an
@@ -33,7 +35,7 @@ the agent should stop and show you, so nothing happens behind your back.
 
 ## Step 1: Connect (about 2 minutes)
 
-Paste this into your agent. Put your join link where it says so.
+Paste this to your AI helper. Put your join link where it says so.
 
 ```text
 Connect this computer to my Beads hub.
@@ -44,9 +46,9 @@ Connect this computer to my Beads hub.
 4. Never print, copy or upload any key or token file.
 ```
 
-Your agent shows you a line with an approval link and a 12-character match code.
-Send that line to the owner. The owner checks the same code on their own device
-and approves.
+Your helper shows you a line with an approval link and a 12-character match
+code. Send that line to the owner. The owner checks the same code on their own
+device and approves.
 
 If you are the owner, open the approval link on your Tailscale device, check
 that the code matches, choose what the computer may do and approve.
@@ -63,11 +65,12 @@ then run `bdh health` and tell me in one sentence whether the connection works.
 A healthy result starts with `connected=true` and shows `read=ok`. Step 4 also
 needs `write=ok`. If you see `write=no`, ask the owner to allow updates for this
 computer. For anything else, see
-[If something goes wrong](#if-something-goes-wrong).
+[If something goes wrong](#if-something-doesnt-work).
 
 ## Step 3: Set up a project (about 1 minute)
 
-Do this inside each project folder where agents should use the hub.
+Do this once in each project folder where your helpers should use the shared
+list.
 
 ```text
 In this project folder, run `bdh setup`. Never run plain `bd setup`.
@@ -79,7 +82,7 @@ Do not commit anything yet.
 and Codex to use the hub. Look over the files, commit them when you are happy,
 then restart the agent. In Codex, trust the new hooks with `/hooks`.
 
-## Step 4: Your first task (about 1 minute)
+## Step 4: Try it (about 1 minute)
 
 ```text
 Using bdh:
@@ -90,13 +93,13 @@ Using bdh:
 4. Claim the new task, then close it with the reason "First run works".
 ```
 
-You just did the whole loop that every agent on the hub follows: **find**
+That's the whole routine every helper on the hub follows: **find**
 (`bdh ready`), **claim** (`bdh update <id> --claim`), **finish**
 (`bdh close <id> --reason "<outcome>"`).
 
 ## Prompts to keep
 
-Paste these whenever you want them.
+Paste these any time.
 
 Pick up work:
 
@@ -119,7 +122,7 @@ Check the connection:
 Run `bdh health` and explain the result to me in plain words.
 ```
 
-## If something goes wrong
+## If something doesn't work
 
 | What you see                                                | What it means and what to do                                                                                                      |
 | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
