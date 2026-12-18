@@ -66,6 +66,36 @@ Both belong to core operation.
 
 Go to [Optional extras](#optional-extras) for every other timer.
 
+## Binaries and checksums
+
+Deploy checks only the version strings (`bd version 1.4.0`,
+`dolt version 2.7.5`), not a digest, so verifying the download is your job.
+Linux assets:
+
+| Tool         | Release asset                    | SHA-256                                                            | Where the digest comes from                                                                                                                             |
+| ------------ | -------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Beads v1.4.0 | `beads_1.4.0_linux_amd64.tar.gz` | `aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d` | Pinned in this repo: `scripts/install-binary.sh` (client installer), `Linux-x86_64` line.                                                               |
+| Beads v1.4.0 | `beads_1.4.0_linux_arm64.tar.gz` | `aeeb3adf3bec5d6d85a682d6e45db42f674d0f874e4dd17b8cc75047dd233ad0` | Pinned in this repo: same file, `Linux-aarch64` line.                                                                                                   |
+| Dolt v2.7.5  | `dolt-linux-amd64.tar.gz`        | `ab4f57f6031da5123d4edb9fa43676d5fe50cd08d099cdf3e0ae632bf378dbba` | Pinned in this repo (`scripts/contract/fetch.sh`), and equal to the digest GitHub lists for that asset on the dolthub/dolt v2.7.5 release (2026-12-18). |
+| Dolt v2.7.5  | `dolt-linux-arm64.tar.gz`        | `56d1fbf89f173ba386421f13d401efce1dc1bd50f7f981ce37479b6aaa548d69` | Not pinned in this repo. Read from the dolthub/dolt v2.7.5 release's per-asset digest through the GitHub releases API on 2026-12-18. Recheck it there.  |
+
+- Beads:
+  `https://github.com/gastownhall/beads/releases/download/v1.4.0/<asset>`. The
+  archive holds `bd`. The release also carries a `checksums.txt` you can compare
+  (the homelab retest checked the amd64 tarball against it).
+- Dolt: `https://github.com/dolthub/dolt/releases/download/v2.7.5/<asset>`. The
+  archive unpacks to `dolt-linux-<arch>/bin/dolt`. The retest found no checksums
+  file at the release URL, so the only upstream source is the per-asset digest:
+  `gh api repos/dolthub/dolt/releases/tags/v2.7.5 --jq '.assets[] | [.name,.digest] | @tsv'`.
+- The repo pins the Beads digests and the amd64 Dolt digest. The two arm64 rows
+  are checked against upstream only; no hub has run on arm64 (see
+  [arm64](#what-you-need) above).
+- Go module path: the core build fetches source from the `gastownhall/beads`
+  repo by commit, but the module inside it is `github.com/steveyegge/beads` (see
+  `hub/core-memory-author.patch`). That matters only if you fetch it through the
+  Go module proxy yourself, as `go install` would. With the release archives
+  above you never need it.
+
 ## Credentials and config files
 
 Everything below lives under `~/.config/beads-hub` on the hub host unless the
@@ -106,9 +136,10 @@ generates its own key, and nothing sends it to a hub that did not issue it.
    - **Proxy:** point a public DNS name at the host, open 443 and 10000 in its
      firewall, and install Caddy.
    - Install the tools in the table above.
-   - Download Beads v1.4.0 and Dolt v2.7.5 for your platform, verify the
-     upstream checksums, and put the binaries at `~/services/beads-hub/bin/bd`
-     and `~/services/beads-hub/bin/dolt`.
+   - Download the Beads and Dolt release archives named in
+     [Binaries and checksums](#binaries-and-checksums), verify each SHA-256, and
+     put `bd` and `dolt` at `~/services/beads-hub/bin/bd` and
+     `~/services/beads-hub/bin/dolt`.
    - Clone this repository and switch to `main`.
 
 2. **Write `deploy.env`.** Create the directory
@@ -214,6 +245,38 @@ generates its own key, and nothing sends it to a hub that did not issue it.
 On a machine you can reach over SSH, `scripts/connect-machine.sh <name>` is an
 alternative to step 7. See
 [private network install](client.md#private-network-install).
+
+## Outbound calls
+
+Every host the hub and clients contact, read from the code. "Account?" means you
+need your own account or credential with that service. Rows marked optional
+belong to features you can leave unconfigured.
+
+| Host                                                                  | When                                                                                     | Why                                                                                                 | Account?                          | Can it be avoided?                                                                                         |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `github.com`, `release-assets.githubusercontent.com` (release assets) | Hub step 1 (you); every client install (`scripts/install-binary.sh`)                     | Beads and Dolt release archives                                                                     | No                                | Hub: fetch elsewhere, copy the files, check the digests above. Client: no mirror setting.                  |
+| `codeload.github.com`                                                 | Every release preparation (`hub/prepare-core.sh`)                                        | Beads source tarball, checked against a pinned SHA-256                                              | No                                | No setting. An offline hub must serve an identical archive itself (a `curl` shim, per the homelab retest). |
+| `proxy.golang.org`, `sum.golang.org` (Go toolchain and module proxy)  | Every release preparation, when the core is built                                        | `GOTOOLCHAIN=go1.27.3` downloads that toolchain, then the core's modules                            | No                                | Possibly through your own `GOPROXY` mirror. Untested here.                                                 |
+| `registry.npmjs.org`                                                  | Every release preparation (`npm ci`)                                                     | Locked gateway dependencies; every `resolved` URL in `hub/package-lock.json` is on this host        | No                                | Possibly through an npm registry mirror. Untested here.                                                    |
+| `api.github.com` (through `gh`)                                       | Deploy, only if `cloud-hook-repos` lists repos; auto-deploy                              | Compares each listed repo's cloud hook with this release's, and auto-deploy opens a PR to update it | Yes: a GitHub login for `gh`      | Yes: leave `cloud-hook-repos` empty and auto-deploy unconfigured. Optional.                                |
+| `github.com/web-flow.gpg`                                             | Once, when you set up auto-deploy signers                                                | Imports GitHub's commit-signing key (runbook, step 3)                                               | No                                | Yes: auto-deploy is optional; name your own signers instead. Optional.                                     |
+| `api.github.com`, `github.com` (`hub/inbox-github.js`, ops-sync)      | Runtime                                                                                  | Decision inbox issues through a GitHub App; ops-sync reads PRs and CI through `gh`                  | Yes: a GitHub App, a private repo | Yes: pick another channel in `channels.json`, and leave `ops.json` absent. Optional.                       |
+| `api.telegram.org`                                                    | Runtime (`hub/inbox-telegram.js`)                                                        | Polls and posts the decision inbox through your bot                                                 | Yes: a Telegram bot token         | Yes. Optional.                                                                                             |
+| The HTTPS webhook URLs you list in `handoff-wake.json`                | Runtime (`hub/handoff-wake.js`)                                                          | POSTs to wake an agent when a handoff waits                                                         | Whatever that service needs       | Yes: the timer exits 0 without its config. Optional.                                                       |
+| `api.github.com`, `github.com` (`hub/public.js`)                      | Runtime, only with `--enable-public`                                                     | GitHub OAuth sign-in for chat apps                                                                  | Yes: a GitHub OAuth app           | Yes: not part of the core path. Optional.                                                                  |
+| `sentry.io`, `uptime.betterstack.com`, `appstoreconnect.apple.com`    | Runtime, only if `ops.json` names them (`ops/sync.py`)                                   | Syncs incidents, monitors and build status into beads                                               | Yes: a token for each             | Yes: ops-sync exits 0 when not configured. Optional.                                                       |
+| Tailscale control plane and certificate issuer                        | Deploy (`tailscale status`) and runtime, Tailscale front door only                       | Node identity, Funnel and HTTPS certificates                                                        | Yes: a Tailscale account          | Yes: use the proxy front door.                                                                             |
+| A public certificate authority (Caddy's default)                      | Runtime, proxy front door only                                                           | Caddy obtains and renews the certificate for your DNS name                                          | No                                | Not with a public name. A private CA is not supported yet (hub-acpi7).                                     |
+| Beads usage metrics host (`gastownhall-eventsapi.com`)                | Off: `hub/deploy.sh` and the client installer run `bd metrics off`                       | Anonymous usage metrics, on in stock Beads                                                          | No                                | Already avoided on the hub's stock `bd` and on clients. The source-built core is not separately checked.   |
+| Dolt usage metrics host (`eventsapi.dolthub.com`) and release check   | Off: deploy sets `metrics.disabled` and `versioncheck.disabled` in the hub's Dolt config | Dolt usage metrics and the "latest release" check                                                   | No                                | Already avoided under the hub's `DOLT_ROOT_PATH`. A `dolt` you run by hand elsewhere still has both on.    |
+
+Sources: `scripts/install-binary.sh`, `hub/prepare-core.sh`, `hub/deploy.sh`,
+`hub/autodeploy.sh`, `hub/inbox-github.js`, `hub/inbox-telegram.js`,
+`hub/handoff-wake.js`, `hub/public.js`, `ops/sync.py`, `hub/package-lock.json`.
+The two usage-metrics hostnames come from the
+[homelab retest](setup-friction/sovereign-homelab-retest.md), which saw them in
+the binaries and in a blocked connection, not from this repo's code. Calls made
+by your OS package manager, or by the tools you install, are out of scope.
 
 ## What a default deploy also starts
 
