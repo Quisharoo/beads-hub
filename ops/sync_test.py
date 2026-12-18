@@ -398,6 +398,21 @@ class AutoMerge(unittest.TestCase):
         self.assertEqual(enabled, [7])
         self.assertEqual(hub.writes, [("gh", "pr", "merge")])
 
+    def test_a_pr_already_clean_is_merged_since_github_will_not_arm_it(self):
+        # onemore#3362 and #3363 went green while ops-sync was failing and were then refused forever.
+        calls = []
+        def run(args, **kwargs):
+            calls.append(args)
+            refused = "--auto" in args and args[3] == "1"
+            return subprocess.CompletedProcess(args, 1 if refused else 0, "",
+                                               "GraphQL: Pull request Pull request is in clean status" if refused else "")
+        with patch.object(sync.subprocess, "run", run):
+            self.assertIsNone(sync.arm("o/r", 1))
+            self.assertIsNone(sync.arm("o/r", 2))
+        self.assertEqual(calls, [["gh", "pr", "merge", "1", "-R", "o/r", "--auto", "--squash"],
+                                 ["gh", "pr", "merge", "1", "-R", "o/r", "--squash"],
+                                 ["gh", "pr", "merge", "2", "-R", "o/r", "--auto", "--squash"]])
+
     def test_dry_run_changes_nothing(self):
         enabled, hub = self.run_with([{"number": 7, "isDraft": False, "autoMergeRequest": None}], apply=False)
         self.assertEqual((enabled, hub.writes), ([7], []))
