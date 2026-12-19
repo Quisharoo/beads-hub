@@ -28,8 +28,10 @@ SCRATCH = ".build"
 
 
 def changes(root, *flags):
-    """git status of the checkout, without the worker's scratch."""
-    return call("git", "status", "--porcelain", *flags, "--", ".", ":(exclude)" + SCRATCH, cwd=root)
+    """git status of the checkout, without the worker's scratch or the
+    dependencies the supervisor installed (install_dependencies)."""
+    return call("git", "status", "--porcelain", *flags, "--", ".", ":(exclude)" + SCRATCH,
+                ":(exclude,glob)**/node_modules/**", ":(exclude,glob)node_modules/**", cwd=root)
 
 
 def call(*args, cwd=None):
@@ -201,8 +203,29 @@ def worker_args(root, result):
     ]
 
 
+def install_dependencies(root, log):
+    """The worker has no network, so npm ci inside it fails ENOTCACHED and its
+    checks never run (hub-ew0ox). Install each committed lockfile here first.
+    --ignore-scripts: the lockfile may come from a PR head, and this runs with
+    the operator's credentials. A failure is logged; the worker reports it."""
+    try:
+        locks = call("git", "ls-files", "--", "package-lock.json", "*/package-lock.json", cwd=root)
+    except (subprocess.CalledProcessError, OSError):
+        return
+    for lock in sorted(locks.splitlines(), key=lambda lock: (lock.count("/"), lock)):
+        if lock.count("/") > 1:
+            continue
+        where = (root / lock).parent
+        result = subprocess.run(
+            ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+            cwd=where, stdout=log, stderr=subprocess.STDOUT, timeout=600,
+        )
+        print(f"npm ci in {where.relative_to(root) or '.'} exited {result.returncode}", file=log, flush=True)
+
+
 def work(row, repo, root, sha):
     with tempfile.TemporaryDirectory() as temp, (LOG / (row["id"] + ".log")).open("a") as log:
+        install_dependencies(root, log)
         output = Path(temp) / "report"
         env = {k: os.environ[k] for k in ("HOME", "PATH", "USER", "LANG") if k in os.environ}
         # The sandbox cannot write the host's TMPDIR; keep temp files in the scratch folder.

@@ -577,6 +577,51 @@ class Lifecycle(unittest.TestCase):
             self.assertIn("repos/org/app/compare/" + pair, cmd.call_args.args)
             self.assertIn("orphaned delta", d.brief(row, "org/app", "abc"))
 
+class Dependencies(unittest.TestCase):
+    def test_installs_committed_lockfiles_without_scripts_before_the_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            for lock in ["package-lock.json", "hub/package-lock.json", "a/b/package-lock.json", "untracked/package-lock.json"]:
+                (root / lock).parent.mkdir(parents=True, exist_ok=True)
+                (root / lock).write_text("{}")
+            subprocess.run(["git", "add", "package-lock.json", "hub", "a"], cwd=root, check=True)
+            ran = []
+            real = subprocess.run
+
+            def fake(args, **kw):
+                if args[0] == "npm":
+                    ran.append((args, Path(kw["cwd"])))
+                    return subprocess.CompletedProcess(args, 1)
+                return real(args, **kw)
+
+            with open(root / "log", "w") as log, patch.object(d.subprocess, "run", fake):
+                d.install_dependencies(root, log)
+            self.assertEqual(ran, [(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], root / where)
+                                   for where in (".", "hub")])
+            self.assertIn("npm ci in hub exited 1", (root / "log").read_text())
+
+    def test_installed_dependencies_do_not_block_worktree_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            (root / ".gitignore").write_text("node_modules/\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], cwd=root, check=True)
+            for where in ("node_modules/a", "hub/node_modules/b"):
+                (root / where).mkdir(parents=True)
+                (root / where / "index.js").write_text("")
+            self.assertEqual(d.changes(root, "--ignored"), "")
+            (root / "stray.log").write_text("")
+            self.assertIn("stray.log", d.changes(root, "--ignored"))
+
+    def test_a_folder_outside_git_installs_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp, open(Path(tmp) / "log", "w") as log:
+            (Path(tmp) / "package-lock.json").write_text("{}")
+            d.install_dependencies(Path(tmp), log)
+            self.assertEqual((Path(tmp) / "log").read_text(), "")
+
+
 class LogArchive(unittest.TestCase):
     def test_note_names_archived_copy_or_falls_back_to_local(self):
         with tempfile.TemporaryDirectory() as temp:

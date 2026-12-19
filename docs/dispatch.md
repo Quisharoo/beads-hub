@@ -89,5 +89,9 @@ timeout note names an owner-only copy of the bead's log on that host instead of
 the Mac's local path. A failed copy falls back to the local path and never
 blocks the note.
 
+The worker has no network. Before it starts, the dispatcher runs
+`npm ci --ignore-scripts` for each committed `package-lock.json` at the root or
+one folder down, so the worker can run the repo's checks.
+
 Use `npm run test:ops` on the Mac to exercise the installed sandbox. Dispatch
 timings and individual logs live under `~/Library/Logs/ops-dispatch`.
