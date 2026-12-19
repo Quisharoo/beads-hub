@@ -763,11 +763,16 @@ def finish(row, repo, root, sha, report, workflow=None):
             "status" if action == "run" else "state",
         )
     elif action == "verified" or (action == "not_reproduced" and row.get("issue_type") == "bug"):
-        note = f"{action} at {sha}: {note} See {log_ref(ident)}."
+        ref = log_ref(ident)
+        note = f"{action} at {sha}: {note} See {ref}."
         if observed(row):
             # The next independent observation decides: retire, wait or retry.
             return park(row, "--set-metadata", "awaiting_source=true",
                         "--unset-metadata", "dispatch_owner", "--append-notes", note)
+        if len(note) > CLOSE_REASON_MAX:
+            # The hub stores at most 255 characters of reason; keep the report in notes.
+            call("bdh", "update", ident, "--append-notes", note)
+            note = f"{action} at {sha}. Report in notes. See {ref}."[:CLOSE_REASON_MAX]
         return call("bdh", "close", ident, "--reason", note)
     else:
         raise ValueError("Unknown handoff")
@@ -800,6 +805,9 @@ def record_wait(row, repo, action, number, note):
 # Optional {"host": <ssh host>, "dir": <absolute path>} from dispatch.json. The
 # Pro's own log is unreadable from other machines and goes with disk cleanup.
 ARCHIVE = None
+
+
+CLOSE_REASON_MAX = 255
 
 
 def log_ref(ident):
