@@ -12,6 +12,38 @@ export const ownerStyleHash = createHash('sha256')
   .digest('base64');
 export const ownerHead = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Beads Hub</title><style>${style}</style>`;
 
+/**
+ * What the owner pastes to a new agent. It names only this hub's public join
+ * link and the steps the guide there runs, so it carries no key, token or
+ * approval: the agent makes its own key and the owner still matches its code.
+ *
+ * @param {string} host
+ * @param {boolean} [privateCa]
+ */
+export function agentInvite(host, privateCa = false) {
+  const link = 'https://' + host + '/join';
+  return [
+    'Join my Beads Hub.',
+    ...(privateCa
+      ? [
+          'This hub uses a private certificate authority. I will send you its CA file and SHA-256 separately; fetch the link with `curl --cacert <CA file>`.'
+        ]
+      : []),
+    `1. Open ${link} and run its first install block. You need no key or token from me.`,
+    '2. It stops with a `status=pending` line. Send me that line, then wait while I match the code and approve.',
+    `3. Run the same block again, then run \`bdh ready --limit 1\` and tell me the task it lists.`,
+    `If a download is blocked, ask me to allow ${host}, github.com and release-assets.githubusercontent.com in your network settings.`
+  ].join('\n');
+}
+/**
+ * Copies the invite. Served inline on /admin and allowed by its CSP hash; it
+ * makes no requests. Without it the invite is still selectable text.
+ */
+export const inviteScript = `const text=document.getElementById('invite');const statusLine=document.getElementById('invite-status');document.getElementById('invite-copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(text.textContent);statusLine.textContent='Copied. Paste it to the agent.';}catch{getSelection().selectAllChildren(text);statusLine.textContent='Copying was blocked. The invite is selected: copy it by hand.';}});`;
+export const inviteScriptHash = createHash('sha256')
+  .update(inviteScript)
+  .digest('base64');
+
 /** @typedef {{actor:string,label?:string,grants:Record<string,string[]>,kind:string,version:string}} Access */
 /** @typedef {{list:()=>Access[],revoke:(actor:string)=>boolean}} OAuthAdmin */
 /** @param {string} value */
@@ -84,8 +116,10 @@ export function administration(
    * @param {import('express').Request} req
    * @param {import('express').Response} res
    * @param {string} [links] - Extra owner links under the heading.
+   * @param {{text:string,note?:string}} [invite] - The agent invite, from
+   * agentInvite. The page then needs inviteScriptHash in its CSP.
    */
-  async function handle(req, res, links = '') {
+  async function handle(req, res, links = '', invite) {
     if (req.method === 'POST') {
       const form = new URLSearchParams(res.locals.raw_body.toString('utf8'));
       const action = form.get('action');
@@ -158,10 +192,13 @@ export function administration(
         return `<details><summary>${html(actor)} (${html(label ?? kind)})</summary><p>${scopes}</p><form method="post"><input type="hidden" name="kind" value="${kind}"><input type="hidden" name="actor" value="${html(actor)}"><input type="hidden" name="version" value="${version}"><label><input type="checkbox" required name="confirm" value="yes">Remove all access for this entry</label> <button name="action" value="revoke">Revoke</button></form></details><hr>`;
       })
       .join('');
+    const inviting = invite
+      ? `<h2>Invite an agent</h2><p>Paste this to a new agent. It holds no key or token: you still match its code and approve it here.${invite.note ? ' ' + html(invite.note) : ''}</p><p class="ask" id="invite">${html(invite.text)}</p><button id="invite-copy" type="button">Copy invite for an agent</button><p id="invite-status" role="status"></p><script>${inviteScript}</script>`
+      : '';
     return res
       .type('html')
       .send(
-        `${ownerHead}<h1>Beads Hub</h1>${links}<h2>Waiting on you</h2><ul>${waiting}</ul><h2>Machines behind</h2><p>Each updates itself at its next bdh command.</p><ul>${lagging}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}`
+        `${ownerHead}<h1>Beads Hub</h1>${links}${inviting}<h2>Waiting on you</h2><ul>${waiting}</ul><h2>Machines behind</h2><p>Each updates itself at its next bdh command.</p><ul>${lagging}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}`
       );
   }
   return {

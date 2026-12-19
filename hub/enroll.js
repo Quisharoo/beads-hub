@@ -9,7 +9,13 @@ import { lstat, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { administration, ownerHead, ownerStyleHash } from './admin.js';
+import {
+  administration,
+  agentInvite,
+  inviteScriptHash,
+  ownerHead,
+  ownerStyleHash
+} from './admin.js';
 import { authenticate } from './automation.js';
 import { cliTools, mountCli, mountSpaceCli, spaceScopes } from './cli.js';
 import { clientsBehind, recordClient } from './clients.js';
@@ -515,6 +521,15 @@ export function enrollment(
   const { host } = parsed;
   const mode = parsed.approval ?? 'tailscale';
   const origin = 'https://' + host + ':10000';
+  // A Tailscale hub's /join reaches agents off the tailnet only through the
+  // public CLI install; a proxy hub always serves it on 443.
+  const invite = {
+    text: agentInvite(host, parsed.private_ca === true),
+    note:
+      mode === 'tailscale'
+        ? 'Agents off your tailnet can open the link only while port 443 serves the public CLI install (runbook: Optional public CLI installation).'
+        : undefined
+  };
   const signIn =
     'owner_key_sha256' in parsed ? ownerKey(parsed, now, directory) : undefined;
   const app = createGatewayApp();
@@ -686,13 +701,20 @@ export function enrollment(
    * Headers every owner page sends.
    *
    * @param {import('express').Response} res
-   * @param {boolean} [script] - Sign-in and passkey pages run the WebAuthn
-   * script, allowed by its hash; no other owner page runs any script.
+   * @param {'passkey'|'invite'} [script] - Sign-in and passkey pages run the
+   * WebAuthn script and /admin the invite copy button, each allowed by its
+   * hash; no other owner page runs any script.
    */
-  function ownerHeaders(res, script = false) {
+  function ownerHeaders(res, script) {
+    const scripts =
+      script === 'passkey'
+        ? `script-src 'sha256-${passkeyScriptHash}'; connect-src 'self'; `
+        : script === 'invite'
+          ? `script-src 'sha256-${inviteScriptHash}'; `
+          : '';
     res.set({
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${ownerStyleHash}'; ${script ? `script-src 'sha256-${passkeyScriptHash}'; connect-src 'self'; ` : ''}frame-ancestors 'none'; form-action 'self'`,
+      'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${ownerStyleHash}'; ${scripts}frame-ancestors 'none'; form-action 'self'`,
       // Browsers send `Origin: null` on form posts under no-referrer, which
       // fails the origin check below. same-origin keeps the real origin.
       'Referrer-Policy': 'same-origin'
@@ -718,7 +740,7 @@ export function enrollment(
     ];
     for (const [path, handler] of routes)
       privateApp.all(path, (req, res) => {
-        ownerHeaders(res, true);
+        ownerHeaders(res, 'passkey');
         if (!rightHost(req))
           return res
             .status(403)
@@ -730,7 +752,7 @@ export function enrollment(
     if (signIn) {
       // The owner key, not the transport, proves the owner here, so the
       // proxy may reach the TCP listener. The Tailscale header is ignored.
-      ownerHeaders(res);
+      ownerHeaders(res, req.path === '/admin' ? 'invite' : undefined);
       if (!rightHost(req))
         return res
           .status(403)
@@ -745,7 +767,7 @@ export function enrollment(
     } else {
       // The TCP listener is still used for bearer-authorized automation.
       if (!privateSockets.has(req.socket)) return res.sendStatus(403);
-      ownerHeaders(res);
+      ownerHeaders(res, req.path === '/admin' ? 'invite' : undefined);
       // Serve rewrites Host on Unix backends and sets the original authority
       // itself. Only trust this header on the private socket checked above.
       if (!rightHost(req))
@@ -773,7 +795,8 @@ export function enrollment(
       return admin.handle(
         req,
         res,
-        signIn ? '<a href="/admin/passkey">Passkeys</a>' : ''
+        signIn ? '<a href="/admin/passkey">Passkeys</a>' : '',
+        invite
       );
     }
     const id = req.params.id;

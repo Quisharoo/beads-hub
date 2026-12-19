@@ -7,7 +7,8 @@ the agent show you what it changes before it commits to anything, and
 
 **You need:**
 
-- A join link from the hub's owner, in the form `https://<hub>/join`.
+- A join link from the hub's owner, in the form `https://<hub>/join`. The owner
+  copies it with **Copy invite for an agent** on their owner page.
 - Only for a hub on a private CA: the CA file and its SHA-256, from the owner
   through a channel you already trust. Without them the link fails with a
   certificate error (curl exit 60).

@@ -15,6 +15,7 @@ on:
       - scripts/e2e/**
       - scripts/install.sh
       - scripts/refresh-installer.js
+      - hub/admin.js
       - hub/deploy.sh
       - hub/enroll.js
       - hub/http.js

@@ -207,8 +207,20 @@ pass "Caddy replaces client X-Forwarded-For (the hub saw $address)"
 [[ $(status -b "$jar" "$link") == 410 ]] || fail 'a denied request is still pending'
 pass 'the owner denies a request from /admin'
 
-step 'Step 7: enroll this host from /join (docs/client.md, Private CA)'
-join=$("${c[@]}" -f "https://$host/join")
+step 'Step 7: enroll this host from the owner page invite (docs/client.md, Private CA)'
+# What "Copy invite for an agent" copies: the page holds it as text, so read it
+# here as the agent would receive it, and follow only what it says.
+invite=$(admin | perl -0777 -ne 'if (/<p class="ask" id="invite">([^<]*)<\/p>/) { $_ = $1; s/&lt;/</g; s/&gt;/>/g; s/&quot;/"/g; s/&amp;/&/g; print }')
+printf '%s\n' "$invite"
+[[ -n $invite ]] || fail '/admin shows no agent invite'
+grep -qF 'Copy invite for an agent' <<< "$(admin)" || fail '/admin has no copy action'
+link=$(grep -oE 'https://[^ ]+/join' <<< "$invite")
+[[ $link == "https://$host/join" ]] || fail "the invite names $link, not https://$host/join"
+grep -qF 'bdh ready --limit 1' <<< "$invite" || fail 'the invite does not list one ready task'
+grep -qE '[0-9a-f]{12,}' <<< "$invite" && fail 'the invite carries hex that may be a key or digest'
+grep -qF "$key" <<< "$invite" && fail 'the invite carries the owner key'
+pass 'the owner page invite names this hub and carries no secret'
+join=$("${c[@]}" -f "$link")
 grep -qF "BEADS_HUB_HOST=$host" <<< "$join" || fail '/join does not name the hub'
 installer=$("${c[@]}" -f "https://$host/install")
 wrong=0
@@ -251,6 +263,10 @@ git init -q "$project"
 cd "$project"
 bdh setup >/dev/null
 id=$(bdh create --silent 'Proxy front door check' --acceptance 'The owner answered its gate')
+ready=$(bdh ready --limit 1)
+echo "$ready"
+grep -qF "$id" <<< "$ready" || fail 'bdh ready --limit 1 does not list the new task'
+pass 'the invited machine lists one ready task'
 gate=$(bdh gate create --type=human --blocks "$id" --json --reason \
   '{"kind":"task","what":"Confirm the proxy front door works","when_where":"Any browser, one minute","steps":["Open the admin page"],"done_when":"The gate is closed"}' |
   jq -r '.id // .gate.id // empty')
