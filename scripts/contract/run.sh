@@ -158,6 +158,12 @@ refused 'create without a project names the fix' 'exactly one of repo:\*, person
   bd create 'no project' -d probe --acceptance 'closed by the test' -l ops
 id=$(bd create 'work' -d probe --acceptance 'closed by the test' -l ops,repo:contract --json | jq -r .id || true)
 check 'create with acceptance and a project' test -n "$id"
+bd show "$id" --json | jq '[{before: .[0], changes: {priority: 3, append_notes: "triaged"}}]' > "$work/plan.json"
+check 'groom applies a guarded edit' bdh_session writer groom "$work/plan.json" --apply
+check 'resume verifies without duplicating notes' bdh_session writer groom "$work/plan.json" --apply
+check 'groom preserves project and source' jq -e \
+  '.[0] | .priority == 3 and .notes == "triaged" and .description == "probe" and (.labels | index("repo:contract") != null)' \
+  <<< "$(bd show "$id" --json)"
 check 'wrapper claim' bdh_session holder update "$id" --claim
 refused 'other session cannot unclaim' 'Cannot release' bdh_session other unclaim "$id"
 check 'holder can still heartbeat' bdh_session holder heartbeat "$id"
