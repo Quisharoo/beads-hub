@@ -8,7 +8,39 @@ listed under [Optional extras](#optional-extras) and can wait.
 Only joining someone else's hub? Skip this page and use the
 [quickstart](quickstart.md).
 
+## Try it on one machine
+
+A local trial needs no invitation, domain or public server. Pick
+[Docker Compose](#try-docker-compose) or, without Docker,
+[the local launcher](#run-a-local-hub).
+
+Know its limits before you start:
+
+- **One client.** The trial has no owner page and no invites, so no other
+  machine can join. Agents on the same machine can still compete for tasks; see
+  [two agents on one trial hub](#two-agents-on-one-trial-hub).
+- **Disposable data.** Tasks stay in the trial. A shared hub cannot import them;
+  see [trial data](#trial-data).
+
+Evaluating for a team or several machines? Skip the trial and read
+[what you need](#what-you-need) and [choose a front door](#choose-a-front-door).
+A shared hub needs an always-on Linux host, Tailscale or a public DNS name with
+a reverse proxy, and the owner approves each machine once.
+
 ## Try Docker Compose
+
+Check Docker and Compose v2 first:
+
+```bash
+docker compose version
+```
+
+It should print `Docker Compose version v2…`. If `docker` is missing, or only
+the old `docker-compose` (v1) command exists, install Docker Engine with the
+Compose plugin from
+[Docker's install guide](https://docs.docker.com/compose/install/linux/). Debian
+12's own `docker-compose` package is v1 and does not work here. No Docker? Use
+[the local launcher](#run-a-local-hub) instead.
 
 From the checkout root, use Docker with Compose v2 on amd64 or arm64 (including
 Apple Silicon). The build downloads the pinned core, Beads CLI and Dolt for your
@@ -66,6 +98,52 @@ state directory private (0700). It contains the database, project, logs and
 credentials. Stop with Ctrl-C and repeat the launcher command with the same
 directory to resume. Keep the checkout and binaries in place for the generated
 wrapper.
+
+## Two agents on one trial hub
+
+Each agent session claims under its own name, so two sessions on one machine
+compete for tasks just as two machines would. `BEADS_CALLER_SESSION` names the
+session. Set it in each terminal; coding agents such as Claude Code and Codex
+set their own.
+
+Terminal A creates two tasks and claims the first:
+
+```bash
+dibs() { "$HOME/dibs-state/client/bdh" "$@"; }
+export BEADS_CALLER_SESSION=a
+one=$(dibs create "Task one" -d demo --acceptance "closed" --silent)
+two=$(dibs create "Task two" -d demo --acceptance "closed" --silent)
+dibs update "$one" --claim
+echo "one=$one two=$two"
+```
+
+Terminal B tries the same task, then takes the other one. Paste the two IDs from
+terminal A:
+
+```bash
+dibs() { "$HOME/dibs-state/client/bdh" "$@"; }
+export BEADS_CALLER_SESSION=b
+one=<task one ID> two=<task two ID>
+dibs update "$one" --claim # fails: 409 already_claimed
+dibs ready                 # lists only task two
+dibs update "$two" --claim # succeeds
+```
+
+`dibs show "$one"` still names session A as the assignee. With Compose, run each
+command as `docker compose exec -e BEADS_CALLER_SESSION=a hub dibs …` (or `=b`),
+since each `exec` is a new process.
+
+Sessions share their machine's key. On a shared hub, each separately enrolled
+machine has its own key, approved once by the owner, and can be disconnected on
+its own. The claim rules are the same.
+
+## Trial data
+
+Trial tasks stay in the trial. No supported route moves them into a shared hub:
+the hub client can export but not import, and a shared hub starts empty. Treat
+trial data as disposable. To keep a record, `dibs export -o trial.jsonl` writes
+the tasks to a file; recreate the ones you still need on the shared hub. Trial
+credentials never move: each machine enrolls with the shared hub afresh.
 
 ## What you need
 
