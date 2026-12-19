@@ -5,7 +5,7 @@
 # Startup prints each step and keeps the current one in STATE/startup. Tool
 # output from setup steps (Git, Dolt and Beads first-run notes) goes to
 # STATE/startup.log and is shown only when a step fails. DIBS_START_TIMEOUT
-# (seconds, default 240) bounds every wait: a step still waiting then fails,
+# (seconds, default 240) bounds each service port wait separately,
 # naming the step and its log.
 set -euo pipefail
 umask 077
@@ -13,7 +13,6 @@ hub=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 dolt_port=28130 core_port=28131 gateway_port=28132
 pids=()
 stage='not started'
-start_deadline=0
 
 # Shown by the placeholder client and the Compose health check.
 set_status() {
@@ -74,7 +73,8 @@ stop_local() {
 wait_port() {
   local pid=$! name=$1 port=$2 log=$3
   pids+=("$pid")
-  while ((SECONDS < start_deadline)); do
+  local deadline=$((SECONDS + ${DIBS_START_TIMEOUT:-240}))
+  while ((SECONDS < deadline)); do
     kill -0 "$pid" 2>/dev/null || { fail_step "$log" "$name exited."; return 1; }
     if (echo > "/dev/tcp/127.0.0.1/$port") 2>/dev/null; then return 0; fi
     sleep 0.5
@@ -133,7 +133,6 @@ init_workspace() (
 
 start_local() {
   local port
-  start_deadline=$((SECONDS + ${DIBS_START_TIMEOUT:-240}))
   for port in "$dolt_port" "$core_port" "$gateway_port"; do
     if (echo > "/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
       echo "Loopback port $port already occupied" >&2

@@ -144,3 +144,32 @@ test('shutdown stops this instance’s detached database proxy and no other', as
   assert.equal(mine(), true);
   assert.equal(theirs(), false);
 });
+
+test('slow workspace initialization cannot use up the next listener wait', () => {
+  const run = spawnSync(
+    'bash',
+    [
+      '-c',
+      `
+    source hub/local.sh
+    work=$(mktemp -d)
+    DIBS_START_TIMEOUT=2
+    start_deadline=$((SECONDS + DIBS_START_TIMEOUT))
+    step 'creating the workspace'
+    sleep 3
+    step 'starting the core'
+    python3 -c 'import socket,time
+s=socket.socket()
+s.bind(("127.0.0.1",28181))
+s.listen()
+s.accept()
+time.sleep(10)' &
+    child=$!
+    trap 'kill "$child" 2>/dev/null || true; wait "$child" || true; rm -rf "$work"' EXIT
+    wait_port core 28181 /dev/null
+  `
+    ],
+    { encoding: 'utf8' }
+  );
+  assert.equal(run.status, 0, run.stderr);
+});

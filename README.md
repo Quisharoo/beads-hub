@@ -4,7 +4,7 @@ A shared to-do list for you and your AI agents.
 
 An agent calls dibs on a task before it starts, so no two agents do the same work.
 
-The list lives on a hub: one small server you run. Your agents connect to it from any machine. Free, open source and built on the [Beads](https://github.com/gastownhall/beads) tracker, which the installer sets up for you.
+You can [try Dibs for free on one machine](docs/core-setup.md#try-it-on-one-machine) without setting up a separate server. To share the list across machines, run a small server called a hub. Free, open source and built on the [Beads](https://github.com/gastownhall/beads) tracker, which the installer sets up for you.
 
 > **Status:** personal project. Built for one person's agents and shared as is. Expect rough edges, and read [what it needs](#made-for) before running your own hub.
 

@@ -946,6 +946,17 @@ with patch.dict(os.environ, BEADS_ACTOR="second"), \\
     row.update(notes="", assignee="second")
     attempt()
     assert bd.call_count == 4
+    import io
+    from contextlib import redirect_stderr
+    from subprocess import TimeoutExpired
+    row.update(assignee="first")
+    bd.side_effect = [json.dumps([row]), TimeoutExpired("update", 5)]
+    with redirect_stderr(io.StringIO()) as errors:
+        attempt()
+    assert "held by first" in errors.getvalue()
+    assert "dibs ready" in errors.getvalue()
+    assert "could not confirm the competing claim note" in errors.getvalue()
+    assert "Could not verify" not in errors.getvalue()
 `);
 });
 
