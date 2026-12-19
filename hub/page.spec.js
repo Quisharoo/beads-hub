@@ -238,7 +238,7 @@ test('the approval confirmation is a page with next steps and a way back', async
     nav: { passkeys: false }
   });
   assert.match(page, /^<!doctype html>/);
-  assert.match(page, /<title>Approved laptop-01 · Beads Hub<\/title>/);
+  assert.match(page, /<title>Approved laptop-01 · Dibs<\/title>/);
   assert.match(page, /<h1>laptop-01 is approved<\/h1>/);
   assert.ok(
     page.includes(
