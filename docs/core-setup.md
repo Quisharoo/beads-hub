@@ -95,6 +95,9 @@ core and the CLI gateway to loopback ports 28130–28132. No front door or syste
 setup is needed. Use Bash 4.3+, Node.js 22.16+, npm, Git, Python 3, jq, OpenSSL
 and the pinned binaries below.
 
+Run it as a regular user, not root: Beads refuses a root-owned workspace. In a
+fresh container, create one first (`useradd -m dibs && su - dibs`).
+
 <details>
 <summary>Fresh Debian 12 or 13? Install the prerequisites</summary>
 

@@ -21,6 +21,10 @@ what counts as the public interface.
 
 ### Changed
 
+- The local launcher (`hub/local.sh`) refuses to run as root and says why. Beads
+  refuses a root-owned workspace, which used to fail at core start with only
+  usage text.
+
 - New owner-approved `/mcp` connections and private app keys with space grants
   use space-prefixed tool names. Refresh the tool list. Existing OAuth grants
   retain their original scope. [Connection guide](docs/chat.md).
