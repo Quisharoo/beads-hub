@@ -512,9 +512,9 @@ Sources: `scripts/install-binary.sh`, `hub/prepare-core.sh`, `hub/deploy.sh`,
 `hub/autodeploy.sh`, `hub/inbox-github.js`, `hub/inbox-telegram.js`,
 `hub/inbox-matrix.js`, `hub/handoff-wake.js`, `hub/activity-feed.js`,
 `hub/public.js`, `ops/sync.py`, `hub/package-lock.json`. The two usage-metrics
-hostnames were seen in the binaries and in a blocked connection during a
-setup trial, not in this repo's code. Calls made
-by your OS package manager, or by the tools you install, are out of scope.
+hostnames were seen in the binaries and in a blocked connection during a setup
+trial, not in this repo's code. Calls made by your OS package manager, or by the
+tools you install, are out of scope.
 
 ## What a default deploy also starts
 
