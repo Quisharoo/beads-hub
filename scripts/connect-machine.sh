@@ -4,8 +4,14 @@ set -euo pipefail
 umask 077
 
 scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+setup_path=no
 name=${1:-}
-[[ $# == 1 && $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$ ]] || { echo "Usage: $0 <client-name>" >&2; exit 2; }
+if [[ $# == 2 && $2 == --setup-path ]]; then
+  setup_path=yes
+elif [[ $# != 1 ]]; then
+  name=
+fi
+[[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$ ]] || { echo "Usage: $0 <client-name> [--setup-path]" >&2; exit 2; }
 bin="$HOME/.local/bin"
 config="$HOME/.config/beads-hub"
 client="$HOME/.local/share/beads-hub/client"

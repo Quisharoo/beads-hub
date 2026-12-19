@@ -247,9 +247,55 @@ DIBS
 fi
 "$bin/bdh" self-check
 printf 'Installed %s/%s as %s\n' "$bin" "$entry" "$name"
-# Agent shells are often non-login, so ~/.profile alone does not reach them.
-case ${SHELL:-} in */zsh) rc=~/.zshrc ;; *) rc=~/.bashrc ;; esac
-if [[ ":$PATH:" != *":$bin:"* ]] || ! grep -qs '\.local/bin' "$rc"; then
-  # shellcheck disable=SC2016
-  printf 'dibs is not on PATH in every shell. Run: echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> %s\n' "$rc" >&2
+if [[ $setup_path == no ]]; then
+  echo 'For fresh interactive Bash or Zsh shells, reinstall with --setup-path or add this to your shell startup file: export PATH="$HOME/.local/bin:$PATH"' >&2
+  exit 0
 fi
+
+# Probe without the installer's PATH entry, even on a reinstall. Only opt-in
+# runs execute interactive startup code. Keep its input separate from bash -s.
+python3 - "$bin" "${SHELL:-}" <<'CHECK_PATH'
+import os, pathlib, subprocess, sys
+
+directory, shell = sys.argv[1:]
+home = pathlib.Path.home()
+export = 'export PATH="$HOME/.local/bin:$PATH"'
+expected = directory + '/bdh'
+
+def manual(reason):
+    sys.exit(f'{reason}. Installed {expected}. Add to your shell startup file manually: {export}')
+
+if shell.endswith('/bash'):
+    rc = home / '.bashrc'
+elif shell.endswith('/zsh'):
+    rc = pathlib.Path(os.environ.get('ZDOTDIR') or home) / '.zshrc'
+else:
+    manual('Set SHELL to Bash or Zsh for --setup-path')
+
+env = os.environ.copy()
+env['PATH'] = ':'.join(p for p in env['PATH'].split(':') if p.rstrip('/') != directory)
+
+def discovers_bdh():
+    try:
+        result = subprocess.run(
+            [shell, '-ic', 'command -v bdh'], env=env, timeout=10,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        manual(f'Could not start {shell} to check {rc}')
+    return result.returncode == 0 and result.stdout.splitlines()[-1:] == [os.fsencode(expected)]
+
+line = export + ' # beads-hub PATH'
+if not discovers_bdh():
+    try:
+        if rc.is_symlink() or (rc.exists() and (not rc.is_file() or not rc.stat().st_mode & 0o222)):
+            manual(f'Cannot safely update {rc}')
+        if not rc.exists() or line.encode() not in rc.read_bytes().splitlines():
+            with rc.open('a') as startup:
+                startup.write('\n' + line + '\n')
+            print(f'To undo PATH setup, remove the line ending in # beads-hub PATH from {rc}', file=sys.stderr)
+    except OSError:
+        manual(f'Cannot update {rc}')
+    if not discovers_bdh():
+        manual(f'Fresh {shell} did not resolve {expected}. Check {rc} for overrides')
+print(f'Fresh {shell} resolves bdh to {expected}', file=sys.stderr)
+CHECK_PATH
