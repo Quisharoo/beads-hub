@@ -55,14 +55,18 @@ pinned Linux binary. The client generates its own key, and an interrupted
 install resumes with the same one. Set `BEADS_CLIENT_NAME` to override the
 hostname. Before enrolling a revoked client again, remove its gateway token.
 
-## Set up a checkout
+## Optional agent hooks
 
-Run `dibs setup` inside each checkout. It adds hub guidance to `AGENTS.md` and
-installs Claude Code and Codex session-start and compaction hooks, once each.
-Review the files before committing, then restart the agent (in Codex, trust the
-hooks with `/hooks`). Never run plain `bd setup` there: upstream hooks route
-agents to the checkout's local `.beads` database. Put Node.js, Python 3 and
-`$HOME/.local/bin` on the agent's PATH.
+After pairing, you can run `dibs ready`, `dibs create` and `dibs health` without
+changing your checkout. Skip setup if you only use the CLI or your project
+already tracks the agent hooks.
+
+To add hooks to a project, run `dibs setup` once. It adds hub guidance to
+`AGENTS.md` and installs Claude Code and Codex session-start and compaction
+hooks, once each. Review the files before committing, then restart the agent (in
+Codex, trust the hooks with `/hooks`). Never run plain `bd setup` there:
+upstream hooks route agents to the checkout's local `.beads` database. Put
+Node.js, Python 3 and `$HOME/.local/bin` on the agent's PATH.
 
 Before filing work, run `dibs conventions` for the labels and priorities this
 hub's owner expects. Use `dibs create --silent` to print only the new ID.

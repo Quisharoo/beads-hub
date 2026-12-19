@@ -20,8 +20,13 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 - A review carries over a rebase that leaves the PR's diff as reviewed. When the
   diff changes after a review, ops-sync requests another review once per head
   only for PRs authored by the configured owner (`auto_merge_author`). Other
-  authors need the owner to request a fresh review. The required check stays
-  pending until the review arrives (hub-15tj4).
+  authors wait for review. A missing first review leaves auto-merge pending. The
+  owner can instead use the manual path below (hub-15tj4).
+- A Dibs cloud hook refresh can land without a second review when ops-sync
+  verifies the exact output from the prepared main release. It checks the owner,
+  repository, branch, single parent and complete file trees. Only
+  `.claude/hooks/beads-cloud.py` may change, as a regular non-executable file.
+  Missing evidence requires review. Open Codex findings still block the PR.
 - When Codex's review of the head (or its unchanged diff) finds nothing,
   ops-sync resolves the open Codex threads raised on earlier commits: Codex did
   not raise them again. A thread raised on the reviewed commit itself stays
@@ -47,6 +52,37 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 - Exception: work dispatched from text outsiders can write (Sentry, Better
   Stack) opens a draft PR and an inbox task, so the owner reads it before it
   lands. Stuck-PR beads keep a PR's title and branch fenced in the description.
+
+## Owner merge when review is unavailable
+
+If the reviewer never starts or runs out of credits, leave auto-merge pending.
+The owner can review the current diff and merge manually in GitHub once all
+required CI passes. Resolve any open findings first. Use the pull request
+override only for the unavailable review. Agents never use the override.
+
+Keep CI and branch freshness in a separate active ruleset with no bypass actors.
+The owner-only PR override belongs on the review rule. To add the independent CI
+protection to a repository with the existing combined rule, run this once from
+the Dibs checkout with repository administration access. The command copies the
+current checks and their source restrictions, leaves the original rule in place,
+and enforces freshness even on manual merges.
+
+```sh
+gh api 'repos/{owner}/{repo}/rules/branches/main' |
+  jq -e '[
+    .[] | select(.type == "required_status_checks")
+    | .parameters.required_status_checks[]
+    | select(.context != "codex-review")
+  ] | unique_by([.context, .integration_id]) |
+  if (map(.context) | contains(["standard / check", "contract", "build (22.x)", "build (24.x)"]))
+  then {name:"Dibs CI for all merges", target:"branch", enforcement:"active",
+    bypass_actors:[], conditions:{ref_name:{include:["~DEFAULT_BRANCH"],exclude:[]}},
+    rules:[{type:"required_status_checks",parameters:{
+      strict_required_status_checks_policy:true, required_status_checks:.
+    }}]}
+  else error("Missing required Dibs checks") end' |
+  gh api --method POST 'repos/{owner}/{repo}/rulesets' --input -
+```
 
 ## Trust boundaries (hub-t80jz)
 
