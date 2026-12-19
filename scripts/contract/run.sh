@@ -14,12 +14,9 @@ name=ct
 work=$(mktemp -d "$HOME/beads-contract.XXXXXXXX")
 cleanup() {
   local status=$?
-  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
-  # Servers bd started are grandchildren that \`wait\` misses; stop anything
-  # still running from the workspace before removing it. The verdict is the
-  # checks' status, never the cleanup's (a write race failed a green run).
-  pkill -f -- "$work" 2>/dev/null || true
-  wait 2>/dev/null || true
+  # The verdict is the checks' status, never the cleanup's (a write race
+  # failed a green run).
+  stop_local
   for _ in 1 2 3 4 5; do rm -rf -- "$work" 2>/dev/null && break; sleep 1; done
   exit "$status"
 }

@@ -86,8 +86,7 @@ start_local() {
   "$work/client/bdh" ready
 }
 
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  [[ $# == 4 ]] || { echo 'Usage: bash hub/local.sh STATE CORE_BD CLIENT_BD DOLT' >&2; exit 2; }
+prepare_local() {
   mkdir -p "$1"
   work=$(cd "$1" && pwd -P)
   [[ -O $work && $(stat -c %a "$work" 2>/dev/null || stat -f %Lp "$work") == 700 ]] ||
@@ -95,6 +94,11 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   core_bin=$(realpath "$2")
   client_bin=$(realpath "$3")
   dolt_bin=$(realpath "$4")
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  [[ $# == 4 ]] || { echo 'Usage: bash hub/local.sh STATE CORE_BD CLIENT_BD DOLT' >&2; exit 2; }
+  prepare_local "$@"
   name=hub
   trap stop_local EXIT
   trap 'exit 1' INT TERM

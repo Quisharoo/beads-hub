@@ -90,6 +90,19 @@ Node.js 22.16 or newer.
 npm run setup && npm run all
 ```
 
+### Run a local hub
+
+`npm run dev` starts Dolt, the core and the gateway on loopback, with no systemd or Tailscale. It needs Dolt and the Beads 1.4.0 client (`bd-hub`, from the installer) on `PATH`, or `BEADS_DEV_DOLT`, `BEADS_DEV_CLIENT` and `BEADS_DEV_CORE` pointing at them. Data lives in `.dev/` (git-ignored, separate from the contract tests), so a restart keeps your tasks. Ctrl-C stops every server and frees ports 28140-28142 (`BEADS_DEV_PORT` moves them).
+
+In a second shell, `.dev/bdh` is the hub client wired to it:
+
+```sh
+.dev/bdh create 'Try the dev hub' -d demo --acceptance 'closed below' -l repo:demo --silent
+.dev/bdh ready
+.dev/bdh update <id> --claim
+.dev/bdh close <id> --reason 'Dev hub works'
+```
+
 ## License
 
 MIT, see [LICENSE](LICENSE). Forked from Maximilian Antoni's [beads-ui](https://github.com/mantoni/beads-ui).

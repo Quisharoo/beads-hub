@@ -9,6 +9,7 @@
   },
   "scripts": {
     "setup": "npm ci && npm ci --prefix hub --ignore-scripts",
+    "dev": "bash scripts/dev.sh",
     "all": "node scripts/check-setup.js && npm run check:secrets && npm run lint && npm run tsc && npm run prettier:check && npm run test:hub && npm run test:ops",
     "test:ops": "python3 -m unittest discover -b -s ops -p \"*_test.py\"",
     "tsc": "tsc -p tsconfig.json --noEmit",
