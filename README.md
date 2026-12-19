@@ -1,4 +1,4 @@
-# Dibs
+# dibs
 
 A shared to-do list for you and your AI agents.
 

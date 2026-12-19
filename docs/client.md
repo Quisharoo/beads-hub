@@ -29,10 +29,25 @@ installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused "https://$B
 
 Exit 75 means approval is pending. Show the owner the printed line, which holds
 the approval link and match code. Once they approve, run the same block again.
-Then check access with `dibs health`. The installer prints the line to add to
-your shell rc file when `~/.local/bin` is not on PATH in non-login shells. Pick
-work with `dibs ready`, claim it with `dibs update <id> --claim` and finish with
+Then check access with `dibs health`. Pick work with `dibs ready`, claim it with
+`dibs update <id> --claim` and finish with
 `dibs close <id> --reason "<outcome>"`.
+
+### Optional PATH setup
+
+By default the installer leaves shell files alone. For new interactive,
+non-login shells, add `--setup-path` after `--no-wait` above or after the client
+name in `scripts/connect-machine.sh`. After installation it starts a fresh shell
+using `$SHELL` and checks that `command -v bdh` finds `$HOME/.local/bin/bdh`. If
+needed it appends a marked export to Bash's `~/.bashrc` or Zsh's `.zshrc` (under
+`$ZDOTDIR` or home) and checks again. Remove the line ending in
+`# beads-hub PATH` to undo the change.
+
+If the file is read-only or symlinked and needs editing, setup reports a failure
+and leaves the installed client in place. For manual setup, add
+`export PATH="$HOME/.local/bin:$PATH"` to the appropriate startup file. Run that
+export in the current shell too. Login shells and unattended jobs may need their
+own PATH configuration.
 
 The installer requires curl, Python 3, Node.js, tar and sha256sum or shasum, on
 arm64 or x86-64 macOS or glibc Linux. Use a Debian-based container for the

@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import {
+  chmod,
   copyFile,
   mkdir,
   mkdtemp,
@@ -344,6 +345,55 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     );
     assert.doesNotMatch(run.stdout, /pending/);
   }
+  const rc = join(directory, '.bashrc');
+  await assert.rejects(readFile(rc), { code: 'ENOENT' });
+  const dryPath = spawnSync(
+    'bash',
+    ['-c', script, 'install', '--setup-path', '--dry-run'],
+    {
+      env: { ...env, SHELL: '/bin/bash' },
+      encoding: 'utf8'
+    }
+  );
+  assert.equal(dryPath.status, 0, dryPath.stderr);
+  await assert.rejects(readFile(rc), { code: 'ENOENT' });
+  const setupPath = () =>
+    spawnSync('bash', ['-c', script, 'install', '--no-wait', '--setup-path'], {
+      env: { ...env, SHELL: '/bin/bash' },
+      encoding: 'utf8'
+    });
+  const first = setupPath();
+  assert.equal(first.status, 0, first.stderr);
+  const installed = await readFile(rc, 'utf8');
+  assert.match(installed, /# beads-hub PATH/);
+  const fresh = spawnSync('/bin/bash', ['-ic', 'command -v bdh'], {
+    env: { HOME: directory, PATH: '/usr/bin:/bin' },
+    encoding: 'utf8'
+  });
+  assert.equal(fresh.stdout.trim(), join(bin, 'bdh'));
+  const repeat = setupPath();
+  assert.equal(repeat.status, 0, repeat.stderr);
+  assert.equal(await readFile(rc, 'utf8'), installed);
+  const existing = 'export PATH="${HOME}/.local/bin:$PATH"';
+  await writeFile(rc, existing);
+  const configured = setupPath();
+  assert.equal(configured.status, 0, configured.stderr);
+  assert.equal(await readFile(rc, 'utf8'), existing);
+  const comment = '# .local/bin';
+  await writeFile(rc, comment);
+  await chmod(rc, 0o444);
+  const locked = setupPath();
+  assert.equal(locked.status, 1, locked.stderr);
+  assert.match(locked.stderr, /\.bashrc.*export PATH/);
+  assert.equal(await readFile(rc, 'utf8'), comment);
+  await chmod(rc, 0o600);
+  const unattended = spawnSync('bash', ['-c', script, 'install', '--no-wait'], {
+    env: { ...env, SHELL: '/bin/bash' },
+    encoding: 'utf8'
+  });
+  assert.equal(unattended.status, 0, unattended.stderr);
+  assert.match(unattended.stderr, /--setup-path.*export PATH/);
+  assert.equal(await readFile(rc, 'utf8'), comment);
   // A saved credential must not reach a hub that did not issue it.
   const elsewhere = () =>
     spawnSync('bash', ['-c', portable, 'install', '--no-wait'], {
