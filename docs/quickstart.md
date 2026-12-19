@@ -126,19 +126,20 @@ folders. List what you will delete and wait for my OK first.
 
 ## Troubleshooting
 
-| What you see                                                | Fix                                                                                                                         |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Exit code 75, or `status=pending`                           | Waiting for approval. Send the owner the approval line, then rerun the install block.                                       |
-| `bdh: command not found`                                    | Run `export PATH="$HOME/.local/bin:$PATH"`. The installer prints the line that makes it permanent.                          |
-| The approval link stopped working                           | Links last ten minutes. Run the install block again for a fresh one.                                                        |
-| The installer says the machine name is taken                | Set a unique name first, for example `export BEADS_CLIENT_NAME=my-laptop`, and rerun.                                       |
-| The installer refuses to send a saved credential            | A safeguard against sending your key to the wrong hub. Confirm the address with the owner.                                  |
-| A proxy error or `403` while downloading                    | Your network is blocking a required site. Allow the hub's address, `github.com` and `release-assets.githubusercontent.com`. |
-| A new task is refused for missing acceptance                | Add `--acceptance "<done when>"` to `bdh create`. The refusal names the fix.                                                |
-| `bdh health` shows `wrapper=stale`                          | Run the update command it prints. Clients also update themselves hourly.                                                    |
-| `bdh health` shows a space marked `no`, such as `garden:no` | Ask the owner for access to that space.                                                                                     |
-| curl exit 60 or a certificate error                         | The hub uses a private CA. Get the CA file and its SHA-256 from the owner and use the private-CA line in step 1.            |
-| Something else                                              | Have your agent run `bdh self-check --verbose` and send the owner its findings.                                             |
+| What you see                                                | Fix                                                                                                                           |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Exit code 75, or `status=pending`                           | Waiting for approval. Send the owner the approval line, then rerun the install block.                                         |
+| `bdh: command not found`                                    | Run `export PATH="$HOME/.local/bin:$PATH"`. The installer prints the line that makes it permanent.                            |
+| The approval link stopped working                           | Links last ten minutes. Run the install block again for a fresh one.                                                          |
+| `Too many pending requests from this network`               | Only three machines per network wait at once. Get the waiting ones approved, or ask the owner to raise `pending_per_network`. |
+| The installer says the machine name is taken                | Set a unique name first, for example `export BEADS_CLIENT_NAME=my-laptop`, and rerun.                                         |
+| The installer refuses to send a saved credential            | A safeguard against sending your key to the wrong hub. Confirm the address with the owner.                                    |
+| A proxy error or `403` while downloading                    | Your network is blocking a required site. Allow the hub's address, `github.com` and `release-assets.githubusercontent.com`.   |
+| A new task is refused for missing acceptance                | Add `--acceptance "<done when>"` to `bdh create`. The refusal names the fix.                                                  |
+| `bdh health` shows `wrapper=stale`                          | Run the update command it prints. Clients also update themselves hourly.                                                      |
+| `bdh health` shows a space marked `no`, such as `garden:no` | Ask the owner for access to that space.                                                                                       |
+| curl exit 60 or a certificate error                         | The hub uses a private CA. Get the CA file and its SHA-256 from the owner and use the private-CA line in step 1.              |
+| Something else                                              | Have your agent run `bdh self-check --verbose` and send the owner its findings.                                               |
 
 ## Next steps
 

@@ -162,7 +162,9 @@ test('a picked option is the answer; the recommended pick reads as acceptance', 
   await sync([{ id: 'g1', description }]);
   h.close('1', 'owner', { choice: 'Briar' });
   await sync([{ id: 'g1', description }]);
-  assert.deepEqual(reasons, ['Owner chose: Briar. Ship as Briar.']);
+  assert.deepEqual(reasons, [
+    'Owner chose: Briar. Ship as Briar. (answered by owner)'
+  ]);
 });
 
 test('state from before channels existed still resolves through GitHub', async (t) => {

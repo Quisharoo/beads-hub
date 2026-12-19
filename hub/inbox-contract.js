@@ -32,6 +32,9 @@ const decision = JSON.stringify({
 });
 
 /**
+ * Every resolution names the approver who answered, as the channel reports
+ * them, so a team with several approvers can tell who decided.
+ *
  * @param {() => Promise<Harness>} make - A fresh harness; 'owner' is a listed approver.
  */
 export async function channelContract(make) {
@@ -77,10 +80,11 @@ export async function channelContract(make) {
 
     h.close(refs.g1, owner);
     await sync();
-    assert.deepEqual(resolved.at(-1)?.slice(0, 2), [
-      'g1',
-      'Accepted the recommendation: Aster. Ship as Aster.'
-    ]);
+    assert.equal(resolved.at(-1)?.[0], 'g1');
+    assert.match(
+      resolved.at(-1)?.[1] ?? '',
+      /^Accepted the recommendation: Aster\. Ship as Aster\. \(answered by \S+\)$/
+    );
     assert.match(resolved.at(-1)?.[2] ?? '', /Check \S+ for the current/);
     done('g1');
 
@@ -94,16 +98,25 @@ export async function channelContract(make) {
     h.reply(refs.g2, owner, 'Hold until Monday');
     h.close(refs.g2, owner);
     await sync();
-    assert.deepEqual(resolved.at(-1)?.slice(0, 2), [
-      'g2',
-      'Owner answered: Hold until Monday'
-    ]);
+    assert.equal(resolved.at(-1)?.[0], 'g2');
+    assert.match(
+      resolved.at(-1)?.[1] ?? '',
+      /^Owner answered: Hold until Monday \(answered by \S+\)$/
+    );
+    assert.doesNotMatch(
+      resolved.at(-1)?.[1] ?? '',
+      /someone-else/,
+      'only the approver who answered is named'
+    );
     done('g2');
 
     await post('g3');
     h.close(refs.g3, owner, { declined: true });
     await sync();
-    assert.match(resolved.at(-1)?.[1] ?? '', /^Declined the recommendation/);
+    assert.match(
+      resolved.at(-1)?.[1] ?? '',
+      /^Declined the recommendation.* \(answered by \S+\)$/
+    );
     done('g3');
 
     await post('g4');

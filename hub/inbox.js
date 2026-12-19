@@ -15,7 +15,8 @@ import { parseGate, renderGate } from './human-gate.js';
  * @typedef {object} Reading
  * @property {boolean} closed - The owner (or someone) marked it answered.
  * @property {string} link - Where the owner can reread the decision.
- * @property {string} [by] - Channel identity that closed or answered it.
+ * @property {string} [by] - Channel identity that closed or answered it. The
+ * resolution names it, so it must be a public id, never a token.
  * @property {boolean} [declined] - Answered no, or the task was not done.
  * @property {string} [choice] - Label of the option picked, if the channel has buttons.
  * @property {string} [at] - When it was answered (ISO 8601).
@@ -141,9 +142,10 @@ const state = z.record(
  * @param {DecisionChannel['approvers']} approvers
  */
 function answerOf(ask, reading, id, approvers) {
-  const reply = (reading.replies ?? [])
+  const latest = (reading.replies ?? [])
     .filter((r) => approvers.allows(r.sender))
-    .at(-1)?.text;
+    .at(-1);
+  const reply = latest?.text;
   const picked =
     ask?.kind === 'decision' && reading.choice
       ? ask.options.find((o) => o.label === reading.choice)
@@ -162,9 +164,14 @@ function answerOf(ask, reading, id, approvers) {
         ? 'Owner answered (closed as not planned): '
         : 'Owner answered: ') + reply
     : '';
-  return ask?.kind === 'task'
-    ? [fallback, comment].filter(Boolean).join(' ')
-    : comment || fallback;
+  const answer =
+    ask?.kind === 'task'
+      ? [fallback, comment].filter(Boolean).join(' ')
+      : comment || fallback;
+  // With several approvers the record must say which one answered. The id is
+  // the channel's own identity for them (a login, user id or Matrix id).
+  const who = latest?.sender ?? reading.by;
+  return who ? `${answer} (answered by ${who})` : answer;
 }
 
 /**
