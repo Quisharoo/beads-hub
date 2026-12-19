@@ -32,6 +32,9 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   `codex-review` without a new review if it has no open Codex findings. Changes
   to the list itself always need review. A missing, empty or invalid list, or an
   incomplete file comparison, also requires review. Beads-hub has no list.
+- Codex is the only automated reviewer, including for Codex-written PRs in
+  review scope. Same-vendor review is accepted; there is no second-vendor status
+  (hub-3igp9).
 - Exception: work dispatched from text outsiders can write (Sentry, Better
   Stack) opens a draft PR and an inbox task, so the owner reads it before it
   lands. Stuck-PR beads keep a PR's title and branch fenced in the description.
@@ -83,5 +86,9 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   A security review found a forged `fatal` Sentry event could brief an
   unattended worker whose PR then merged itself, guarded only by the model's
   judgement and Codex's review.
+- 2026-12-18: the owner scrapped the Pro-run `claude-review` status a day after
+  it landed (beads-hub#169, reverted in #175). It became required before its job
+  posted statuses, so #173 sat on Expected until a manual ruleset edit.
+  Same-vendor Codex review stays.
 - 2026-12-16: a clean re-review resolves the Codex threads it did not raise
   again, after beads-hub#137 and #139 sat red with their P1s fixed.
