@@ -11,6 +11,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { inviteScriptHash } from './admin.js';
 import { enrollment, listenPrivate } from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
 import { decodeCbor } from './passkey.js';
@@ -553,10 +554,14 @@ test('Tailscale approval has no passkey routes or script', async (t) => {
     );
   const admin = await call({ socketPath }, '/admin', { headers });
   assert.equal(admin.status, 200);
-  assert.match(admin.body, /^<!doctype html>.*<h1>Beads Hub<\/h1><h2>Waiting/);
-  assert.doesNotMatch(admin.body, /passkey/i);
-  assert.doesNotMatch(
-    String(admin.headers['content-security-policy']),
-    /script-src/
+  assert.match(
+    admin.body,
+    /^<!doctype html>.*<h1>Beads Hub<\/h1><h2>Invite an agent<\/h2>/
   );
+  assert.doesNotMatch(admin.body, /passkey/i);
+  // The only script is the invite copy button, which makes no requests.
+  const csp = String(admin.headers['content-security-policy']);
+  assert.match(csp, /script-src 'sha256-[^']+';/);
+  assert.ok(csp.includes(`script-src 'sha256-${inviteScriptHash}';`));
+  assert.doesNotMatch(csp, /connect-src/);
 });

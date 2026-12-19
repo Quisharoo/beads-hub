@@ -49,11 +49,11 @@ Beads Hub is less useful if you work with a single agent, or want a polished to-
 
 ## Get started
 
-**You have a join link** (`https://<hub>/join`): follow the [quickstart](docs/quickstart.md). If the owner also gave you a CA file and its SHA-256, the hub uses a private CA; the quickstart covers that. It's a set of prompts you paste into your agent. Each one asks before it changes anything, and the page says how to undo every step. About five minutes.
+**You have a join link or an invite** from the owner: follow the [quickstart](docs/quickstart.md). With neither, ask the owner to press **Copy invite for an agent** on their owner page; don't guess the link. If the owner also gave you a CA file and its SHA-256, the hub uses a private CA; the quickstart covers that. It's a set of prompts you paste into your agent. Each one asks before it changes anything, and the page says how to undo every step. About five minutes.
 
 **You use a chat assistant with custom connectors:** follow [connect a chat app](docs/beads-hub.md#chatgpt-and-claude), using the address the hub's owner gives you.
 
-**You want your own hub:** start with [core setup](docs/core-setup.md), the minimum path to a hub and one client. The [runbook](docs/beads-hub.md) covers the rest. Then send people your hub's `/join` link.
+**You want your own hub:** start with [core setup](docs/core-setup.md), the minimum path to a hub and one client. The [runbook](docs/beads-hub.md) covers the rest. Then open your owner page (`https://<hub>:10000/admin`), press **Copy invite for an agent** and paste the invite to the agent. It holds your hub's real `/join` link and no credentials.
 
 ---
 

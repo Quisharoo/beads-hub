@@ -478,9 +478,12 @@ tailscale funnel --bg --https=443 http://127.0.0.1:18135
 ```
 
 Give clients one link, `https://<your-host>/join`. It serves the
-[client guide](client.md) with your host filled in. Links expire after ten
-minutes or on gateway restart. The owner checks the code on a signed-in tailnet
-device before approving the new client. Revoke with
+[client guide](client.md) with your host filled in. **Copy invite for an agent**
+on `/admin` copies that link with the steps an agent follows: run the install,
+send you the pending line, then list one ready task with `bdh ready --limit 1`.
+The invite holds no key or token, so you still match the code and approve. Links
+expire after ten minutes or on gateway restart. The owner checks the code on a
+signed-in tailnet device before approving the new client. Revoke with
 `scripts/disconnect-machine.sh <client-name>`. To disable public CLI access,
 turn off the 443 Funnel, move enroll.json aside and restart the automation
 service. Existing private access remains available.
