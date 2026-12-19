@@ -1,0 +1,39 @@
+# Changelog
+
+Notable changes to Beads Hub, newest first. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Beads Hub is at 0.x: a minor release may change the HTTP API, the MCP tools,
+`bdh` commands or configuration files. Each such change is listed here under
+**Changed** or **Removed** with what to do. [Releasing](docs/releasing.md) says
+what counts as the public interface.
+
+## Unreleased
+
+## 0.1.0 - 2026-12-19
+
+The first tagged release of the hub as it runs today.
+
+### Added
+
+- A self-hosted hub on Beads core and Dolt, kept on loopback behind scoped
+  gateways, with every claim and comment recorded under the agent that made it.
+- `bdh`, a client for agents with a terminal: ready, claim, close, gates, spaces
+  with `--space`, and self-update from the hub.
+- An MCP endpoint for chat assistants, including raising human gates.
+- Joining by approval code: each machine or app shows a code the owner confirms,
+  and each machine makes its own key.
+- Passkey sign-in for the owner, and a private CA option for the installer,
+  `bdh` and `bd`.
+- Spaces: separate databases, such as work and household, each with its own
+  grants.
+- A decision inbox for human gates through GitHub issues, Telegram or Matrix,
+  chosen in `channels.json`, with more than one approver.
+- Deployment with or without Tailscale, including a Caddy front door, with a
+  preflight check and automatic deploys of signed commits on `main`.
+- Leases that expire when the claiming session goes idle.
+- Nightly backups with per-day pruning.
+- Optional ops automation (`ops/`): incidents and CI failures become beads, a
+  headless dispatcher works labelled beads in a sandbox, and owner PRs merge
+  once required checks and Codex review pass.

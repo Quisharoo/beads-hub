@@ -1,5 +1,6 @@
 {
   "name": "beads-hub",
+  "version": "0.1.0",
   "private": true,
   "description": "Self-hosted Beads hub and scoped gateways.",
   "type": "module",
