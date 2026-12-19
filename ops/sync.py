@@ -25,6 +25,8 @@ import tempfile
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from dispatch import PARK, PARKED, UNPARK, waiting
+
 HOME = Path.home()
 SENTRY = "https://sentry.io/api/0"
 BETTER = "https://uptime.betterstack.com/api/v6"
@@ -955,7 +957,7 @@ def reconcile(item, existing, apply):
                 if (current.get("metadata") or {}) != meta or current.get("external_ref") != bead.get("external_ref"):
                     return
                 bead = current
-        if bead["status"] != "open" or bead.get("assignee"):
+        if not managed(bead) or bead.get("assignee"):
             print(f"{bead['id']}: cleared; leave blocked or held work alone")
             return
         print(f"close {bead['id']}: {ref} ({state})")
@@ -963,11 +965,12 @@ def reconcile(item, existing, apply):
             command("bdh", "close", bead["id"], "--if-revision", str(bead["revision"]), "--reason",
                     safe(f"ops-sync: {state}. {details.split(chr(10), 1)[0]}", 255), "--json")
         return
-    if (bead and meta.get("awaiting_source") and not meta.get("recovery") and state in {"failed", "stuck"}
-            and bead["status"] == "open" and not bead.get("assignee")):
+    if (bead and meta.get("awaiting_source") and state in {"failed", "stuck"}
+            and not waiting(meta, exclude="awaiting_source")
+            and managed(bead) and not bead.get("assignee")):
         if apply:
             command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
-                    "--unset-metadata", "awaiting_source", "--append-notes",
+                    *UNPARK, "--unset-metadata", "awaiting_source", "--append-notes",
                     f"Source still {state}. {details}", "--json")
         return
     if noted and not (monitor and bead["status"] == "closed"):
@@ -1060,27 +1063,31 @@ def source_index(rows):
     return existing, conflicts
 
 
-# Dispatch parks a bead (waiting on a PR, a run, the next source observation or
-# recovery) by metadata while it stays open. The label lets `bdh ready` leave it
-# out. ops-sync alone owns the label, derived from metadata on every run.
-PARK_KEYS = ("pr", "verify_pr", "dispatch_run", "awaiting_source", "recovery")
-PARKED = "parked"
+def managed(row):
+    """Accept legacy open waits and dispatch-owned blocks only."""
+    return (row.get("status") == "open" or
+            (row.get("status") == "blocked" and PARKED in (row.get("labels") or [])))
 
 
 def park_label(row, apply):
-    """Keep the parked label equal to whether the bead's metadata parks it."""
-    if row.get("status") == "closed" or row.get("issue_type") == "gate":
+    """Migrate open waits and restore work after an operator clears metadata."""
+    if not managed(row) or row.get("assignee") or row.get("issue_type") == "gate":
         return
     meta = row.get("metadata") or {}
-    parked = isinstance(meta, dict) and any(meta.get(k) not in (None, "", False) for k in PARK_KEYS)
-    labelled = PARKED in (row.get("labels") or [])
-    if parked == labelled:
+    if not isinstance(meta, dict):
         return
+    parked = waiting(meta)
+    if parked == (row["status"] == "blocked") and parked == (PARKED in (row.get("labels") or [])):
+        return
+    if apply and row.get("revision") in (None, ""):
+        current = command("bdh", "show", row["id"], "--json")[0]
+        if current.get("id") != row["id"] or current.get("revision") in (None, ""):
+            raise ValueError("Missing matching revision for parking")
+        return park_label(current, apply)
     print(f"{'park' if parked else 'unpark'} {row['id']}")
     if apply:
-        # Listings carry no revision. A label write is idempotent and the next
-        # run re-derives it, so a race only delays the label by one run.
-        command("bdh", "update", row["id"], "--add-label" if parked else "--remove-label", PARKED, "--json")
+        command("bdh", "update", row["id"], "--if-revision", str(row["revision"]),
+                *(PARK if parked else UNPARK), "--json")
 
 
 RECOVERY = "dispatch-recovery:"
@@ -1102,13 +1109,13 @@ def close_orphan_recovery(row, by_id, apply):
 
 def resume_wait(row, repos, apply):
     """Close merge-only waits or wake dispatch for verification and repair."""
-    if row.get("status") != "open" or row.get("assignee") not in (None, "") or row.get("issue_type") == "gate":
+    if not managed(row) or row.get("assignee") not in (None, "") or row.get("issue_type") == "gate":
         return
     ident = row.get("id")
     if not isinstance(ident, str) or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", ident):
         return
     meta = row.get("metadata") or {}
-    if not isinstance(meta, dict) or meta.get("recovery") is not None:
+    if not isinstance(meta, dict) or meta.get("recovery") is not None or meta.get("awaiting_source"):
         return
     keys = [k for k in ("dispatch_run", "verify_pr", "pr") if meta.get(k) is not None]
     if len(keys) != 1:
@@ -1172,7 +1179,7 @@ def resume_wait(row, repos, apply):
     print(row["id"], evidence)
     if apply:
         command("bdh", "update", row["id"], "--if-revision", str(row["revision"]),
-                "--unset-metadata", key, *progress, "--set-metadata", "dispatch_owner=supervisor",
+                "--unset-metadata", key, *UNPARK, *progress, "--set-metadata", "dispatch_owner=supervisor",
                 "--add-label", "dispatch", "--append-notes", evidence,
                 parse=False)
 
@@ -1229,8 +1236,8 @@ def main():
             except Exception as error:
                 errors += 1
                 print(f"Recovery {row['id']}: {error}", file=sys.stderr)
-        # After resume_wait, from a fresh listing of unclosed work, so its writes count.
-        for row in command("bdh", "list", "--limit", "0", "--json"):
+        # After resume_wait, from a fresh listing, so its writes count.
+        for row in command("bdh", "list", "--all", "--limit", "0", "--json"):
             try:
                 park_label(row, args.apply)
             except Exception as error:

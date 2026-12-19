@@ -319,6 +319,40 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     expected_assignee: holder
   });
   const other = token + '.shell.' + randomBytes(32).toString('hex');
+  const park = {
+    claim: false,
+    expected_assignee: holder,
+    expected_status: 'in_progress',
+    patch: { status: 'blocked', assignee: '' }
+  };
+  const guarded = (body = park, credential = lease) =>
+    call(
+      'issues/job-1',
+      'PATCH',
+      credential,
+      'workspace',
+      JSON.stringify(body)
+    );
+  assert.deepEqual((await (await guarded()).json()).body, {
+    ...park,
+    actor: holder
+  });
+  assert.equal((await guarded(park, other)).status, 400);
+  assert.equal((await guarded(park, token)).status, 400);
+  assert.equal(
+    (await guarded({ ...park, expected_status: 'open' })).status,
+    400
+  );
+  assert.equal(
+    (await guarded({ ...park, patch: { ...park.patch, status: 'open' } }))
+      .status,
+    400
+  );
+  assert.equal(
+    (await guarded({ ...park, patch: { ...park.patch, assignee: 'other' } }))
+      .status,
+    400
+  );
   // Naming another holder needs the owner's release grant, and says so.
   for (const credential of [other, token]) {
     const refused = await release(credential, { expected_assignee: holder });

@@ -75,6 +75,7 @@ export function median(xs) {
 
 /**
  * @typedef {{ id: string, status: string, labels?: string[], notes?: string,
+ *   metadata?: { recovery?: unknown },
  *   created_at: string, assignee?: string }} Bead
  * @typedef {{ url: string, state: string, createdAt: string,
  *   headRefName: string }} PR
@@ -90,9 +91,9 @@ export function median(xs) {
 export function outcome(bead, prs) {
   if (bead.status === 'closed')
     return prs.some((p) => p.state === 'MERGED') ? 'merged' : 'closed, no PR';
+  if (bead.metadata?.recovery) return 'dropped';
+  if (bead.labels?.includes('parked')) return 'parked';
   if (bead.status === 'blocked') return 'gated';
-  if (/ops-dispatch stopped after \d+ runs/.test(bead.notes ?? ''))
-    return 'dropped';
   return 'open';
 }
 
@@ -164,6 +165,7 @@ export function summarise({ beads, runs, tokens, prs, labelled, now, live }) {
       merged: count('merged'),
       closedNoPR: count('closed, no PR'),
       gated: count('gated'),
+      parked: count('parked'),
       dropped: count('dropped'),
       open: count('open'),
       medianWaitMin: median(started),
@@ -184,7 +186,7 @@ export function toMarkdown(s) {
         `| ${r.id} | ${r.waitMin} min${r.waiting ? ' (still waiting)' : ''} | ${r.runs} | ${r.runMin} min | ${r.tokens.join('+') || 0} | ${r.outcome} | ${r.prs.join(' ') || '-'} |`
     ),
     '',
-    `Totals: ${t.merged} merged, ${t.closedNoPR} closed without PR, ${t.gated} gated, ${t.dropped} dropped, ${t.open} open. Queue wait median ${t.medianWaitMin === null ? 'n/a (none started yet)' : `${t.medianWaitMin} min`}, max ${t.maxWaitMin} min${t.maxWaitMin > 60 ? ' (over 1 h: evidence for running several agents at once)' : ''}. Tokens ${t.tokens}.`
+    `Totals: ${t.merged} merged, ${t.closedNoPR} closed without PR, ${t.gated} gated, ${t.parked} parked, ${t.dropped} dropped, ${t.open} open. Queue wait median ${t.medianWaitMin === null ? 'n/a (none started yet)' : `${t.medianWaitMin} min`}, max ${t.maxWaitMin} min${t.maxWaitMin > 60 ? ' (over 1 h: evidence for running several agents at once)' : ''}. Tokens ${t.tokens}.`
   ];
   const orphans = s.rows.flatMap((r) => r.orphanPRs);
   const dead = s.rows.filter((r) => r.deadClaim).map((r) => r.id);

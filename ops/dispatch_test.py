@@ -146,6 +146,23 @@ class Lifecycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.repository(row, "org/app", "../wrong")
 
+    def test_park_and_resume(self):
+        for kind in ("verify", "merge", "run"):
+            row = task()
+            hub = Hub([row], views={"7": checked_pr(state="CLOSED")})
+            hub.reply("gh", "run", "view", "7", value=dict(status="completed", conclusion="failure"))
+            with self.subTest(kind=kind), hub.dispatch(d), patch.object(sync, "command", hub):
+                d.board("update", row["id"], "--claim")
+                d.record_wait(row, "org/app", kind, 7, "waiting")
+                self.assertEqual(row["status"], "blocked")
+                self.assertFalse(row["assignee"])
+                self.assertIn("parked", row["labels"])
+                self.assertEqual(d.board("ready"), [])
+                sync.resume_wait(row, ["org/app"], True)
+                self.assertNotIn("parked", row["labels"])
+                self.assertEqual(d.board("ready"), [row])
+                self.assertTrue(d.eligible(row))
+
     def test_run_handoff(self):
         for state in ("queued", "in_progress", "completed"):
             for result in ("success", "failure", "cancelled"):
@@ -304,6 +321,7 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
             self.assertEqual(len(creates), 1)
             self.assertIn("discovered-from:hub-43", creates[0])
             self.assertIn("needs-recovery", hub.calls[-1])
+            self.assertIn("blocked", hub.calls[-1])
 
     def test_recovery_lands_in_the_failed_works_project(self):
         # The hub refuses a bead without a project label once policy.json lists projects.
@@ -335,13 +353,13 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
 
     def test_lost_metadata_recovers_publication_before_checkout(self):
         branch = "dispatch/hub-43-aaaaaaaaaa"
-        current = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
         for head, title in [(branch, "Renamed"), ("fix/helper", "Fix hub-43"), (None, None)]:
             with self.subTest(head=head):
                 def pr(ref, subject):
                     return dict(number=7, title=subject, head=dict(ref=ref, repo=dict(full_name="org/app")),
                                 user=dict(login="org"), draft=False, labels=[])
 
+                current = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
                 hub = Hub([current])
                 hub.reply("gh", "api", "repos/org/app/pulls?state=open&per_page=100",
                           value=[[pr("dispatch/hub-43.1-aaaaaaaaaa", "Fix hub-43.1")],
@@ -360,6 +378,7 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
                     self.assertIn(branch, hub.matching("gh", "pr", "list")[0])
                     self.assertEqual(created[0][created[0].index("--head") + 1], branch)
                 self.assertEqual(len(created), int(head is None))
+                self.assertFalse(hub.matching("bdh", "unclaim"))
                 updates = [c for c in hub.calls if "--metadata" in c]
                 self.assertEqual([json.loads(a[a.index("--metadata")+1])["verify_pr"] for a in updates], ["7"])
 

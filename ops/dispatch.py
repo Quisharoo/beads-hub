@@ -105,6 +105,17 @@ def recovery_gate(ident, title, reason):
     return gate
 
 
+# run-latest executes dispatch.py alone. Sync imports the same parking rules.
+PARK_KEYS = ("pr", "verify_pr", "dispatch_run", "awaiting_source", "recovery")
+PARKED = "parked"
+PARK = ("--status", "blocked", "--add-label", PARKED)
+UNPARK = ("--status", "open", "--remove-label", PARKED)
+
+
+def waiting(meta, *, exclude=None):
+    return any(meta.get(k) not in (None, "", False) for k in PARK_KEYS if k != exclude)
+
+
 def eligible(row):
     meta = row.get("metadata") or {}
     # This worker has only a local checkout. Leave specialist work ready
@@ -117,7 +128,7 @@ def eligible(row):
         and row.get("status") == "open"
         and not row.get("assignee")
         and row.get("issue_type") != "gate"
-        and not any(meta.get(k) for k in ("pr", "verify_pr", "dispatch_run", "recovery", "awaiting_source"))
+        and not waiting(meta)
     )
 
 
@@ -639,6 +650,12 @@ def project_label(row):
                 "repo:beads-hub")
 
 
+def park(row, *updates):
+    # Release the claim in the same update. A separate unclaim would reopen it.
+    guard = ("--if-status", "in_progress", "--if-assignee", row["assignee"]) if row.get("assignee") else ()
+    return call("bdh", "update", row["id"], *guard, *PARK, "--assignee", "", *updates)
+
+
 def recover(row, reason):
     # No automatic recursive dispatch of the recovery itself.
     ident = row["id"]
@@ -668,10 +685,8 @@ def recover(row, reason):
         )
         if int(row.get("priority", 2)) <= 1:
             recovery_gate(ident, row.get("title") or "", reason)
-    call(
-        "bdh",
-        "update",
-        ident,
+    park(
+        row,
         "--set-metadata",
         "recovery=" + ref,
         "--add-label",
@@ -751,7 +766,7 @@ def finish(row, repo, root, sha, report, workflow=None):
         note = f"{action} at {sha}: {note} See {log_ref(ident)}."
         if observed(row):
             # The next independent observation decides: retire, wait or retry.
-            return call("bdh", "update", ident, "--set-metadata", "awaiting_source=true",
+            return park(row, "--set-metadata", "awaiting_source=true",
                         "--unset-metadata", "dispatch_owner", "--append-notes", note)
         return call("bdh", "close", ident, "--reason", note)
     else:
@@ -769,15 +784,12 @@ def request_review(ident, repo, number, note):
 
 
 def record_wait(row, repo, action, number, note):
-    ident = row["id"]
     meta = wait_metadata(repo, action, number)
     if action == "merge":
         # Sync closes merged work without another worker turn.
-        note = f"{note} See {log_ref(ident)}."
-    call(
-        "bdh",
-        "update",
-        ident,
+        note = f"{note} See {log_ref(row['id'])}."
+    park(
+        row,
         "--metadata",
         json.dumps(dict(meta, repair_pr=None)),
         "--append-notes",
@@ -991,7 +1003,7 @@ def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
             call("bdh", "update", ident, "--append-notes", failure_note(ident, cycles + 1, exc))
         raise
     finally:
-        if board("show", ident)[0]["status"] != "closed":
+        if board("show", ident)[0]["status"] == "in_progress":
             call("bdh", "unclaim", ident)
 
 

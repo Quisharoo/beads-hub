@@ -48,7 +48,8 @@ class Routing(unittest.TestCase):
         with patch.object(d, "call", return_value="") as call:
             d.finish(row, "org/app", ".", "abc", dict(action="verified", summary="Local tests pass"))
             self.assertIn("awaiting_source=true", call.call_args.args)
-        row["metadata"] = {"awaiting_source": True}
+            self.assertIn("blocked", call.call_args.args)
+        row.update(status="blocked", labels=["github-actions", "parked"], metadata={"awaiting_source": True})
         self.assertFalse(d.eligible(row))
         for state, expected in (("failed", "update"), ("recovered", "close")):
             with patch.object(sync, "command", return_value=[row]) as cmd:
@@ -57,6 +58,7 @@ class Routing(unittest.TestCase):
                 self.assertIn("--if-revision", cmd.call_args.args)
                 if state == "failed":
                     self.assertIn("awaiting_source", cmd.call_args.args)
+                    self.assertIn("open", cmd.call_args.args)
                     self.assertNotIn("dispatch_attempts=0", cmd.call_args.args)
 
     def test_publication_failure_records_step_and_keeps_work(self):
