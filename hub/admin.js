@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { count, html, layout } from './page.js';
+import { count, html, layout, when } from './page.js';
 import { ACTOR } from './tools.js';
 
 /**
@@ -155,7 +155,7 @@ export function administration(
         list
           .map(
             (m) =>
-              `<li><span class="dot idle" aria-hidden="true"></span><div class="grow"><p class="title">${html(m.actor)}</p><p class="meta">${m.seen ? 'last reported ' + html(m.seen) : 'not reported yet'}</p></div></li>`
+              `<li><span class="dot idle" aria-hidden="true"></span><div class="grow"><p class="title">${html(m.actor)}</p><p class="meta">${m.seen ? 'last reported ' + (Number.isNaN(Date.parse(m.seen)) ? html(m.seen) : when(Date.parse(m.seen))) : 'not reported yet'}</p></div></li>`
           )
           .join('') || empty('All machines current'),
       () => empty('Could not read client versions.')
