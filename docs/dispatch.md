@@ -74,7 +74,7 @@ One run starts at most 12 beads. Optional `dispatch.json` settings:
 - Before spending an attempt on a stuck PR, dispatch checks whether it has
   already merged or closed. A worker's verified report on a monitored PR or CI
   job waits for ops-sync (`awaiting_source`). Fresh failure releases the wait
-  without refunding retries. Missing evidence leaves the task open. A green PR
+  without refunding retries. Missing evidence keeps the task parked. A green PR
   requires all required results. Merge alone cannot prove deployment.
 - A stuck-PR bead quotes the errors and log tail of every failed job, not only
   the required ones, so a worker sees the failing lane behind a summary check.
@@ -93,13 +93,14 @@ One run starts at most 12 beads. Optional `dispatch.json` settings:
   Review the new diff, then mark the draft ready or close it.
 
 - Only explicit merge-only reports use metadata.pr. Ops-sync checks all linked
-  PRs and skips blocked or assigned work.
+  PRs and skips assigned work and blocks outside dispatch.
 - A merged PR whose title names the bead, such as one a session opened and
   recorded only in notes, goes into the worker's brief: the worker verifies it
   on main and changes code only for what is still missing.
-- ops-sync keeps a `parked` label on every unclosed bead whose pr, verify_pr,
-  dispatch_run, awaiting_source or recovery metadata is set, and removes it once
-  none is. It alone writes that label; `dibs ready` excludes it.
+- Dispatch sets status to `blocked`, adds `parked` and clears the claim when
+  recording pr, verify_pr, dispatch_run, awaiting_source or recovery metadata.
+  ops-sync migrates existing open waits and restores `open` when the last wait
+  clears. Blocks without the `parked` label belong to other workflows.
 - verify_pr and dispatch_run suppress dispatch until ops-sync sees the PR settle
   or the run complete. A closed unmerged PR goes back for repair.
 - Attempts survive restarts. Gates, green runs and merged verification PRs reset

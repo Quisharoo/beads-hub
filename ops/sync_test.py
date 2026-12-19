@@ -1014,24 +1014,40 @@ class Heartbeat(unittest.TestCase):
 
 
 class ParkLabel(unittest.TestCase):
+    def test_recovery_clear_refreshes_before_reopening(self):
+        row = dict(id="hub-1", status="blocked", labels=["parked"], metadata={})
+        for change in (dict(assignee="other"), dict(metadata=dict(recovery="hold")), {}):
+            with self.subTest(change=change), patch.object(sync, "command") as command:
+                command.return_value = [dict(row, revision=17, **change)]
+                sync.park_label(row, True)
+                if change:
+                    command.assert_called_once_with("bdh", "show", "hub-1", "--json")
+                else:
+                    command.assert_called_with("bdh", "update", "hub-1", "--if-revision", "17",
+                                               "--status", "open", "--remove-label", "parked", "--json")
+
     def test_label_follows_park_metadata(self):
         cases = [
-            (dict(metadata=dict(verify_pr="7"), labels=[]), ["--add-label", "parked"]),
-            (dict(metadata=dict(awaiting_source=True), labels=["ops"]), ["--add-label", "parked"]),
-            (dict(metadata={}, labels=["parked"]), ["--remove-label", "parked"]),
-            (dict(metadata=dict(recovery=None), labels=["parked"]), ["--remove-label", "parked"]),
-            (dict(metadata=dict(pr="3"), labels=["parked"]), None),
+            (dict(metadata=dict(verify_pr="7"), labels=[]), ["--status", "blocked", "--add-label", "parked"]),
+            (dict(metadata=dict(awaiting_source=True), labels=["ops"]), ["--status", "blocked", "--add-label", "parked"]),
+            (dict(metadata={}, labels=["parked"]), ["--status", "open", "--remove-label", "parked"]),
+            (dict(metadata=dict(recovery=None), labels=["parked"]), ["--status", "open", "--remove-label", "parked"]),
+            (dict(metadata=dict(pr="3"), labels=["parked"]), ["--status", "blocked", "--add-label", "parked"]),
+            (dict(status="blocked", metadata=dict(pr="3"), labels=["parked"]), None),
+            (dict(status="blocked", metadata={}, labels=["parked"]), ["--status", "open", "--remove-label", "parked"]),
+            (dict(status="blocked", metadata=dict(pr="3"), labels=[]), None),
+            (dict(status="open", assignee="other", metadata=dict(pr="3")), None),
             (dict(metadata={}, labels=[]), None),
             (dict(metadata=dict(pr="3"), labels=[], status="closed"), None),
             (dict(metadata=dict(pr="3"), labels=[], issue_type="gate"), None),
         ]
         for extra, expected in cases:
             with self.subTest(extra=extra), patch.object(sync, "command") as command:
-                sync.park_label(dict(dict(id="hub-1", status="open"), **extra), True)
+                sync.park_label(dict(dict(id="hub-1", status="open", revision=3), **extra), True)
                 if expected is None:
                     command.assert_not_called()
                 else:
-                    command.assert_called_once_with("bdh", "update", "hub-1", *expected, "--json")
+                    command.assert_called_once_with("bdh", "update", "hub-1", "--if-revision", "3", *expected, "--json")
 
     def test_dry_run_writes_nothing(self):
         with patch.object(sync, "command") as command:

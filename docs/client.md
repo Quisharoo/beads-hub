@@ -90,9 +90,9 @@ and logs to `~/.local/share/beads-hub/client/self-update.log`. Set
 `BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates report
 the client to the hub, whose `/admin` page lists machines behind. Write means
 issue updates. Plain `dibs ready` and `dibs ready --limit 1` show a compact
-list. `dibs ready` leaves out epics and `parked` work, which waits on a PR, a
-run or a source observation; name the label in a filter
-(`dibs ready --label parked`) to see it. Use `--json` for scripts. Filters,
+list. `dibs ready` leaves out epics and blocked work. Use
+`dibs list --status blocked --label parked` to see dispatch work waiting on a
+PR, a run, a source observation or recovery. Use `--json` for scripts. Filters,
 claims and JSON output use the native CLI.
 
 Your hub may refuse a new issue without a done-when. Pass

@@ -130,6 +130,7 @@ export function spaceScopes(granted, available) {
  * @param {string} operation
  * @param {string} [releaseHolder] - Authenticated holder for the top-level release only.
  * @param {string} [machine] - The authenticated machine, also accepted as an assignee or sender.
+ * @param {"update" | "patch"} [parking] - Only the guarded update and its direct patch.
  * @param {boolean} [releaseAny] - The top-level release may name any holder (RELEASE_ANY).
  */
 function checkIdentity(
@@ -138,10 +139,14 @@ function checkIdentity(
   operation,
   releaseHolder,
   machine = actor,
+  parking,
   releaseAny = false
 ) {
   if (!value || typeof value !== 'object') return;
   for (const [key, field] of Object.entries(value)) {
+    if (parking === 'update' && key === 'expected_assignee' && field === actor)
+      continue;
+    if (parking === 'patch' && key === 'assignee' && field === '') continue;
     // A conditional release names the session making the request, or, with
     // the RELEASE_ANY grant, the holder of an abandoned claim. Forward the
     // condition so core checks it atomically against the current claim.
@@ -153,6 +158,14 @@ function checkIdentity(
       }
     }
     const name = key.toUpperCase();
+    // Core matches JSON fields case-insensitively. A second spelling could
+    // replace the status guard or merge a different status into the patch.
+    if (
+      ((parking === 'update' && ['EXPECTED_STATUS', 'PATCH'].includes(name)) ||
+        (parking === 'patch' && name === 'STATUS')) &&
+      key !== name.toLowerCase()
+    )
+      throw new Error('ambiguous parking field');
     // Native clients populate owner from Git and session from the environment.
     // Replace both with authenticated attribution even in batch envelopes.
     if (name === 'OWNER' || name === 'SESSION') {
@@ -178,7 +191,14 @@ function checkIdentity(
     if (['ITEMS', 'CREATE', 'UPDATE', 'CLOSE', 'PATCH'].includes(name)) {
       // An envelope is an object or a list of them; check every element.
       for (const item of Array.isArray(field) ? field : [field])
-        checkIdentity(item, actor, operation, undefined, machine);
+        checkIdentity(
+          item,
+          actor,
+          operation,
+          undefined,
+          machine,
+          parking === 'update' && key === 'patch' ? 'patch' : undefined
+        );
     }
   }
 }
@@ -420,12 +440,25 @@ function mountGateway(app, directory, send, options) {
             ];
           if (pinned?.startsWith(actor + '/')) holder = pinned;
         }
+        // Dispatch must release its own claim and persist the wait together.
+        // Forward both guards to core so a moved claim cannot be cleared.
+        const parking =
+          operation === 'issues.update' &&
+          input.expected_assignee === holder &&
+          input.expected_status === 'in_progress' &&
+          input.patch &&
+          typeof input.patch === 'object' &&
+          'status' in input.patch &&
+          input.patch.status === 'blocked' &&
+          'assignee' in input.patch &&
+          input.patch.assignee === '';
         checkIdentity(
           input,
           holder,
           operation,
           operation === 'issues.release' ? holder : undefined,
           actor,
+          parking ? 'update' : undefined,
           tools.includes(RELEASE_ANY)
         );
         const reason = policy && refusal(policy, operation, input, actor);

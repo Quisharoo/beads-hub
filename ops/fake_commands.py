@@ -53,7 +53,7 @@ class Hub:
                 return self.responses[key[:size]]
 
         if args[:2] == ("bdh", "ready"):
-            return list(self.beads.values())
+            return [row for row in self.beads.values() if row["status"] == "open"]
         if args[:2] == ("bdh", "show"):
             return [self.beads[args[2]]]
         if args[:2] == ("bdh", "update") and "--claim" in args:
@@ -69,7 +69,19 @@ class Hub:
                 bead.update(status="open", assignee="")
             if bead and args[1] == "update":
                 for i, flag in enumerate(args):
-                    if flag == "--set-metadata":
+                    if flag in ("--status", "--assignee"):
+                        bead[flag[2:]] = args[i + 1]
+                    elif flag == "--add-label":
+                        labels = bead.setdefault("labels", [])
+                        if args[i + 1] not in labels:
+                            labels.append(args[i + 1])
+                    elif flag == "--remove-label":
+                        bead["labels"] = [label for label in bead.get("labels", []) if label != args[i + 1]]
+                    elif flag == "--metadata":
+                        bead.setdefault("metadata", {}).update(json.loads(args[i + 1]))
+                    elif flag == "--unset-metadata":
+                        bead.setdefault("metadata", {}).pop(args[i + 1], None)
+                    elif flag == "--set-metadata":
                         name, value = args[i + 1].split("=", 1)
                         bead.setdefault("metadata", {})[name] = int(value) if value.isdigit() else value
             return {"id": "hub-new"}
