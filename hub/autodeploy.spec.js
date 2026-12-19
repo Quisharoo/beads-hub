@@ -406,6 +406,10 @@ case "$1 $2" in
       if [[ -e $GH_STATE/created ]]; then echo '${JSON.stringify([current])}'
       else echo '${JSON.stringify(open)}'; fi
     elif [[ -e $GH_STATE/created ]]; then echo 1; else echo 0; fi ;;
+  "pr view")
+    echo '{"state":"OPEN","isDraft":false,"isCrossRepository":false,"autoMergeRequest":{"mergeMethod":"SQUASH"},"baseRefName":"main","headRefOid":"current","reviewDecision":"","files":[{"path":".claude/hooks/beads-cloud.py"}],"mergeStateStatus":"'"$MERGE_STATE"'","statusCheckRollup":[{"name":"validation","conclusion":"SUCCESS"}]}' ;;
+  "api repos/org/app/rules/branches/main") echo '[]' ;;
+  "api repos/org/app/branches/main/protection/required_status_checks") echo '{"contexts":["validation"]}' ;;
   "pr create") touch "$GH_STATE/created"; echo https://github.com/org/app/pull/20 ;;
   "api repos/org/app/git/ref/heads/main") echo basesha ;;
   "api repos/org/app/contents/.claude/hooks/beads-cloud.py?ref=current") echo "new hook" | git hash-object --stdin ;;
@@ -414,7 +418,13 @@ esac
 `,
       { mode: 0o755 }
     );
-    const extra = { STALE: 'org/app', BEADS_HUB_GH: gh, GH_STATE: dir };
+    const extra = {
+      STALE: 'org/app',
+      BEADS_HUB_GH: gh,
+      GH_STATE: dir,
+      OPS_CONFIG: join(dir, 'ops.json'),
+      MERGE_STATE: 'BLOCKED'
+    };
     const first = run(extra);
     assert.equal(first.status, 0, first.stderr);
     const calls = log();
@@ -444,7 +454,12 @@ esac
     const retry = run(extra);
     assert.equal(retry.status, 0, retry.stderr);
     assert.match(retry.stdout, /org\/app#20/);
-    assert.doesNotMatch(log(), /pr (create|merge|checks|view)/);
+    assert.doesNotMatch(log(), /pr (create|merge)/);
+    const green = run({ ...extra, MERGE_STATE: 'CLEAN' });
+    assert.equal(green.status, 0, green.stderr);
+    assert.deepEqual(log().match(/gh pr (create|merge) .*/g), [
+      'gh pr merge 20 -R org/app --squash --match-head-commit current'
+    ]);
   }
 );
 
@@ -465,6 +480,7 @@ case "$1 $2" in
     elif [[ $RETRY == yes && $4 == org/app ]]; then
       echo '[{"number":10,"isCrossRepository":false,"headRefName":"beads-hub/cloud-hook-${short}","headRefOid":"pending","title":"chore(beads): refresh cloud hook for beads-hub ${short}","body":"Opened by beads-hub auto-deploy: release ${sha}"}]'
     else echo '[]'; fi ;;
+  "pr view") echo '{"state":"OPEN","isDraft":true,"autoMergeRequest":null}' ;;
   "pr create") echo https://github.com/org/app/pull/10 ;;
   "api "*/git/ref/heads/main) echo base ;;
   "api "*contents*)

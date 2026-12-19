@@ -320,12 +320,12 @@ def github(workflow, existing):
                           "the cause is assessed and the matching job passes on main.", run_updated=run["updatedAt"])
 
 
-def required_checks(repo):
-    rules = command("gh", "api", f"repos/{repo}/rules/branches/main")
+def required_checks(repo, gh="gh"):
+    rules = command(gh, "api", f"repos/{repo}/rules/branches/main")
     names = {check["context"] for rule in rules if rule["type"] == "required_status_checks"
              for check in rule["parameters"]["required_status_checks"]}
     try:
-        names.update(command("gh", "api", f"repos/{repo}/branches/main/protection/required_status_checks")["contexts"])
+        names.update(command(gh, "api", f"repos/{repo}/branches/main/protection/required_status_checks")["contexts"])
     except RuntimeError:
         pass  # No classic branch protection: rulesets alone decide.
     return names
@@ -681,34 +681,49 @@ def review_status(repo, apply):
                     "-f", f"target_url=https://github.com/{repo}/pull/{number}")
 
 
-def auto_merge(repo, apply):
-    """Enable squash auto-merge on the owner's ready PRs. GitHub merges once the
-    required checks pass, Codex's review included in reviewed_repos."""
+def landing_checks(repo, reviewed, gh="gh"):
     # docs/decisions/0001: unattended landing only behind required checks.
-    required = required_checks(repo)
+    required = required_checks(repo, gh)
     if not required:
         raise RuntimeError(f"{repo} has no required checks on main; refusing to arm auto-merge. "
                            "Add a required check (org standard), or remove the repo from pr_repos.")
-    if repo in REVIEWED_REPOS and REVIEW_CHECK not in required:
+    if repo in reviewed and REVIEW_CHECK not in required:
         raise RuntimeError(f"{repo} is in reviewed_repos but {REVIEW_CHECK} is not a required check on main; "
                            f"refusing to arm auto-merge. Add {REVIEW_CHECK} to its required checks.")
+    return required
+
+
+def finish_hook(repo, number, head, apply):
+    """Autodeploy found its generated PR with the expected blob. Check that same head."""
+    gh = os.environ.get("BEADS_HUB_GH", "gh")
+    pr = command(gh, "pr", "view", number, "-R", repo, "--json",
+                 "state,isDraft,isCrossRepository,autoMergeRequest,baseRefName,headRefOid,"
+                 "mergeStateStatus,reviewDecision,statusCheckRollup,files")
+    # GitHub can also refuse to arm a PR that went green before --auto.
+    request = pr["autoMergeRequest"]
+    if not (pr["state"] == "OPEN" and not pr["isDraft"] and not pr["isCrossRepository"]
+            and (request is None or request.get("mergeMethod") == "SQUASH") and pr["baseRefName"] == "main"
+            and pr["mergeStateStatus"] == "CLEAN" and head and pr["headRefOid"] == head
+            and pr["reviewDecision"] in ("", None, "APPROVED")
+            and [file["path"] for file in pr["files"]] == [".claude/hooks/beads-cloud.py"]):
+        return
+    reviewed = load_config().get("reviewed_repos", ()) if CONFIG.exists() else ()
+    required = landing_checks(repo, reviewed, gh)
+    if required_checks_pass(pr, required):
+        error = arm(repo, number, head, gh) if apply else None
+        outcome = f"merge refused: {error}" if error else ("merged" if apply else "would merge")
+        print(f"{repo}#{number}: hook PR {outcome}")
+
+
+def auto_merge(repo, apply):
+    """Enable squash auto-merge on the owner's ready PRs. GitHub merges once the
+    required checks pass, Codex's review included in reviewed_repos."""
+    required = landing_checks(repo, REVIEWED_REPOS)
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "--author", AUTO_MERGE_AUTHOR,
-                  "-L", "200", "--json", "number,isDraft,autoMergeRequest,baseRefName,headRefOid,"
-                  "mergeStateStatus,reviewDecision,statusCheckRollup")
+                  "-L", "200", "--json", "number,isDraft,autoMergeRequest")
     enabled = []
     for pr in prs:
-        if pr["isDraft"]:
-            continue
-        request = pr.get("autoMergeRequest")
-        if request:
-            # GitHub can leave a clean PR armed indefinitely. Only finish the
-            # requested squash on the exact head checked against main's rules.
-            if (request.get("mergeMethod") == "SQUASH" and pr.get("baseRefName") == "main"
-                    and pr.get("mergeStateStatus") == "CLEAN" and pr.get("headRefOid")
-                    and pr["reviewDecision"] != "CHANGES_REQUESTED" and required_checks_pass(pr, required)):
-                error = arm(repo, pr["number"], pr["headRefOid"]) if apply else None
-                outcome = f"merge refused: {error}" if error else ("merged" if apply else "would merge")
-                print(f"{repo}#{pr['number']}: armed PR {outcome}")
+        if pr["isDraft"] or pr.get("autoMergeRequest"):
             continue
         # One PR that cannot be armed (closed meanwhile, conflicts) must not stop the rest.
         error = arm(repo, pr["number"]) if apply else None
@@ -720,9 +735,9 @@ def auto_merge(repo, apply):
     return enabled
 
 
-def arm(repo, number, clean_head=None):
+def arm(repo, number, clean_head=None, gh="gh"):
     """Arm auto-merge or finish an already clean squash under branch protection."""
-    args = ["gh", "pr", "merge", str(number), "-R", repo]
+    args = [gh, "pr", "merge", str(number), "-R", repo]
     def merge(*options):
         return subprocess.run([*args, *options], capture_output=True, text=True, timeout=55)
 
@@ -1159,7 +1174,10 @@ def resume_wait(row, repos, apply):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--finish-hook", nargs=3, metavar=("REPO", "NUMBER", "HEAD"))
     args = parser.parse_args()
+    if args.finish_hook:
+        return finish_hook(*args.finish_hook, args.apply)
     if not CONFIG.exists():
         print(f"ops-sync is not configured: write {CONFIG} (see ops/ops.json.example)", file=sys.stderr)
         return 0

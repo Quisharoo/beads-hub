@@ -15,6 +15,7 @@ defer_limit=${BEADS_DEPLOY_DEFER_ALERT_SECONDS:-3600}
 # Labels route a failed deploy to whoever watches them; set in deploy.env.
 labels=${BEADS_DEPLOY_FAILURE_LABELS:-ops}
 
+sync_script=$(cd "$(dirname "$0")" && pwd)/../ops/sync.py
 cd "$repo"
 git fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main
 sha=$(git rev-parse refs/remotes/origin/main)
@@ -65,8 +66,9 @@ land_hook() {
     [[ -n $number ]] || continue
     blob=$("$gh" api "repos/$consumer/contents/$hook_path?ref=$head" -q .sha) || return 1
     [[ $blob == "$expected" ]] || continue
-    # ops-sync owns recovery if GitHub leaves auto-merge armed.
+    # Run ops-sync recovery on this tick, even between its scheduled runs.
     echo "Waiting for cloud hook PR $consumer#$number."
+    python3 "$sync_script" --apply --finish-hook "$consumer" "$number" "$head" || return 1
     return 0
   done <<< "$open"
   [[ $("$gh" pr list -R "$consumer" --head "$branch" --state all --json number -q length) == 0 ]] || return 0
