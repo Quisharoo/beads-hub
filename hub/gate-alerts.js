@@ -14,7 +14,7 @@ import { syncInbox } from './inbox.js';
  * @param {string} [options.core]
  * @param {typeof fetch} [options.send]
  * @param {string} options.inboxFile - Gate id to inbox issue number.
- * @param {(id:string, reason:string, receipt:string)=>Promise<void>} [options.resolve]
+ * @param {(id:string, reason:string, receipt:string, outcome?:import('./inbox.js').Outcome)=>Promise<void>} [options.resolve]
  * @param {Record<string, import('./channels.js').ChannelFactory>} [options.known] - Channel registry, for tests.
  */
 export async function gateAlerts({

@@ -47,18 +47,27 @@ const notDone =
   'Owner closed the task as not planned: it was not done. Do not treat it as complete.';
 
 /**
+ * A picked option that settles the waiting work, and where the owner decided.
+ *
+ * @typedef {{close:'superseded'|'wont_do', link:string}} Outcome
+ */
+const closeWords = { superseded: 'Superseded', wont_do: "Won't do" };
+
+/**
  * Resolve a gate through the hub client, as this host's identity.
  *
  * @param {string} id
  * @param {string} reason
  * @param {(...args:string[])=>Promise<{stdout:string}>} [run]
  * @param {string} [receipt] - Link and time of the observed inbox closure.
+ * @param {Outcome} [outcome] - The answer settles the waiting work.
  */
 export async function resolveWithBdh(
   id,
   reason,
   run = (...args) => promisify(execFile)('bdh', args, { timeout: 30000 }),
-  receipt
+  receipt,
+  outcome
 ) {
   // The waiting work may have lost its session: hand it to ops-dispatch with the answer.
   const { stdout } = await run('show', id, '--json', '--include-dependents');
@@ -100,6 +109,18 @@ export async function resolveWithBdh(
   const reference = receipt ?? 'See the linked decision inbox issue.';
   for (const bead of blocked) {
     const managed = external.has(bead.id);
+    if (outcome && !managed) {
+      // The gate still blocks it until resolved below, so force the close.
+      // A failure here leaves the gate open for the next run to retry.
+      await run(
+        'close',
+        bead.id,
+        '--force',
+        '--reason',
+        `${closeWords[outcome.close]} by owner decision ${outcome.link} (gate ${id})`
+      );
+      continue;
+    }
     await run(
       'update',
       bead.id,
@@ -140,6 +161,7 @@ const state = z.record(
  * @param {Reading} reading
  * @param {string} id
  * @param {DecisionChannel['approvers']} approvers
+ * @returns {{answer:string, outcome?:Outcome}}
  */
 function answerOf(ask, reading, id, approvers) {
   const latest = (reading.replies ?? [])
@@ -171,7 +193,18 @@ function answerOf(ask, reading, id, approvers) {
   // With several approvers the record must say which one answered. The id is
   // the channel's own identity for them (a login, user id or Matrix id).
   const who = latest?.sender ?? reading.by;
-  return who ? `${answer} (answered by ${who})` : answer;
+  // Only a clean pick settles the work. A comment or a decline means the owner
+  // said something the option did not, so an agent reads it.
+  const chosen =
+    ask?.kind === 'decision' && !reply && !reading.declined
+      ? (picked ?? ask.options.find((o) => o.recommended))
+      : undefined;
+  return {
+    answer: who ? `${answer} (answered by ${who})` : answer,
+    ...(chosen?.close
+      ? { outcome: { close: chosen.close, link: reading.link } }
+      : {})
+  };
 }
 
 /**
@@ -182,14 +215,14 @@ function answerOf(ask, reading, id, approvers) {
  * @param {DecisionChannel[]} options.channels - The first posts new gates.
  * @param {{id:string,description?:string}[]} options.open - Open human gates.
  * @param {string} options.stateFile - Gate id to {channel, ref}.
- * @param {(id:string, reason:string, receipt:string)=>Promise<void>} [options.resolve]
+ * @param {(id:string, reason:string, receipt:string, outcome?:Outcome)=>Promise<void>} [options.resolve]
  */
 export async function syncInbox({
   channels,
   open,
   stateFile,
-  resolve = (id, reason, receipt) =>
-    resolveWithBdh(id, reason, undefined, receipt)
+  resolve = (id, reason, receipt, outcome) =>
+    resolveWithBdh(id, reason, undefined, receipt, outcome)
 }) {
   const posted = state.parse(
     JSON.parse(
@@ -247,10 +280,17 @@ export async function syncInbox({
         await channel.reopen(ref);
         continue;
       }
+      const { answer, outcome } = answerOf(
+        asks.get(id),
+        reading,
+        id,
+        channel.approvers
+      );
       await resolve(
         id,
-        answerOf(asks.get(id), reading, id, channel.approvers),
-        `Closed ${reading.at ?? new Date().toISOString()}. Check ${reading.link} for the current decision before acting.`
+        answer,
+        `Closed ${reading.at ?? new Date().toISOString()}. Check ${reading.link} for the current decision before acting.`,
+        outcome
       );
       answered++;
     }
