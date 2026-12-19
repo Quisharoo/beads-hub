@@ -8,6 +8,29 @@ listed under [Optional extras](#optional-extras) and can wait.
 Only joining someone else's hub? Skip this page and use the
 [quickstart](quickstart.md).
 
+## Run a local hub
+
+For one machine, use the foreground launcher from the checkout. It binds Dolt,
+core and the CLI gateway to loopback ports 28130–28132. No front door or systemd
+setup is needed. Use Bash 4.3+, Node.js 22.16+, npm, Git, Python 3, jq, OpenSSL
+and the pinned binaries below. On Linux x86_64,
+`bash scripts/contract/fetch.sh "$HOME/dibs-bin"` prepares those binaries with
+curl, patch, sha256sum and Go with toolchain downloads enabled.
+
+```bash
+npm ci --prefix hub --ignore-scripts
+bin="$HOME/dibs-bin"
+bash hub/local.sh "$HOME/dibs-state" "$bin/core/bd" "$bin/bd" "$bin/dolt"
+```
+
+Startup runs an authenticated ready query. In another terminal run
+`"$HOME/dibs-state/client/bdh" ready`. This client has the standard CLI
+operations, including task writes, without cross-holder release. Keep the whole
+state directory private (0700). It contains the database, project, logs and
+credentials. Stop with Ctrl-C and repeat the launcher command with the same
+directory to resume. Keep the checkout and binaries in place for the generated
+wrapper.
+
 ## What you need
 
 | Need                    | Detail                                                                                                                      | Status                                                                                                        |
