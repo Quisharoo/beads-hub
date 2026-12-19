@@ -40,9 +40,13 @@ const gateway = async (operation, actor, request) => ({
  * @param {TestContext} t
  * @param {Express} app
  * @param {number} [header_timeout]
+ * @param {boolean} [fronted]
  */
-async function listen(t, app, header_timeout) {
-  const server = createGatewayServer(app, header_timeout).listen(0, LOOPBACK);
+async function listen(t, app, header_timeout, fronted = false) {
+  const server = createGatewayServer(app, header_timeout, { fronted }).listen(
+    0,
+    LOOPBACK
+  );
   t.after(
     () =>
       new Promise((resolve) => {
@@ -60,8 +64,10 @@ async function listen(t, app, header_timeout) {
  * @param {TestContext} t
  * @param {Parameters<typeof createAutomationApp>[2]} [options]
  * @param {number} [header_timeout]
+ * @param {boolean} [fronted] - Serve the app as a listener behind a front
+ * door that replaces X-Forwarded-For.
  */
-async function automation(t, options, header_timeout) {
+async function automation(t, options, header_timeout, fronted) {
   const directory = await mkdtemp(join(tmpdir(), 'beads-hub-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const registry = join(directory, 'automation.json');
@@ -78,7 +84,8 @@ async function automation(t, options, header_timeout) {
   const { port, base } = await listen(
     t,
     createAutomationApp(gateway, registry, options),
-    header_timeout
+    header_timeout,
+    fronted
   );
   return {
     port,
@@ -235,7 +242,12 @@ test('rejects oversized bodies', async (t) => {
 });
 
 test('limits each proxy client independently', async (t) => {
-  const { base, headers } = await automation(t, { client_rate: 1 });
+  const { base, headers } = await automation(
+    t,
+    { client_rate: 1 },
+    undefined,
+    true
+  );
   /** @param {string} ip */
   const submit = (ip) =>
     fetch(base + '/tools/ready', {
@@ -253,6 +265,41 @@ test('limits each proxy client independently', async (t) => {
     [first.status, repeated.status, other.status],
     [200, 429, 200]
   );
+});
+
+test('a listener without a front door ignores X-Forwarded-For', async (t) => {
+  const { base, headers } = await automation(t, { client_rate: 1 });
+  const anonymous = HEADERS;
+  /**
+   * @param {string} ip
+   * @param {Record<string,string>} [extra]
+   */
+  const submit = (ip, extra = headers) =>
+    fetch(base + '/tools/ready', {
+      method: 'POST',
+      body: '{}',
+      headers: { ...extra, 'X-Forwarded-For': ip }
+    });
+
+  assert.equal((await submit('2001:db8::1')).status, 200);
+  assert.equal(
+    (await submit('2001:db8:1::1')).status,
+    429,
+    'Any local process can reach a loopback listener and forge X-Forwarded-For: only a listener made with createGatewayServer(app, t, {fronted: true}) may read it (hub-7ejop)'
+  );
+  // Without the header, machines on the tailnet listener share the loopback
+  // peer, so each bearer token gets its own budget.
+  assert.equal(
+    (
+      await submit('2001:db8::1', {
+        ...anonymous,
+        Authorization: 'Bearer other'
+      })
+    ).status,
+    401
+  );
+  assert.equal((await submit('2001:db8::2', anonymous)).status, 401);
+  assert.equal((await submit('2001:db8::3', anonymous)).status, 429);
 });
 
 /**
