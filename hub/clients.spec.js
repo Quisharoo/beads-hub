@@ -76,7 +76,7 @@ test('the admin page lists machines behind, escaped', async () => {
       { actor: '<air>', seen: '2026-12-14T17:00:00.000Z' },
       { actor: 'hel' }
     ]),
-    /Machines behind.*&lt;air&gt;.*last reported 2026-12-14T17:00:00\.000Z.*hel.*not reported yet/s
+    /Machines behind.*&lt;air&gt;.*last reported <time datetime="2026-12-14T17:00:00\.000Z">14 Dec 2026, 17:00 UTC<\/time>.*hel.*not reported yet/s
   );
   assert.match(await page(async () => []), /All machines current/);
   assert.match(
