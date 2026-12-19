@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pro dispatch supervisor. All state across agents lives on the bead."""
 
+import concurrent.futures
 import contextlib
 import datetime
 import fcntl
@@ -14,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 
 HOME = Path.home()
@@ -34,8 +36,15 @@ def changes(root, *flags):
                 ":(exclude,glob)**/node_modules/**", ":(exclude,glob)node_modules/**", cwd=root)
 
 
+# A parallel worker thread's Beads caller identity. The serial path keeps it
+# in os.environ, so its commands run exactly as before (hub-bsxrn).
+CALLER = threading.local()
+
+
 def call(*args, cwd=None):
-    return subprocess.check_output(args, cwd=cwd, text=True, timeout=90).strip()
+    caller = getattr(CALLER, "env", None)
+    env = dict(os.environ, **caller) if caller else None
+    return subprocess.check_output(args, cwd=cwd, text=True, timeout=90, env=env).strip()
 
 
 def board(*args):
@@ -218,6 +227,28 @@ def worker_args(root, result):
     ]
 
 
+# Optional argv from dispatch.json "worker"; None runs Codex (worker_args).
+# "{root}" becomes the checkout and "{report}" the report file. Without
+# "{report}" the worker's stdout is the report. The brief arrives on stdin.
+WORKER = None
+
+
+def worker_command(root, report):
+    if WORKER is None:
+        return worker_args(root, report), True
+    args = [a.replace("{root}", str(root)).replace("{report}", str(report)) for a in WORKER]
+    return args, any("{report}" in a for a in WORKER)
+
+
+def parse_report(text):
+    text = text.strip()
+    # A chat model may fence its final JSON; the content must still be one object.
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0]
+    return json.loads(text)
+
+
 def install_dependencies(root, log):
     """The worker has no network, so npm ci inside it fails ENOTCACHED and its
     checks never run (hub-ew0ox). Install each committed lockfile here first.
@@ -255,26 +286,36 @@ def work(row, repo, root, sha):
         env["TMPDIR"] = str(root / SCRATCH / "tmp")
         if node := shutil.which("node"):
             env["PATH"] = str(Path(node).resolve().parent) + os.pathsep + env["PATH"]
-        with subprocess.Popen(
-            worker_args(root, output),
-            env=env,
-            stdin=subprocess.PIPE,
-            start_new_session=True,
-            text=True,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            cwd=root,
-        ) as worker:
-            try:
-                worker.communicate(brief(row, repo, sha), timeout=WORKER_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                # Kill the whole group before Popen waits for the leader.
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(worker.pid, signal.SIGKILL)
-                raise
-            if worker.returncode:
-                raise subprocess.CalledProcessError(worker.returncode, worker.args)
+        args, writes_report = worker_command(root, output)
+        with contextlib.ExitStack() as stack:
+            stdout = log if writes_report else stack.enter_context(output.open("x"))
+            run_worker(args, env, stdout, log, root, brief(row, repo, sha))
+        if not writes_report:
+            print(output.read_text(), file=log, flush=True)
+            return parse_report(output.read_text())
         return json.loads(output.read_text())
+
+
+def run_worker(args, env, stdout, log, root, text):
+    with subprocess.Popen(
+        args,
+        env=env,
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+        text=True,
+        stdout=stdout,
+        stderr=log if stdout is not log else subprocess.STDOUT,
+        cwd=root,
+    ) as worker:
+        try:
+            worker.communicate(text, timeout=WORKER_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # Kill the whole group before Popen waits for the leader.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(worker.pid, signal.SIGKILL)
+            raise
+        if worker.returncode:
+            raise subprocess.CalledProcessError(worker.returncode, worker.args)
 
 
 def bead_name(ident):
@@ -753,7 +794,11 @@ def failure_note(ident, cycle, error):
 
 def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
     ident = row["id"]
-    os.environ.update(BEADS_CALLER="dispatch", BEADS_CALLER_SESSION=uuid.uuid4().hex)
+    caller = dict(BEADS_CALLER="dispatch", BEADS_CALLER_SESSION=uuid.uuid4().hex)
+    if threading.current_thread() is threading.main_thread():
+        os.environ.update(caller)
+    else:
+        CALLER.env = caller  # Other workers share os.environ.
     # Native claim is already a CAS. It rejects --if-revision and --if-status.
     counted = False
     claimed = board("update", ident, "--claim")[0]
@@ -877,6 +922,99 @@ def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
             call("bdh", "unclaim", ident)
 
 
+# One run starts at most this many beads, serial or parallel.
+STARTS = 12
+
+
+def over_load(max_load):
+    if max_load is None:
+        return False
+    load = os.getloadavg()[0]
+    if load < max_load:
+        return False
+    print(f"Load {load:.2f} reached max_load {max_load}; starting no more workers", file=sys.stderr)
+    return True
+
+
+def report_error(ident, error):
+    print(ident, type(error).__name__, file=sys.stderr)
+    if isinstance(error, subprocess.CalledProcessError):
+        print(ident, error.cmd[0], error.returncode, file=sys.stderr)
+
+
+def lane(row, default, hub_slug):
+    """What two concurrent workers must not share: their repository. Workers
+    report changed files only after they run, so beads in one repo stay serial.
+    A bead with an invalid repo label fails before checkout and touches none."""
+    try:
+        return repository(row, default, hub_slug)
+    except (ValueError, IndexError):
+        return "invalid:" + row["id"]
+
+
+def guarded(ident, *args):
+    try:
+        dispatch(*args)
+    except Exception as error:
+        report_error(ident, error)
+
+
+def dispatch_parallel(labels, default, operator, workers, max_load):
+    """Up to `workers` beads at once, never two in one repository. Each still
+    goes through dispatch(): the same claim, checks and unclaim as a serial run."""
+    hub_slug = operator.get("hub_slug", "beads-hub")
+    seen, busy, started = set(), {}, 0
+
+    def settle():
+        done, _ = concurrent.futures.wait(busy, return_when=concurrent.futures.FIRST_COMPLETED)
+        for future in done:
+            busy.pop(future)
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        while started < STARTS:
+            if len(busy) >= workers:
+                settle()
+                continue
+            rows = board("ready", "--label-any", ",".join(labels), "--unassigned", "--limit", "0")
+            if not isinstance(rows, list):
+                raise ValueError("Invalid hub ready response")
+            candidates = [r for r in rows if r["id"] not in seen and eligible(r)]
+            if not candidates:
+                return
+            free = [r for r in candidates if lane(r, default, hub_slug) not in busy.values()]
+            if not free:
+                settle()
+                continue
+            if over_load(max_load):
+                return
+            candidate = min(free, key=lambda r: (r["priority"], r["created_at"]))
+            ident = candidate["id"]
+            seen.add(ident)
+            started += 1
+            try:
+                if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", ident):
+                    raise ValueError("Bad id")
+                row = board("show", ident)[0]
+                if not (eligible(row) and set(labels).intersection(row.get("labels", []))):
+                    continue
+                repo = lane(row, default, hub_slug)
+                if repo in busy.values():
+                    # Its labels changed since the ready list: try it again later.
+                    seen.discard(ident)
+                    started -= 1
+                    settle()
+                    continue
+                busy[pool.submit(guarded, ident, row, default, operator.get("ci"), hub_slug)] = repo
+            except Exception as error:
+                report_error(ident, error)
+
+
+def positive(value, name, kind):
+    if value is not None and (isinstance(value, bool) or not isinstance(value, kind) or value <= 0):
+        raise ValueError("Invalid " + name)
+    return value
+
+
 def main():
     os.umask(0o077)
     LOG.mkdir(parents=True, exist_ok=True)
@@ -891,6 +1029,15 @@ def main():
                                         and re.fullmatch("/[A-Za-z0-9._/-]+", str(archive.get("dir")))):
             raise ValueError("Invalid log_archive")
         ARCHIVE = archive
+        workers = positive(operator.get("max_workers"), "max_workers", int) or 1
+        max_load = positive(operator.get("max_load"), "max_load", (int, float))
+        global WORKER
+        worker = operator.get("worker")
+        if worker is not None and not (isinstance(worker, list) and worker
+                                       and all(isinstance(a, str) and a for a in worker)
+                                       and "{" not in worker[0]):
+            raise ValueError("Invalid worker")
+        WORKER = worker
         labels = json.loads(call(*operator["read_labels"]))
         if (
             not isinstance(labels, list)
@@ -899,13 +1046,17 @@ def main():
         ):
             raise ValueError("Invalid dispatch labels")
         default = operator["workflow_repo"]
+        if workers > 1:
+            return dispatch_parallel(labels, default, operator, workers, max_load)
         seen = set()
-        for _ in range(12):
+        for _ in range(STARTS):
             rows = board("ready", "--label-any", ",".join(labels), "--unassigned", "--limit", "0")
             if not isinstance(rows, list):
                 raise ValueError("Invalid hub ready response")
             candidates = [r for r in rows if r["id"] not in seen and eligible(r)]
             if not candidates:
+                return
+            if over_load(max_load):
                 return
             candidate = min(candidates, key=lambda r: (r["priority"], r["created_at"]))
             ident = candidate["id"]
@@ -917,9 +1068,7 @@ def main():
                 if eligible(row) and set(labels).intersection(row.get("labels", [])):
                     dispatch(row, default, operator.get("ci"), operator.get("hub_slug", "beads-hub"))
             except Exception as error:
-                print(ident, type(error).__name__, file=sys.stderr)
-                if isinstance(error, subprocess.CalledProcessError):
-                    print(ident, error.cmd[0], error.returncode, file=sys.stderr)
+                report_error(ident, error)
 
 
 if __name__ == "__main__":

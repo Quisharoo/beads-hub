@@ -705,3 +705,130 @@ class LogArchive(unittest.TestCase):
                     self.assertEqual(d.log_ref("hub-44"), str(Path(temp) / "hub-44.log"))
                     run.assert_not_called()
 
+
+
+class Parallel(unittest.TestCase):
+    """max_workers runs beads at once only across repositories (hub-bsxrn)."""
+
+    def run_main(self, rows, fake, **config):
+        def board(*args):
+            if args[0] == "ready":
+                return [r for r in rows if r["id"] not in done]
+            return [r for r in rows if r["id"] == args[1]]
+
+        done = set()
+
+        def dispatch(row, *rest):
+            fake(row)
+            done.add(row["id"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".config/beads-hub").mkdir(parents=True)
+            (home / ".config/beads-hub/dispatch.json").write_text(
+                json.dumps(dict(workflow_repo="org/app", read_labels=["labels"], **config)))
+            with (
+                patch.object(d, "HOME", home),
+                patch.object(d, "LOG", home),
+                patch.object(d, "WORKER", None),
+                patch.object(d, "board", side_effect=board),
+                patch.object(d, "call", return_value='["dispatch"]'),
+                patch.object(d, "dispatch", side_effect=dispatch) as start,
+            ):
+                d.main()
+        return [c.args[0]["id"] for c in start.call_args_list]
+
+    @staticmethod
+    def bead(ident, repo):
+        return dict(task(), id=ident, labels=["dispatch", "repo:" + repo])
+
+    def test_beads_in_different_repos_run_at_the_same_time(self):
+        both = __import__("threading").Barrier(2, timeout=5)
+        met = []
+        ran = self.run_main([self.bead("a", "app"), self.bead("b", "web")],
+                            lambda row: met.append(both.wait() is not None), max_workers=2)
+        self.assertEqual(sorted(ran), ["a", "b"])
+        self.assertEqual(met, [True, True], "the two workers never overlapped")
+
+    def test_load_ceiling_stops_a_third_worker(self):
+        loads = iter([0.5, 0.5])
+        both = __import__("threading").Barrier(2, timeout=5)
+        with patch.object(d.os, "getloadavg", side_effect=lambda: (next(loads, 9.0), 0, 0)):
+            ran = self.run_main([self.bead(x, x) for x in ("a", "b", "c")],
+                                lambda row: both.wait(), max_workers=3, max_load=4)
+        self.assertEqual(sorted(ran), ["a", "b"])
+
+    def test_beads_sharing_a_repo_never_overlap(self):
+        threading = __import__("threading")
+        guard, active, peak = threading.Lock(), {}, {}
+
+        def fake(row):
+            repo = d.repository(row, "org/app", "dibs")
+            with guard:
+                active[repo] = active.get(repo, 0) + 1
+                peak[repo] = max(peak.get(repo, 0), active[repo])
+            __import__("time").sleep(0.05)
+            with guard:
+                active[repo] -= 1
+
+        rows = [self.bead(x, "app") for x in ("a", "b", "c")] + [self.bead("w", "web")]
+        # repo:beads-hub and the hub's own slug are one repository.
+        rows += [self.bead("h1", "beads-hub"), self.bead("h2", "dibs")]
+        ran = self.run_main(rows, fake, max_workers=4, hub_slug="dibs")
+        self.assertEqual(sorted(ran), ["a", "b", "c", "h1", "h2", "w"])
+        self.assertEqual(peak, {"org/app": 1, "org/web": 1, "org/dibs": 1})
+
+    def test_unset_max_workers_stays_serial_on_the_main_thread(self):
+        threading = __import__("threading")
+        threads = []
+        with patch.object(d.os, "getloadavg") as load:
+            ran = self.run_main([self.bead("a", "app"), self.bead("b", "web")],
+                                lambda row: threads.append(threading.current_thread()))
+            load.assert_not_called()
+        self.assertEqual(ran, ["a", "b"])
+        self.assertEqual(threads, [threading.main_thread()] * 2)
+
+    def test_invalid_settings_fail_closed(self):
+        for bad in (dict(max_workers=0), dict(max_workers=True), dict(max_workers="2"),
+                    dict(max_load=-1), dict(worker=[]), dict(worker=["{root}"]), dict(worker="codex")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.run_main([], lambda row: None, **bad)
+
+    def test_worker_threads_keep_their_own_caller_session(self):
+        threading = __import__("threading")
+        seen = []
+
+        def worker(session):
+            d.CALLER.env = dict(BEADS_CALLER_SESSION=session)
+            seen.append(d.call("sh", "-c", "echo $BEADS_CALLER_SESSION"))
+
+        threads = [threading.Thread(target=worker, args=(s,)) for s in ("one", "two")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(seen), ["one", "two"])
+
+
+class WorkerCommand(unittest.TestCase):
+    def run_work(self, worker):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "LOG", Path(tmp)), \
+                patch.object(d, "WORKER", worker):
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            return d.work(task(), "org/app", root, "abc"), (Path(tmp) / "hub-43.log").read_text()
+
+    def test_default_is_codex(self):
+        self.assertEqual(d.worker_command(Path("/r"), Path("/o"))[0][:2], ["codex", "exec"])
+
+    def test_report_file_placeholder(self):
+        report, _ = self.run_work(["sh", "-c", 'cat >/dev/null; echo \'{"action":"blocked"}\' > "$1"', "sh",
+                                   "{report}"])
+        self.assertEqual(report, {"action": "blocked"})
+
+    def test_stdout_report_for_other_agents(self):
+        # Claude Code's print mode answers on stdout, sometimes in a fence.
+        report, log = self.run_work(["sh", "-c", 'grep -q hub-43 && pwd >&2 && '
+                                     'printf \'```json\\n{"action":"gate"}\\n```\\n\''])
+        self.assertEqual(report, {"action": "gate"})
+        self.assertIn("repo", log)
