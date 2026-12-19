@@ -39,7 +39,7 @@ if [[ ${1:-} == --space ]]; then
     echo 'Usage: dibs --space NAME COMMAND... (dibs health lists the spaces you can use)' >&2
     exit 2
   fi
-  case $3 in setup|agent-hook|self-update|self-check|health|conventions|unclaim)
+  case $3 in setup|agent-hook|self-update|self-check|health|doctor|conventions|unclaim)
     echo "dibs $3 is for the work queue. Run it without --space." >&2
     exit 2 ;;
   esac
@@ -61,10 +61,117 @@ fi
 case ${1:-} in setup|agent-hook) ;; *) use_hub_proxy ;; esac
 # The native help cannot know the wrapper's own flags; name them first.
 if [[ -z $space_dir && ( ${1:-} == help || ${1:-} == --help || ${1:-} == -h ) ]]; then
-  printf '%s\n' 'dibs --space NAME COMMAND  Run any command below in a hub space (dibs health lists them).' ''
+  printf '%s\n' 'dibs doctor [--json]      Check installation and connectivity without updating.' 'dibs --space NAME COMMAND  Run any command below in a hub space (dibs health lists them).' ''
 fi
 if [[ -z $space_dir && ${1:-} == unclaim ]]; then
   export BEADS_HUB_URL="https://$endpoint" BEADS_HUB_TOKEN_FILE="$token_file" BEADS_HUB_PROJECT="$expected_project" BEADS_HUB_CA_FILE="$hub_ca"
+fi
+# Run before auto-update. Only static messages reach either output format,
+# even when Python itself is missing or the gateway echoes a credential.
+if [[ ${1:-} == doctor ]]; then
+  set +x
+  result=0
+  checks=
+  report() {
+    local status=$2 remedy=${3:-}
+    if [[ $status == fail ]]; then result=1; fi
+    if [[ $format == --json ]]; then
+      checks+="${checks:+,}\"$1\":{\"status\":\"$status\",\"remedy\":\"$remedy\"}"
+    else
+      printf '%s: %s%s\n' "$1" "$status" "${remedy:+ $remedy}"
+    fi
+  }
+  format=${2:-}
+  if (( $# > 2 )) || [[ -n $format && $format != --json ]]; then
+    echo 'Usage: dibs doctor [--json]' >&2
+    exit 2
+  fi
+  missing=
+  for dep in curl python3 node tr; do
+    command -v "$dep" >/dev/null || missing+=" $dep"
+  done
+  [[ -f $bin/bd-hub && -x $bin/bd-hub ]] || missing+=' bd-hub'
+  if [[ -n $missing ]]; then
+    report dependencies fail "Install or restore$missing and check PATH. Reinstall dibs for bd-hub."
+    report permissions skipped
+    report gateway skipped
+    report credentials skipped
+    report project skipped
+  elif ! python3 -IB - "$token_file" "$BEADS_DIR" "$hub_ca" 2>/dev/null <<'PERMISSIONS'
+import os, pathlib, sys
+token, directory, ca = map(pathlib.Path, sys.argv[1:])
+def private(path):
+    info = path.lstat()
+    return info.st_uid == os.getuid() and not info.st_mode & 0o077 and not path.is_symlink()
+def readable(path):
+    return path.is_file() and os.access(path, os.R_OK)
+sys.exit(0 if (private(token) and readable(token) and private(directory)
+               and readable(directory / 'http_target.json')
+               and (not sys.argv[3] or readable(ca))) else 1)
+PERMISSIONS
+  then
+    report dependencies ok
+    report permissions fail 'Restore owned readable gateway token (chmod 600), client .beads (chmod 700), target and configured CA. Reinstall if missing.'
+    report gateway skipped
+    report credentials skipped
+    report project skipped
+  else
+    report dependencies ok
+    report permissions ok
+    # No client= parameter: do not record a version or start an update.
+    token=$(<"$token_file")
+    if [[ ! $token =~ ^[a-f0-9]{64}$ ]]; then
+      report gateway skipped
+      report credentials fail 'Restore the machine token from backup or ask the owner to re-enroll.'
+      report project skipped
+    elif ! reply=$(printf 'Authorization: Bearer %s\n' "$token" |
+      hub_curl -s --connect-timeout 2 --max-time 3 -H @- -w '\n%{http_code}' "https://$endpoint/identity" 2>/dev/null) ||
+      [[ ${reply##*$'\n'} != 200 && ${reply##*$'\n'} != 401 && ${reply##*$'\n'} != 403 ]]; then
+      report gateway fail 'Check hub HTTPS, proxy and CA settings, then ask the owner to check the gateway.'
+      report credentials skipped
+      report project skipped
+    else
+      report gateway ok
+      read -r actor project _ <<< "${reply%$'\n'*}"
+      if [[ ${reply##*$'\n'} != 200 || $actor != "$BEADS_HUB_MACHINE" ]]; then
+        report credentials fail 'Ask the owner to verify machine access and restore the correct gateway token.'
+        report project skipped
+      else
+        report credentials ok
+        if [[ -n $project && $project == "$expected_project" ]] &&
+          python3 -IB - "$BEADS_DIR/http_target.json" "$endpoint" "$project" 2>/dev/null <<'PROJECT'
+import json, sys
+with open(sys.argv[1]) as source:
+    target = json.load(source)
+sys.exit(0 if (target["url"].rstrip("/") == "https://" + sys.argv[2]
+               and target["expect_project_id"] == sys.argv[3]) else 1)
+PROJECT
+        then
+          report project ok
+        else
+          report project fail 'Confirm the hub and project with the owner, then reinstall to refresh http_target.json.'
+        fi
+      fi
+    fi
+  fi
+  units="$HOME/.config/systemd/user"
+  if [[ ! -e $units/beads-hub-core.service && ! -e $HOME/.config/beads-hub/core-tokens ]]; then
+    report services skipped
+  else
+    inactive=
+    for unit in beads-hub-dolt beads-hub-core beads-hub-automation; do
+      systemctl --user is-active --quiet "$unit.service" >/dev/null 2>&1 || inactive+=" $unit"
+    done
+    if [[ -n $inactive ]]; then
+      report services fail "Inspect local services with systemctl --user status$inactive."
+    else
+      report services ok
+    fi
+  fi
+  if [[ $format == --json ]]; then
+    printf '{"exit_code":%d,"checks":{%s}}\n' "$result" "$checks"
+  fi
+  exit "$result"
 fi
 # Every command starts the hourly update check in the background, so agents
 # without session hooks stay current too. It never delays or fails the command.

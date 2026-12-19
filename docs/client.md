@@ -79,7 +79,32 @@ them as `spaces=garden:yes,shop:no`. Run any native command in a space with
 owner to run `hub/grant-space.sh <machine> <space>` on the hub. `health`,
 `conventions`, `setup` and updates are for the work queue only.
 
-Clients update themselves. Every `dibs` command starts
+### Diagnose an installation
+
+Run `dibs doctor` (or `bdh doctor`) without `--space`. It skips automatic
+updates, sends no version report and makes at most one authenticated
+`GET /identity` request. It never prints tokens, proxy settings or response
+bodies. Use `health` separately to test reading work.
+
+`dibs doctor --json` writes one object to stdout. Its numeric `exit_code`
+matches the process exit code, 0 for success or 1 if any check failed. The
+`checks` object always has these keys, each with a string `status` (`ok`, `fail`
+or `skipped`) and a string `remedy` (empty unless failed). For example, a
+successful gateway check is `{"status":"ok","remedy":""}`. A skipped check needs
+a prerequisite or does not apply to this machine.
+
+| Check          | What it checks                                                               |
+| -------------- | ---------------------------------------------------------------------------- |
+| `dependencies` | curl, Python 3, Node.js, tr and the installed bd-hub executable              |
+| `permissions`  | Private token and client .beads directory, readable target and configured CA |
+| `gateway`      | HTTPS response from the identity endpoint                                    |
+| `credentials`  | Token format, acceptance and expected machine identity                       |
+| `project`      | Local target URL and project match the installation and gateway              |
+| `services`     | On a hub installation, active Dolt, core and automation user services        |
+
+### Automatic updates
+
+Clients update themselves. Normal `dibs` commands start
 `dibs self-update --if-due` in the background, at most hourly, so any agent
 stays current. It reinstalls from the hub whenever the hub's client differs,
 newer or older, so a hub rollback rolls clients back. It runs the downloaded
