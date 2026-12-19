@@ -10,7 +10,7 @@ import sys
 home = Path.home()
 config = home / ".config/beads-hub"
 binary = home / ".local/bin/bdh"
-digest = "be05fe0761f84e1b97b76b06bc9ac9c979208787652acbc66bff2a93a6f1733a"
+digest = "de441e925103ff907463d05e3827b10c507ef61f24dd7de411c968444335eb75"
 
 
 def install():
@@ -31,7 +31,7 @@ def install():
             ["curl", "-qfsS", "--max-time", "15", f"https://{host}/install/v2"],
             env=download,
         )
-        own = b"2db6a704d54e2468256ee291e827a9a7c8062e79cd9cc99d21aec448b2114316  beads-agent-setup.js"
+        own = b"15a269716bc4bde0f21af47ad90c32ace694cebe4ef697f2cefba08ef933c8f2  beads-agent-setup.js"
         if script.count(own) != 1:
             return
         canonical = script.replace(own, b"0" * 64 + b"  beads-agent-setup.js")
@@ -43,10 +43,24 @@ def install():
 
 if re.fullmatch("[a-f0-9]{64}", os.environ.get("BEADS_CLOUD_TOKEN", "")):
     if sys.argv[1:] == ["--install"]:
-        install()
+        try:
+            install()
+        except BlockingIOError:
+            sys.exit(0)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if not os.access(binary, os.X_OK):
+            config.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (config / "bootstrap.failed").touch()
     else:
+        failed = config / "bootstrap.failed"
+        if failed.exists():
+            failed.unlink(missing_ok=True)
+            print("Previous Dibs install failed. Check hub access and refresh the setup hook.")
         subprocess.Popen(
             [sys.executable, "-I", __file__, "--install"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True,
         )
+else:
+    print("Dibs skipped. Check the BEADS_CLOUD_TOKEN format.")
