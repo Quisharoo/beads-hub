@@ -202,9 +202,11 @@ comment, a close or `bdh heartbeat <id>`. Set `BEADS_HUB_IDLE_SECONDS`,
 `BEADS_HUB_IDLE_CPU_SECONDS` or `BEADS_HUB_ISSUE_IDLE_SECONDS` before claiming
 to change these. Running workers pick up an updated client automatically.
 
-A machine the owner granted with `hub/grant-release.sh` can release another
-session's abandoned claim: `bdh unclaim <id> --force --reason "<why>"`. It names
-the current holder, so the hub refuses it if the claim has moved, and the reason
+Only the holder or a coordinator can release a claim. The holder runs
+`bdh unclaim <id>`. The hub owner designates a coordinator machine with
+`hub/grant-release.sh <machine>`. On that machine, release another session's
+abandoned claim with `bdh unclaim <id> --force --reason "<why>"`. It names the
+current holder, so the hub refuses it if the claim has moved, and the reason
 goes in the bead's notes.
 
 ## Verify the installer

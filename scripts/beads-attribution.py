@@ -343,7 +343,14 @@ def unclaim(bead, want_json, binary=None, force=False, reason=None):
         ], input=headers, text=True, stdout=subprocess.PIPE, check=True)
         response = json.loads(result.stdout)
         if response.get("changed") is not True:
-            print(f"Cannot release {bead}: {response.get('detail', 'check the claim holder and release scope')}", file=sys.stderr)
+            detail = response.get("detail")
+            if not force or response.get("changed") is False:
+                # Ordinary unclaim compares our own session at core. A refusal
+                # can be an error envelope without a changed field.
+                detail = "Only the holder or a coordinator can release this claim. " + (
+                    detail or "Check the current holder."
+                )
+            print(f"Cannot release {bead}: {detail or 'check the claim holder and release scope'}", file=sys.stderr)
             return 1
         row = response["issue"]
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
