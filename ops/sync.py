@@ -25,6 +25,8 @@ import tempfile
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from dispatch import PARK, PARKED, UNPARK, waiting
+
 HOME = Path.home()
 SENTRY = "https://sentry.io/api/0"
 BETTER = "https://uptime.betterstack.com/api/v6"
@@ -56,11 +58,15 @@ def load_config(config_path=None):
     return {**config, **overlay}
 
 
+def hub_repository(config):
+    return config.get("hub_repository", "Quisharoo/" + HUB_REPO)
+
+
 def configure(config):
     """Set the watched repos, projects and workflows from ops.json."""
     global HEARTBEAT_URL, APP_REPO, BETTERSTACK_REPOS, XCODE_CLOUD, REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
     global HUB_REPOSITORY
-    HUB_REPOSITORY = config.get("hub_repository", "Quisharoo/" + HUB_REPO)
+    HUB_REPOSITORY = hub_repository(config)
     REPO = config["workflow_repo"]
     WORKFLOWS = tuple(config["workflows"])
     # Workflows that share one file and differ by run title (e.g. Coach eval modes).
@@ -325,14 +331,20 @@ def github(workflow, existing):
                           "the cause is assessed and the matching job passes on main.", run_updated=run["updatedAt"])
 
 
-def required_checks(repo, gh="gh"):
+def required_checks(repo, gh="gh", *, require_strict=False):
     rules = command(gh, "api", f"repos/{repo}/rules/branches/main")
     names = {check["context"] for rule in rules if rule["type"] == "required_status_checks"
              for check in rule["parameters"]["required_status_checks"]}
+    strict = any(rule["parameters"].get("strict_required_status_checks_policy") is True
+                 for rule in rules if rule["type"] == "required_status_checks")
     try:
-        names.update(command(gh, "api", f"repos/{repo}/branches/main/protection/required_status_checks")["contexts"])
+        classic = command(gh, "api", f"repos/{repo}/branches/main/protection/required_status_checks")
+        names.update(classic["contexts"])
+        strict = strict or classic.get("strict") is True
     except RuntimeError:
         pass  # No classic branch protection: rulesets alone decide.
+    if require_strict and not strict:
+        raise RuntimeError(f"{repo}: refusing auto-merge until main requires branches to be up to date")
     return names
 
 
@@ -581,7 +593,14 @@ def review_blockers(repo, number, head, base="main", apply=False):
     states = [json.loads(match) for page in comments for comment in page
               if (comment.get("user") or {}).get("login", "").startswith(CODEX)
               for match in re.findall(r"codex-review-state:v1 (\{.*?\}) -->", comment.get("body") or "")]
+    receipts = [prefix for page in comments for comment in page
+                if (comment.get("user") or {}).get("login", "").startswith(CODEX)
+                for prefix in CLEAN_RECEIPT.findall(comment.get("body") or "")]
     review = (states[-1].get("code_review") or {}) if states else {}
+    # A requested re-review answers with a clean receipt and no state marker,
+    # so a clean receipt naming the head is a finished review of the head.
+    if any(head.startswith(prefix) for prefix in receipts):
+        review = {"status": "completed", "commit_sha": head}
     if review.get("status") != "completed":
         return ["Codex review has not finished. The owner can request it manually."]
     reviewed = review.get("commit_sha")
@@ -591,9 +610,7 @@ def review_blockers(repo, number, head, base="main", apply=False):
         before = pr_diff(repo, base, reviewed) if reviewed else None
         if before is None or before != pr_diff(repo, base, head):
             return [STALE_REVIEW]
-    clean = any(reviewed.startswith(prefix) for page in comments for comment in page
-                if (comment.get("user") or {}).get("login", "").startswith(CODEX)
-                for prefix in CLEAN_RECEIPT.findall(comment.get("body") or ""))
+    clean = any(reviewed.startswith(prefix) for prefix in receipts)
     return thread_blockers(repo, number, settled=reviewed if clean else None, apply=apply)
 
 
@@ -720,16 +737,18 @@ def review_status(repo, apply):
                     "-f", f"target_url=https://github.com/{repo}/pull/{number}")
 
 
-def landing_checks(repo, reviewed, gh="gh"):
+def landing_checks(repo, reviewed, hub_repo, gh="gh"):
     # docs/decisions/0001: unattended landing only behind required checks.
-    required = required_checks(repo, gh)
+    # Only GitHub can enforce freshness atomically when another PR lands after arming.
+    hub = repo.casefold() == hub_repo.casefold()
+    required = required_checks(repo, gh=gh, require_strict=hub)
     if not required:
         raise RuntimeError(f"{repo} has no required checks on main; refusing to arm auto-merge. "
                            "Add a required check (org standard), or remove the repo from pr_repos.")
     if repo in reviewed and REVIEW_CHECK not in required:
         raise RuntimeError(f"{repo} is in reviewed_repos but {REVIEW_CHECK} is not a required check on main; "
                            f"refusing to arm auto-merge. Add {REVIEW_CHECK} to its required checks.")
-    return required
+    return required, hub
 
 
 def finish_hook(repo, number, head, apply):
@@ -746,8 +765,8 @@ def finish_hook(repo, number, head, apply):
             and pr["reviewDecision"] in ("", None, "APPROVED")
             and [file["path"] for file in pr["files"]] == [".claude/hooks/beads-cloud.py"]):
         return
-    reviewed = load_config().get("reviewed_repos", ()) if CONFIG.exists() else ()
-    required = landing_checks(repo, reviewed, gh)
+    config = load_config() if CONFIG.exists() else {}
+    required, _ = landing_checks(repo, config.get("reviewed_repos", ()), hub_repository(config), gh)
     if required_checks_pass(pr, required):
         error = arm(repo, number, head, gh) if apply else None
         outcome = f"merge refused: {error}" if error else ("merged" if apply else "would merge")
@@ -757,12 +776,26 @@ def finish_hook(repo, number, head, apply):
 def auto_merge(repo, apply):
     """Enable squash auto-merge on the owner's ready PRs. GitHub merges once the
     required checks pass, Codex's review included in reviewed_repos."""
-    required = landing_checks(repo, REVIEWED_REPOS)
+    _, hub = landing_checks(repo, REVIEWED_REPOS, HUB_REPOSITORY)
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "--author", AUTO_MERGE_AUTHOR,
-                  "-L", "200", "--json", "number,isDraft,autoMergeRequest")
+                  "-L", "200", "--json", "number,isDraft,autoMergeRequest,baseRefName,headRefOid,mergeStateStatus")
     enabled = []
     for pr in prs:
-        if pr["isDraft"] or pr.get("autoMergeRequest"):
+        if pr["isDraft"] or (hub and pr["baseRefName"] != "main"):
+            continue
+        if hub and pr["mergeStateStatus"] == "BEHIND":
+            # Already armed PRs also need a fresh head to trigger checks again.
+            number = pr["number"]
+            if apply:
+                try:
+                    command("gh", "api", "-X", "PUT", f"repos/{repo}/pulls/{number}/update-branch",
+                            "-f", f"expected_head_sha={pr['headRefOid']}", parse=False)
+                except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    print(f"{repo}#{number}: branch update failed: {error}", file=sys.stderr)
+                    continue
+            print(f"{repo}#{number}: branch update {'requested' if apply else 'needed'}")
+            continue
+        if pr.get("autoMergeRequest"):
             continue
         # One PR that cannot be armed (closed meanwhile, conflicts) must not stop the rest.
         error = arm(repo, pr["number"]) if apply else None
@@ -988,7 +1021,7 @@ def reconcile(item, existing, apply):
                 if (current.get("metadata") or {}) != meta or current.get("external_ref") != bead.get("external_ref"):
                     return
                 bead = current
-        if bead["status"] != "open" or bead.get("assignee"):
+        if not managed(bead) or bead.get("assignee"):
             print(f"{bead['id']}: cleared; leave blocked or held work alone")
             return
         print(f"close {bead['id']}: {ref} ({state})")
@@ -996,11 +1029,12 @@ def reconcile(item, existing, apply):
             command("bdh", "close", bead["id"], "--if-revision", str(bead["revision"]), "--reason",
                     safe(f"ops-sync: {state}. {details.split(chr(10), 1)[0]}", 255), "--json")
         return
-    if (bead and meta.get("awaiting_source") and not meta.get("recovery") and state in {"failed", "stuck"}
-            and bead["status"] == "open" and not bead.get("assignee")):
+    if (bead and meta.get("awaiting_source") and state in {"failed", "stuck"}
+            and not waiting(meta, exclude="awaiting_source")
+            and managed(bead) and not bead.get("assignee")):
         if apply:
             command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
-                    "--unset-metadata", "awaiting_source", "--append-notes",
+                    *UNPARK, "--unset-metadata", "awaiting_source", "--append-notes",
                     f"Source still {state}. {details}", "--json")
         return
     if noted and not (monitor and bead["status"] == "closed"):
@@ -1093,27 +1127,31 @@ def source_index(rows):
     return existing, conflicts
 
 
-# Dispatch parks a bead (waiting on a PR, a run, the next source observation or
-# recovery) by metadata while it stays open. The label lets `bdh ready` leave it
-# out. ops-sync alone owns the label, derived from metadata on every run.
-PARK_KEYS = ("pr", "verify_pr", "dispatch_run", "awaiting_source", "recovery")
-PARKED = "parked"
+def managed(row):
+    """Accept legacy open waits and dispatch-owned blocks only."""
+    return (row.get("status") == "open" or
+            (row.get("status") == "blocked" and PARKED in (row.get("labels") or [])))
 
 
 def park_label(row, apply):
-    """Keep the parked label equal to whether the bead's metadata parks it."""
-    if row.get("status") == "closed" or row.get("issue_type") == "gate":
+    """Migrate open waits and restore work after an operator clears metadata."""
+    if not managed(row) or row.get("assignee") or row.get("issue_type") == "gate":
         return
     meta = row.get("metadata") or {}
-    parked = isinstance(meta, dict) and any(meta.get(k) not in (None, "", False) for k in PARK_KEYS)
-    labelled = PARKED in (row.get("labels") or [])
-    if parked == labelled:
+    if not isinstance(meta, dict):
         return
+    parked = waiting(meta)
+    if parked == (row["status"] == "blocked") and parked == (PARKED in (row.get("labels") or [])):
+        return
+    if apply and row.get("revision") in (None, ""):
+        current = command("bdh", "show", row["id"], "--json")[0]
+        if current.get("id") != row["id"] or current.get("revision") in (None, ""):
+            raise ValueError("Missing matching revision for parking")
+        return park_label(current, apply)
     print(f"{'park' if parked else 'unpark'} {row['id']}")
     if apply:
-        # Listings carry no revision. A label write is idempotent and the next
-        # run re-derives it, so a race only delays the label by one run.
-        command("bdh", "update", row["id"], "--add-label" if parked else "--remove-label", PARKED, "--json")
+        command("bdh", "update", row["id"], "--if-revision", str(row["revision"]),
+                *(PARK if parked else UNPARK), "--json")
 
 
 RECOVERY = "dispatch-recovery:"
@@ -1135,13 +1173,13 @@ def close_orphan_recovery(row, by_id, apply):
 
 def resume_wait(row, repos, apply):
     """Close merge-only waits or wake dispatch for verification and repair."""
-    if row.get("status") != "open" or row.get("assignee") not in (None, "") or row.get("issue_type") == "gate":
+    if not managed(row) or row.get("assignee") not in (None, "") or row.get("issue_type") == "gate":
         return
     ident = row.get("id")
     if not isinstance(ident, str) or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", ident):
         return
     meta = row.get("metadata") or {}
-    if not isinstance(meta, dict) or meta.get("recovery") is not None:
+    if not isinstance(meta, dict) or meta.get("recovery") is not None or meta.get("awaiting_source"):
         return
     keys = [k for k in ("dispatch_run", "verify_pr", "pr") if meta.get(k) is not None]
     if len(keys) != 1:
@@ -1205,7 +1243,7 @@ def resume_wait(row, repos, apply):
     print(row["id"], evidence)
     if apply:
         command("bdh", "update", row["id"], "--if-revision", str(row["revision"]),
-                "--unset-metadata", key, *progress, "--set-metadata", "dispatch_owner=supervisor",
+                "--unset-metadata", key, *UNPARK, *progress, "--set-metadata", "dispatch_owner=supervisor",
                 "--add-label", "dispatch", "--append-notes", evidence,
                 parse=False)
 
@@ -1265,8 +1303,8 @@ def main():
             except Exception as error:
                 errors += 1
                 print(f"Recovery {row['id']}: {error}", file=sys.stderr)
-        # After resume_wait, from a fresh listing of unclosed work, so its writes count.
-        for row in command("bdh", "list", "--limit", "0", "--json"):
+        # After resume_wait, from a fresh listing, so its writes count.
+        for row in command("bdh", "list", "--all", "--limit", "0", "--json"):
             try:
                 park_label(row, args.apply)
             except Exception as error:

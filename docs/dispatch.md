@@ -21,6 +21,33 @@ their repositories in `pr_repos` (ops.json or watch.json). The workflow
 repository is the default for older merge links. Disable the previous client
 merge timer when switching over. Keep its saved configuration for rollback.
 
+## Launchd heartbeats
+
+Install the current `ops/run-latest.sh` as `~/.local/bin/beads-run-latest` on
+each scheduler. Create a separate Better Stack heartbeat for each installed job.
+Assign the on-call escalation policy to each heartbeat and monitor, including
+ops-sync. Check the recipient and fallback in that policy. Dispatch starts every
+ten minutes and the Coach archive runs daily at 06:17 local time. Allow grace
+for a full batch (up to twelve hour-long workers) or archive transfer.
+
+Store only the installed jobs in `~/.config/beads-hub/launchd-heartbeats.json`
+(mode 0600). Replace these placeholders with the private ping URLs.
+
+```json
+{
+  "ops/dispatch.py": "https://example.invalid/dispatch",
+  "ops/coach_otlp_archive.py": "https://example.invalid/archive"
+}
+```
+
+Without the file, the launcher runs unmonitored. Check that each clean run
+updates its own heartbeat. Fetch failures, failed jobs and dispatch batches with
+worker timeouts or caught errors miss the ping. Delivery errors go to the job's
+stderr without triggering a retry. Verify a missed ping reaches the on-call
+policy and a subsequent clean run resolves the incident.
+
+## Dispatch lifecycle
+
 The supervisor holds a process lock, claims the current revision, fetches the
 remote default branch and uses a separate worktree for each task. The worker can
 edit and test locally. Its network is disabled. The supervisor handles the
@@ -74,7 +101,7 @@ One run starts at most 12 beads. Optional `dispatch.json` settings:
 - Before spending an attempt on a stuck PR, dispatch checks whether it has
   already merged or closed. A worker's verified report on a monitored PR or CI
   job waits for ops-sync (`awaiting_source`). Fresh failure releases the wait
-  without refunding retries. Missing evidence leaves the task open. A green PR
+  without refunding retries. Missing evidence keeps the task parked. A green PR
   requires all required results. Merge alone cannot prove deployment.
 - A stuck-PR bead quotes the errors and log tail of every failed job, not only
   the required ones, so a worker sees the failing lane behind a summary check.
@@ -93,13 +120,14 @@ One run starts at most 12 beads. Optional `dispatch.json` settings:
   Review the new diff, then mark the draft ready or close it.
 
 - Only explicit merge-only reports use metadata.pr. Ops-sync checks all linked
-  PRs and skips blocked or assigned work.
+  PRs and skips assigned work and blocks outside dispatch.
 - A merged PR whose title names the bead, such as one a session opened and
   recorded only in notes, goes into the worker's brief: the worker verifies it
   on main and changes code only for what is still missing.
-- ops-sync keeps a `parked` label on every unclosed bead whose pr, verify_pr,
-  dispatch_run, awaiting_source or recovery metadata is set, and removes it once
-  none is. It alone writes that label; `dibs ready` excludes it.
+- Dispatch sets status to `blocked`, adds `parked` and clears the claim when
+  recording pr, verify_pr, dispatch_run, awaiting_source or recovery metadata.
+  ops-sync migrates existing open waits and restores `open` when the last wait
+  clears. Blocks without the `parked` label belong to other workflows.
 - verify_pr and dispatch_run suppress dispatch until ops-sync sees the PR settle
   or the run complete. A closed unmerged PR goes back for repair.
 - Attempts survive restarts. Gates, green runs and merged verification PRs reset
@@ -114,10 +142,11 @@ One run starts at most 12 beads. Optional `dispatch.json` settings:
   task. Do not retry an uncertain remote write blindly.
 
 Set `log_archive` in `~/.config/beads-hub/dispatch.json` to
-`{"host": "<ssh host>", "dir": "<absolute path>"}` and each recovery, failure or
-timeout note names an owner-only copy of the bead's log on that host instead of
-the Mac's local path. A failed copy falls back to the local path and never
-blocks the note.
+`{"host": "<ssh host>", "dir": "<absolute path>"}` to archive worker logs on
+hel. Recovery, failure and timeout notes and close reasons name the owner-only
+copy. When sync handles closure, dispatch records the path in the merge or
+verification note before handing off. Without configuration or if copying fails,
+dispatch still records the local path.
 
 The worker has no network. Before it starts on a checkout of main, the
 dispatcher runs `npm ci --ignore-scripts` for each committed `package-lock.json`

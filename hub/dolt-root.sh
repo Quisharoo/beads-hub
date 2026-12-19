@@ -15,7 +15,13 @@ config="$HOME/.config/beads-hub"
 file="$config/dolt-credentials"
 link="$HOME/.config/beads/credentials"
 dolt="$HOME/services/beads-hub/bin/dolt"
-endpoint=127.0.0.1:18130
+port=18130
+if [[ ${1:-} == --local ]]; then
+  dolt=$2
+  port=$3
+  shift 3
+fi
+endpoint=127.0.0.1:$port
 export DOLT_ROOT_PATH="$HOME/.local/state/beads-hub/dolt-config"
 
 fail() {
@@ -24,7 +30,7 @@ fail() {
 }
 
 password() {
-  [[ -f $file && ! -L $file && -O $file && $(stat -c %a "$file") == 600 ]] ||
+  [[ -f $file && ! -L $file && -O $file && $(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file") == 600 ]] ||
     fail "$file must be an operator-owned, mode 0600 regular file. Fix its mode, or remove it and rerun deploy.sh to generate a new one."
   local value
   value=$(sed -n 's/^password = \([0-9a-f]\{48\}\)$/\1/p' "$file")
@@ -35,7 +41,7 @@ password() {
 
 # The password travels in the environment, the SQL on stdin: neither in argv.
 root_sql() {
-  DOLT_CLI_PASSWORD=$1 "$dolt" --host 127.0.0.1 --port 18130 --no-tls -u root sql
+  DOLT_CLI_PASSWORD=$1 "$dolt" --host 127.0.0.1 --port "$port" --no-tls -u root sql
 }
 
 accepts() {

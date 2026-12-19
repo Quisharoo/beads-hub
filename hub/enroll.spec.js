@@ -18,6 +18,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { format } from 'node:util';
+import { approvePage } from './approval-page.js';
 import {
   NO_CONVENTIONS,
   PRIVATE_CA_NOTE,
@@ -201,7 +203,14 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   const env = {
     ASSETS: assets,
     HOME: directory,
-    PATH: bin + ':' + process.env.PATH,
+    // A host with Dibs installed has its own dibs on PATH, which the installer
+    // rightly refuses to replace. Keep the host's tools but not its dibs.
+    PATH: [
+      bin,
+      ...(process.env.PATH ?? '')
+        .split(':')
+        .filter((dir) => dir && !existsSync(join(dir, 'dibs')))
+    ].join(':'),
     // IPv6, so the saved default must round-trip shell quoting (hub-18hr0).
     BEADS_HUB_PROXY: 'http://[::1]:8080',
     TEST_PROXY: 'http://[::1]:8080',
@@ -886,7 +895,11 @@ async function queue(t, extra = {}) {
     owner: 'owner',
     ...extra
   });
-  const server = createGatewayServer(app).listen(0, LOOPBACK);
+  // The installer listener sits behind Funnel, which sets X-Forwarded-For.
+  const server = createGatewayServer(app, undefined, { fronted: true }).listen(
+    0,
+    LOOPBACK
+  );
   t.after(async () => {
     server.close();
     server.closeAllConnections();
@@ -935,6 +948,59 @@ test('enrollment budgets group networks, preserve retries and refuse when full',
     (await status(0)).status,
     202,
     'A flood of requests evicted the oldest pending approval: enqueue() must refuse at 256 instead'
+  );
+});
+
+test('an IPv6 flood counts against its /48 and alerts once per network', async (t) => {
+  const { submit } = await queue(t);
+  /** @type {string[]} */
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => logged.push(format(...args));
+  t.after(() => {
+    console.error = original;
+  });
+  for (let n = 0; n < 3; n++)
+    assert.equal((await submit(n, `2001:db8:7:${n}::1`)).status, 200);
+  for (let n = 3; n < 6; n++)
+    assert.equal(
+      (await submit(n, `2001:db8:7:${n}::1`)).status,
+      429,
+      'Each /64 of one /48 must share the per-network budget, or one IPv6 tenant fills the 256-request queue alone: enroll.js network() groups by /48'
+    );
+  assert.equal((await submit(6, '2001:db8:8::1')).status, 200);
+  const alerts = logged.filter((line) => line.includes('enrollment_flood'));
+  assert.equal(alerts.length, 1, 'Alert once per flooding network');
+  assert.match(alerts[0], /limit=network network=2001:db8:7::\/48 waiting=3/);
+});
+
+test('the approval page names the source network and its other waiting requests', () => {
+  const entry = {
+    actor: 'desk-1',
+    kind: 'machine',
+    source: '2001:db8:9:0::/64',
+    created: 0,
+    digest: 'a'.repeat(64)
+  };
+  const page = (/** @type {number} */ others) =>
+    approvePage({
+      id: 'b'.repeat(32),
+      entry,
+      choices: { work: ['context'] },
+      checked: true,
+      cli: true,
+      read: () => true,
+      nav: { passkeys: false },
+      others
+    });
+  assert.match(
+    page(0),
+    /<p class="warn">Sent from <strong>2001:db8:9:0::\/64<\/strong>\. Approve only/
+  );
+  assert.match(
+    page(2),
+    /Sent from <strong>2001:db8:9:0::\/64<\/strong>, with <strong>2 other requests<\/strong> from that network waiting\./,
+    'Look-alike names queued from one network must be visible on the approval page (hub-7ejop)'
   );
 });
 

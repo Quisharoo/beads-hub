@@ -417,7 +417,7 @@ class AutoMerge(unittest.TestCase):
             return "Pull request is not mergeable" if number in refuse else None
         sync.arm = arm
         try:
-            with patch.object(sync, "required_checks", lambda repo, gh: {"validation"}):
+            with patch.object(sync, "required_checks", lambda repo, **kwargs: {"validation"}):
                 return sync.auto_merge("o/r", apply), hub
         finally:
             sync.arm = real_arm
@@ -444,6 +444,11 @@ class AutoMerge(unittest.TestCase):
         with patch.object(sync, "REVIEWED_REPOS", ()), patch.object(sync, "command", hub), \
                 patch.object(sync, "CONFIG", Path(__file__).with_name("ops.json.example")), \
                 patch.object(sync.subprocess, "run") as run:
+            # --finish-hook runs before configure() and must enforce its own loaded hub policy.
+            with patch.object(sync, "load_config", return_value={"hub_repository": "O/R"}):
+                with self.assertRaisesRegex(RuntimeError, "up to date"):
+                    sync.finish_hook("o/r", "7", "checked", True)
+                run.assert_not_called()
             # Scheduled sync must leave unrelated armed PRs alone.
             sync.auto_merge("o/r", True)
             sync.finish_hook("o/r", "7", "checked", False)
@@ -489,7 +494,7 @@ class AutoMerge(unittest.TestCase):
         self.assertEqual((enabled, hub.writes), ([7], []))
 
     def gh(self, prs, review="completed", threads=(), required=("validation", "codex-review"), more=False,
-           posted=(), reviewed="abc", diffs=None, asked=(), scope=None, files=None, receipts=()):
+           posted=(), reviewed="abc", diffs=None, asked=(), scope=None, files=None, receipts=(), strict=False, classic=None):
         """A fake gh: required checks, open PRs, Codex's summary and threads, commit statuses."""
         seen, writes = [], []
         state = '<!-- codex-review-state:v1 {"code_review":{"status":"%s","commit_sha":"%s"}} -->' % (review, reviewed)
@@ -520,9 +525,12 @@ class AutoMerge(unittest.TestCase):
                 self.assertIn("Accept: application/vnd.github.diff", args)
                 return diff
             if path.endswith("rules/branches/main"):
-                return [{"type": "required_status_checks", "parameters": {"required_status_checks":
-                         [{"context": name} for name in required]}}]
+                return [{"type": "required_status_checks", "parameters": {
+                    "strict_required_status_checks_policy": strict,
+                    "required_status_checks": [{"context": name} for name in required]}}]
             if path.endswith("required_status_checks"):
+                if classic is not None:
+                    return classic
                 raise RuntimeError("no classic protection")
             if args[1:3] == ("pr", "list"):
                 return prs
@@ -553,6 +561,34 @@ class AutoMerge(unittest.TestCase):
 
     def tearDown(self):
         sync.command, sync.REVIEWED_REPOS, sync.REVIEW_EXEMPT = self.real, self.reviewed, self.exempt
+
+    @patch.object(sync, "HUB_REPOSITORY", "o/r")
+    def test_loose_checks_cannot_arm_a_green_hub_pr(self):
+        # Without strict protection even a stale PR can appear CLEAN.
+        _, writes, armed, arm = self.gh([pr(baseRefName="main", mergeStateStatus="CLEAN")])
+        with arm, self.assertRaisesRegex(RuntimeError, "up to date"):
+            sync.auto_merge("o/r", True)
+        self.assertEqual((writes, armed), ([], []))
+
+    @patch.object(sync, "HUB_REPOSITORY", "o/r")
+    def test_behind_hub_pr_updates_before_landing(self):
+        stale = pr(baseRefName="main", mergeStateStatus="BEHIND", headRefOid="old")
+        for apply in (False, True):
+            for request in (None, {"mergeMethod": "SQUASH"}):
+                seen, writes, armed, arm = self.gh([dict(stale, autoMergeRequest=request),
+                                                   dict(stale, number=8, isDraft=True)], strict=True)
+                with arm:
+                    self.assertEqual(sync.auto_merge("o/r", apply), [])
+                self.assertEqual(armed, [])
+                self.assertEqual(writes, [{"expected_head_sha": "old"}] if apply else [])
+                if apply:
+                    self.assertIn(("gh", "api", "-X", "PUT", "repos/o/r/pulls/7/update-branch",
+                                   "-f", "expected_head_sha=old"), seen)
+        current = pr(baseRefName="main", mergeStateStatus="CLEAN", headRefOid="new")
+        _, _, armed, arm = self.gh([current], classic={"strict": True, "contexts": ["validation"]})
+        with arm:
+            sync.auto_merge("o/r", True)
+        self.assertEqual(armed, [7])
 
     def test_only_the_owner_account_is_listed(self):
         seen, writes, armed, arm = self.gh([])
@@ -634,6 +670,20 @@ class AutoMerge(unittest.TestCase):
         seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=changed)
         sync.review_status("o/r", False)
         self.assertEqual(writes, [], "a dry run asked")
+
+    def test_a_clean_receipt_for_the_head_finishes_a_requested_re_review(self):
+        # hub-xq6cw: Codex answers ops-sync's request with a receipt and no state
+        # marker, so the state still names the first head. dibs#253 stayed pending.
+        pr = {"number": 7, "headRefOid": "bbbbbbbbbb22", "baseRefName": "main",
+              "author": {"login": sync.AUTO_MERGE_AUTHOR}}
+        changed = {"aaaaaaaaaa11": self.patch("a.js", "+one"), "bbbbbbbbbb22": self.patch("a.js", "+two")}
+        for receipts, state in [(["bbbbbbbbbb"], "success"),     # receipt names the head (10 chars)
+                                (["aaaaaaaaaa"], "pending"),     # only the earlier head was cleared
+                                ([], "pending")]:
+            _, writes, _, _ = self.gh([pr], reviewed="aaaaaaaaaa11", diffs=changed,
+                                      receipts=receipts, asked=("bbbbbbbbbb22",))
+            sync.review_status("o/r", True)
+            self.assertEqual([w["state"] for w in writes if "state" in w], [state], receipts)
 
     def test_only_prs_touching_the_repos_review_paths_wait_for_codex(self):
         # 2026-12-16: onemore says only sensitive changes need Codex, but every PR waited on it.
@@ -1047,24 +1097,40 @@ class Heartbeat(unittest.TestCase):
 
 
 class ParkLabel(unittest.TestCase):
+    def test_recovery_clear_refreshes_before_reopening(self):
+        row = dict(id="hub-1", status="blocked", labels=["parked"], metadata={})
+        for change in (dict(assignee="other"), dict(metadata=dict(recovery="hold")), {}):
+            with self.subTest(change=change), patch.object(sync, "command") as command:
+                command.return_value = [dict(row, revision=17, **change)]
+                sync.park_label(row, True)
+                if change:
+                    command.assert_called_once_with("bdh", "show", "hub-1", "--json")
+                else:
+                    command.assert_called_with("bdh", "update", "hub-1", "--if-revision", "17",
+                                               "--status", "open", "--remove-label", "parked", "--json")
+
     def test_label_follows_park_metadata(self):
         cases = [
-            (dict(metadata=dict(verify_pr="7"), labels=[]), ["--add-label", "parked"]),
-            (dict(metadata=dict(awaiting_source=True), labels=["ops"]), ["--add-label", "parked"]),
-            (dict(metadata={}, labels=["parked"]), ["--remove-label", "parked"]),
-            (dict(metadata=dict(recovery=None), labels=["parked"]), ["--remove-label", "parked"]),
-            (dict(metadata=dict(pr="3"), labels=["parked"]), None),
+            (dict(metadata=dict(verify_pr="7"), labels=[]), ["--status", "blocked", "--add-label", "parked"]),
+            (dict(metadata=dict(awaiting_source=True), labels=["ops"]), ["--status", "blocked", "--add-label", "parked"]),
+            (dict(metadata={}, labels=["parked"]), ["--status", "open", "--remove-label", "parked"]),
+            (dict(metadata=dict(recovery=None), labels=["parked"]), ["--status", "open", "--remove-label", "parked"]),
+            (dict(metadata=dict(pr="3"), labels=["parked"]), ["--status", "blocked", "--add-label", "parked"]),
+            (dict(status="blocked", metadata=dict(pr="3"), labels=["parked"]), None),
+            (dict(status="blocked", metadata={}, labels=["parked"]), ["--status", "open", "--remove-label", "parked"]),
+            (dict(status="blocked", metadata=dict(pr="3"), labels=[]), None),
+            (dict(status="open", assignee="other", metadata=dict(pr="3")), None),
             (dict(metadata={}, labels=[]), None),
             (dict(metadata=dict(pr="3"), labels=[], status="closed"), None),
             (dict(metadata=dict(pr="3"), labels=[], issue_type="gate"), None),
         ]
         for extra, expected in cases:
             with self.subTest(extra=extra), patch.object(sync, "command") as command:
-                sync.park_label(dict(dict(id="hub-1", status="open"), **extra), True)
+                sync.park_label(dict(dict(id="hub-1", status="open", revision=3), **extra), True)
                 if expected is None:
                     command.assert_not_called()
                 else:
-                    command.assert_called_once_with("bdh", "update", "hub-1", *expected, "--json")
+                    command.assert_called_once_with("bdh", "update", "hub-1", "--if-revision", "3", *expected, "--json")
 
     def test_dry_run_writes_nothing(self):
         with patch.object(sync, "command") as command:

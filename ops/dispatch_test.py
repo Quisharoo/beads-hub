@@ -146,6 +146,27 @@ class Lifecycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.repository(row, "org/app", "../wrong")
 
+    def test_park_and_resume(self):
+        for kind in ("verify", "merge", "run"):
+            row = task()
+            hub = Hub([row], views={"7": checked_pr(state="CLOSED")})
+            hub.reply("gh", "run", "view", "7", value=dict(status="completed", conclusion="failure"))
+            with self.subTest(kind=kind), hub.dispatch(d), patch.object(sync, "command", hub):
+                d.board("update", row["id"], "--claim")
+                holder = row["assignee"]
+                d.record_wait(row, "org/app", kind, 7, "waiting")
+                _, update = hub.matching("bdh", "update", row["id"])
+                self.assertEqual(update[update.index("--if-status") + 1], "in_progress")
+                self.assertEqual(update[update.index("--if-assignee") + 1], holder)
+                self.assertEqual(row["status"], "blocked")
+                self.assertFalse(row["assignee"])
+                self.assertIn("parked", row["labels"])
+                self.assertEqual(d.board("ready"), [])
+                sync.resume_wait(row, ["org/app"], True)
+                self.assertNotIn("parked", row["labels"])
+                self.assertEqual(d.board("ready"), [row])
+                self.assertTrue(d.eligible(row))
+
     def test_run_handoff(self):
         for state in ("queued", "in_progress", "completed"):
             for result in ("success", "failure", "cancelled"):
@@ -217,7 +238,7 @@ class Lifecycle(unittest.TestCase):
             with os.fdopen(os.open(pipe, os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0) as reader:
                 with d.lock(d.LOG) as acquired:
                     self.assertTrue(acquired)
-                    d.dispatch(task(), "org/app")
+                    self.assertIs(d.dispatch(task(), "org/app"), False)
                 self.assertEqual(reader.read(6), b"ready\n")
                 self.assertTrue(select.select([reader], [], [], 1)[0], "worker child survived timeout")
                 self.assertEqual(reader.read(), b"")
@@ -304,6 +325,7 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
             self.assertEqual(len(creates), 1)
             self.assertIn("discovered-from:hub-43", creates[0])
             self.assertIn("needs-recovery", hub.calls[-1])
+            self.assertIn("blocked", hub.calls[-1])
 
     def test_recovery_lands_in_the_failed_works_project(self):
         # The hub refuses a bead without a project label once policy.json lists projects.
@@ -335,13 +357,13 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
 
     def test_lost_metadata_recovers_publication_before_checkout(self):
         branch = "dispatch/hub-43-aaaaaaaaaa"
-        current = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
         for head, title in [(branch, "Renamed"), ("fix/helper", "Fix hub-43"), (None, None)]:
             with self.subTest(head=head):
                 def pr(ref, subject):
                     return dict(number=7, title=subject, head=dict(ref=ref, repo=dict(full_name="org/app")),
                                 user=dict(login="org"), draft=False, labels=[])
 
+                current = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
                 hub = Hub([current])
                 hub.reply("gh", "api", "repos/org/app/pulls?state=open&per_page=100",
                           value=[[pr("dispatch/hub-43.1-aaaaaaaaaa", "Fix hub-43.1")],
@@ -360,6 +382,7 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
                     self.assertIn(branch, hub.matching("gh", "pr", "list")[0])
                     self.assertEqual(created[0][created[0].index("--head") + 1], branch)
                 self.assertEqual(len(created), int(head is None))
+                self.assertFalse(hub.matching("bdh", "unclaim"))
                 updates = [c for c in hub.calls if "--metadata" in c]
                 self.assertEqual([json.loads(a[a.index("--metadata")+1])["verify_pr"] for a in updates], ["7"])
 
@@ -532,7 +555,11 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
                 hub.dispatch(d),
                 patch.object(d, "dispatch", side_effect=[ValueError(), None, None]) as start,
             ):
-                d.main([])
+                self.assertEqual(d.main([]), 1)
+                hub.beads.clear()
+                self.assertEqual(d.main([]), 0)
+                with d.lock(home):
+                    self.assertEqual(d.main([]), 1)
                 self.assertEqual([x.args[0]["id"] for x in start.call_args_list], ["urgent", "hub-43", "new"])
 
     def test_main_uses_current_revision(self):
@@ -748,6 +775,52 @@ class Dependencies(unittest.TestCase):
 
 
 class LogArchive(unittest.TestCase):
+    def test_archive_on_recovery_failure_and_closure(self):
+        local_run = subprocess.run
+
+        def copy(argv, **kwargs):
+            # Exercise the remote shell command locally, including file permissions.
+            return local_run(["sh", "-c", argv[-1]], **kwargs)
+
+        for action in ("blocked", "failure", "verified", "not_reproduced", "merge", "observed"):
+            for failed in (False, True):
+                with (
+                    self.subTest(action=action, failed=failed),
+                    tempfile.TemporaryDirectory() as temp,
+                    patch.object(d, "LOG", Path(temp)),
+                    patch.object(d, "ARCHIVE", dict(host="hel", dir=temp + "/archive")),
+                    patch.object(d, "changes", return_value=""),
+                    patch.object(d, "board", return_value=[]),
+                    patch.object(d, "call") as command,
+                    patch.object(d.subprocess, "run", side_effect=OSError() if failed else copy) as upload,
+                ):
+                    log = d.LOG / "hub-43.log"
+                    log.write_text("worker output\n")
+                    row = dict(task(), issue_type="bug")
+                    if action == "failure":
+                        note = d.failure_note(row["id"], 1, ValueError())
+                    else:
+                        if action == "merge":
+                            d.record_wait(row, "org/app", action, 42, "done")
+                        else:
+                            report = dict(action=action, summary="done")
+                            if action == "observed":
+                                row.update(external_ref="github:org/app:pr:42", labels=["github-pr"])
+                                report["action"] = "verified"
+                            d.finish(row, "org/app", Path(temp), "abc", report)
+                        args = command.call_args.args
+                        closing = action in ("verified", "not_reproduced")
+                        self.assertEqual(args[:3], ("bdh", "close" if closing else "update", row["id"]))
+                        note = args[args.index("--reason" if closing else "--append-notes") + 1]
+                    upload.assert_called_once()
+                    if failed:
+                        self.assertIn(f"{log} (archive copy failed)", note)
+                    else:
+                        archived, = (d.LOG / "archive").glob("*.log")
+                        self.assertIn(f"hel:{archived}", note)
+                        self.assertEqual(archived.read_bytes(), log.read_bytes())
+                        self.assertEqual(archived.stat().st_mode & 0o777, 0o600)
+
     def test_note_names_archived_copy_or_falls_back_to_local(self):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "hub-43.log").write_text("worker output\n")
@@ -774,15 +847,16 @@ class LogArchive(unittest.TestCase):
 class Parallel(unittest.TestCase):
     """max_workers runs beads at once only across repositories (hub-bsxrn)."""
 
-    def run_main(self, rows, fake, **config):
+    def run_main(self, rows, fake, expected=0, **config):
         done = set()
         hub = Hub(rows)
         hub.reply("labels", value=["dispatch"])
         hub.reply("bdh", "ready", value=lambda: [r for r in rows if r["id"] not in done])
 
         def dispatch(row, *rest):
-            fake(row)
+            result = fake(row)
             done.add(row["id"])
+            return result
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -796,7 +870,7 @@ class Parallel(unittest.TestCase):
                 hub.dispatch(d),
                 patch.object(d, "dispatch", side_effect=dispatch) as start,
             ):
-                d.main([])
+                self.assertEqual(d.main([]), expected)
         return [c.args[0]["id"] for c in start.call_args_list]
 
     @staticmethod
@@ -810,6 +884,20 @@ class Parallel(unittest.TestCase):
                             lambda row: met.append(both.wait() is not None), max_workers=2)
         self.assertEqual(sorted(ran), ["a", "b"])
         self.assertEqual(met, [True, True], "the two workers never overlapped")
+
+    def test_failure_or_timeout_prevents_heartbeat_without_stopping_the_batch(self):
+        rows = [self.bead(x, x) for x in ("a", "b", "c")]
+        for workers in (1, 2):
+            for failure in ("error", "timeout"):
+                with self.subTest(workers=workers, failure=failure):
+                    def fake(row):
+                        if row["id"] == "a":
+                            if failure == "error":
+                                raise ValueError()
+                            return False
+
+                    ran = self.run_main(rows, fake, expected=1, max_workers=workers)
+                    self.assertEqual(sorted(ran), ["a", "b", "c"])
 
     def test_load_ceiling_stops_a_third_worker(self):
         loads = iter([0.5, 0.5])

@@ -343,7 +343,14 @@ def unclaim(bead, want_json, binary=None, force=False, reason=None):
         ], input=headers, text=True, stdout=subprocess.PIPE, check=True)
         response = json.loads(result.stdout)
         if response.get("changed") is not True:
-            print(f"Cannot release {bead}: {response.get('detail', 'check the claim holder and release scope')}", file=sys.stderr)
+            detail = response.get("detail")
+            if not force or response.get("changed") is False:
+                # Ordinary unclaim compares our own session at core. A refusal
+                # can be an error envelope without a changed field.
+                detail = "Only the holder or a coordinator can release this claim. " + (
+                    detail or "Check the current holder."
+                )
+            print(f"Cannot release {bead}: {detail or 'check the claim holder and release scope'}", file=sys.stderr)
             return 1
         row = response["issue"]
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
@@ -574,6 +581,85 @@ def wait(binary, args, sleep=time.sleep, clock=time.monotonic, out=sys.stdout):
         sleep(min(every, max(deadline - clock(), 0)))
 
 
+GATE_USAGE = """Build the human-gate --reason from flags instead of JSON:
+  Decision: --authority taste|voice|money|irreversible_risk|permission --question "<one sentence>"
+            --why "<one or two sentences>" --option "<label>=<outcome>" --option "<label>=<outcome>"
+            [--recommend <label>] (default: the first option) [--you-do "<step>"]... [--detail "<link or id>"]...
+  Task:     --what "<one sentence>" --when-where "<when and where>" --step "<step>"...
+            --done-when "<check>" [--detail "<link or id>"]...
+  Example:  dibs gate create --blocks <id> --authority money --question "Renew the subscription?" \\
+              --why "Access ends on Friday." --option "Cancel=Access ends on Friday." --option "Renew=We pay 10 more."
+"""
+
+# Flag -> (field, repeats). Values are always the next word or after =.
+GATE_FLAGS = {
+    "--authority": ("authority", False), "--question": ("question", False),
+    "--why": ("why", False), "--option": ("options", True), "--recommend": ("recommend", False),
+    "--you-do": ("you_do", True), "--what": ("what", False), "--when-where": ("when_where", False),
+    "--step": ("steps", True), "--done-when": ("done_when", False), "--detail": ("details", True),
+}
+
+
+def gate_arguments(args):
+    """Turn gate create's builder flags into one --reason the hub accepts
+    (Principle 5), so an agent need not hand-write the JSON (hub-ngbhz).
+    Returns args unchanged when no builder flag is present."""
+    if args[:2] != ["gate", "create"]:
+        return args
+    rest, fields, i = [], {}, 2
+    while i < len(args):
+        key, equals, value = args[i].partition("=")
+        if key not in GATE_FLAGS:
+            rest.append(args[i])
+            i += 1
+            continue
+        if not equals:
+            if i + 1 >= len(args):
+                raise ValueError(f"{key} needs a value.\n{GATE_USAGE}")
+            value = args[i + 1]
+            i += 1
+        i += 1
+        field, repeats = GATE_FLAGS[key]
+        if repeats:
+            fields.setdefault(field, []).append(value)
+        else:
+            fields[field] = value
+    if not fields:
+        return args
+    if any(arg.split("=")[0] in ("--reason", "-r") or (arg.startswith("-r") and not arg.startswith("--"))
+           for arg in rest):
+        raise ValueError("Pass either --reason JSON or the builder flags, not both.")
+    decision = {"authority", "question", "why", "options", "recommend", "you_do"} & fields.keys()
+    task = {"what", "when_where", "steps", "done_when"} & fields.keys()
+    if decision and task:
+        raise ValueError(f"Use decision flags or task flags, not both.\n{GATE_USAGE}")
+    if task:
+        required = ["what", "when_where", "steps", "done_when"]
+        reason = {"kind": "task", **{key: fields[key] for key in required if key in fields}}
+    else:
+        required = ["authority", "question", "why", "options"]
+        options = []
+        for option in fields.get("options", []):
+            label, sep, outcome = option.partition("=")
+            if not sep:
+                raise ValueError(f"--option {option!r} needs <label>=<outcome>.")
+            options.append({"label": label.strip(), "outcome": outcome.strip()})
+        pick = fields.get("recommend", options[0]["label"] if options else None)
+        if options and pick not in [o["label"] for o in options]:
+            raise ValueError(f"--recommend {pick!r} names no --option label.")
+        for option in options:
+            option["recommended"] = option["label"] == pick
+        reason = {"kind": "decision", **{key: fields[key] for key in ("authority", "question", "why") if key in fields},
+                  "you_do": fields.get("you_do", "nothing, just decide"), "options": options}
+    missing = [key for key in required if key not in fields]
+    if missing:
+        flags = ", ".join("--" + key.replace("_", "-").removesuffix("s") for key in missing)
+        raise ValueError(f"Missing {flags}.\n{GATE_USAGE}")
+    if "details" in fields:
+        reason["details"] = fields["details"]
+    return ["gate", "create", *rest, "--reason", json.dumps(reason, ensure_ascii=False)]
+
+
 def shortcut(args, stdin=sys.stdin):
     """Rewrite a bd shortcut whose native route the hub's HTTP backend does not
     serve into the supported command that does the same (hub-98ax)."""
@@ -601,6 +687,143 @@ def shortcut(args, stdin=sys.stdin):
     return args
 
 
+def groom_plan(plan):
+    """Validate the entire plan before the first write, including later windows."""
+    if not isinstance(plan, list) or not plan:
+        raise ValueError("expected a nonempty JSON array")
+    seen = set()
+    for item in plan:
+        if not isinstance(item, dict) or set(item) != {"before", "changes"}:
+            raise ValueError("each entry needs exactly before and changes")
+        before, changes = item["before"], item["changes"]
+        bead = before["id"]
+        if not re.fullmatch(r"[a-zA-Z0-9][\w.-]*-[\w.-]+", bead) or bead in seen:
+            raise ValueError(f"invalid or duplicate id: {bead}")
+        seen.add(bead)
+        groom_state(before)
+        if not before["revision"] or before["status"] != "open" or before.get("assignee"):
+            raise ValueError(f"{bead}: start from an open, unassigned show --json snapshot")
+        if not isinstance(changes, dict) or not changes or changes.keys() - {
+            "priority", "append_notes", "parent", "labels"
+        }:
+            raise ValueError(f"{bead}: unsupported or empty changes")
+        priority = changes.get("priority", before["priority"])
+        if type(priority) is not int or priority not in range(5):
+            raise ValueError(f"{bead}: expected priority 0 through 4")
+        if "append_notes" in changes:
+            note = changes["append_notes"]
+            if not isinstance(note, str) or not note.strip() or "\0" in note:
+                raise ValueError(f"{bead}: expected nonempty append_notes")
+        if "parent" in changes and not isinstance(changes["parent"], str):
+            raise ValueError(f"{bead}: expected parent id or empty string")
+        labels = changes.get("labels", [])
+        if not isinstance(labels, list) or not all(isinstance(s, str) for s in labels):
+            raise ValueError(f"{bead}: expected an array of labels")
+    return plan
+
+
+def groom_state(row):
+    # Ignore server timestamps, revision and computed counts. Retain the source
+    # links and relationship information even for priority-only changes.
+    return {
+        "priority": row["priority"], "notes": row.get("notes") or "",
+        "parent": row.get("parent") or "", "labels": sorted(row.get("labels") or []),
+        "external_ref": row.get("external_ref"), "description": row.get("description"),
+        "dependencies": sorted((d["id"], d["dependency_type"])
+                               for d in row.get("dependencies") or []
+                               if d["dependency_type"] != "parent-child"),
+    }
+
+
+def groom_item(binary, before, changes, apply):
+    bead = before["id"]
+    desired = {**before, **changes}
+    flags = []
+    if "priority" in changes:
+        flags.append(f"--priority={changes['priority']}")
+    if "append_notes" in changes:
+        note = changes["append_notes"]
+        desired["notes"] = "\n".join(filter(None, [before.get("notes"), note]))
+        flags.append(f"--append-notes={note}")
+
+    original, expected = groom_state(before), groom_state(desired)
+
+    def command(*args):
+        result = subprocess.run([binary, *args, "--json"], capture_output=True,
+                                text=True, timeout=30)
+        if result.returncode:
+            error = result.stderr + result.stdout
+            if re.search(r"\b429\b|rate limit|too many requests", error, re.I):
+                # The CLI can discard the header. Fall back to the gateway window.
+                delay = re.search(r"retry-after\s*[:=]\s*(\d+)", error, re.I)
+                seconds = int(delay[1]) if delay else 60
+                print(f"{bead}: rate limited, waiting {seconds}s before exit", file=sys.stderr)
+                time.sleep(seconds)
+                raise ValueError("rate limited, resume this window")
+            if result.returncode != 13:
+                raise ValueError(f"{args[0]} failed, resume this window after checking access")
+            if args[0] == "show":
+                raise ValueError("could not read issue")
+        return result.stdout
+
+    def read():
+        row, = json.loads(command("show", bead))
+        if row["id"] != bead:
+            raise ValueError("unexpected issue id")
+        return row
+
+    def classify(row):
+        if row.get("assignee") or row["status"] == "in_progress":
+            return "claimed"
+        if row["status"] != "open":
+            return "conflict"
+        if groom_state(row) == expected:
+            return "verified"
+        return "conflict"
+
+    current = read()
+    state = classify(current)
+    if (state != "conflict" or current["status"] != "open"
+            or current["revision"] != before["revision"]
+            or groom_state(current) != original):
+        return state
+    # Stock label and parent operations run outside the guarded field update.
+    # Never apply just the field portion of a mixed change.
+    if any(original[k] != expected[k] for k in ("parent", "labels")):
+        return "unguarded"
+    if not apply:
+        return "ready"
+    command("update", bead, "--if-revision", str(current["revision"]), *flags)
+    return classify(read())
+
+
+def groom(binary, args):
+    import argparse
+    parser = argparse.ArgumentParser(prog="dibs groom", allow_abbrev=False,
+                                     description="Check ten planned edits at a time.")
+    parser.add_argument("plan", type=Path)
+    parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--apply", action="store_true")
+    options = parser.parse_args(args)
+    index = options.offset
+    try:
+        plan = groom_plan(json.loads(options.plan.read_text()))
+        if not 0 <= index < len(plan):
+            raise ValueError("offset outside plan")
+        failed = False
+        for index in range(options.offset, min(options.offset + 10, len(plan))):
+            item = plan[index]
+            state = groom_item(binary, item["before"], item["changes"], options.apply)
+            print(json.dumps({"index": index, "id": item["before"]["id"], "state": state}), flush=True)
+            failed |= state not in ("verified", "ready")
+        if index + 1 < len(plan):
+            print(f"next window: --offset {index + 1}", file=sys.stderr)
+        return int(failed)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+        print(f"groom stopped at offset {index}: {error}", file=sys.stderr)
+        return 2
+
+
 def main(machine, binary, args):
     try:
         process, ancestor_tool = owner(os.getppid(), processes("-ax"))
@@ -618,6 +841,8 @@ def main(machine, binary, args):
         if not closing_prior_claim(args, actor, pins):
             actor = f"{machine}/{tool}/{digest(nonce)}"
     os.environ["BEADS_ACTOR"] = actor
+    if args[:1] == ["groom"]:
+        return groom(binary, args[1:])
     touch_named_claims(args[1:])
     if args and args[0] == "unclaim" and os.environ.get("BEADS_HUB_SESSION_TOKEN"):
         parsed = unclaim_arguments(args[1:])
@@ -625,6 +850,15 @@ def main(machine, binary, args):
             bead, want_json, force, reason = parsed
             return unclaim(bead, want_json, binary, force, reason)
     args = shortcut(args)
+    if args[:2] == ["gate", "create"]:
+        if any(arg in ("-h", "--help") for arg in args):
+            print(GATE_USAGE, flush=True)
+        else:
+            try:
+                args = gate_arguments(args)
+            except ValueError as error:
+                print(error, file=sys.stderr)
+                return 2
     if args and args[0] == "wait":
         if any(arg in ("-h", "--help") for arg in args):
             print(WAIT_USAGE + "\n" + wait.__doc__.split("\n\n")[1].replace("    ", ""))

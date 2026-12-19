@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseGate, renderGate } from './human-gate.js';
+import { EXAMPLES, parseGate, renderGate } from './human-gate.js';
 import { resolveWithBdh } from './inbox.js';
-import { refusal } from './policy.js';
+import { loadPolicy, refusal } from './policy.js';
 
 const task = {
   kind: 'task',
@@ -282,4 +285,91 @@ test('a settling outcome closes the waiting work without dispatch', async () => 
     ['gate', 'resolve', 'hub-g', '--reason', 'Check issue 5.']
   ]);
   assert.ok(!writes.flat().includes('dispatch'));
+});
+
+/** @param {string} error */
+const exampleIn = (error) => {
+  const json = error.match(/For example: --reason (\{.*\})$/)?.[1];
+  assert(json, error);
+  return JSON.parse(json);
+};
+
+test('a refused gate reason comes back as a corrected, valid example (hub-ngbhz)', () => {
+  const sent = {
+    ...decision,
+    question: 'Renew the plan?',
+    options: [{ label: 'Stop', outcome: 'Access ends.' }],
+    extra: 1
+  };
+  const error = reject(sent);
+  assert.match(error, /^Principle 5\. .*options.*extra/);
+  const fixed = exampleIn(error);
+  // The agent's valid fields stay; the failing ones come from the example.
+  assert.equal(fixed.question, 'Renew the plan?');
+  assert.deepEqual(fixed.options, EXAMPLES[0].options);
+  assert.equal(fixed.extra, undefined);
+  assert.equal(reject(fixed), '');
+  // A task gets the task example; unparseable input gets the first one.
+  const task_fix = exampleIn(reject({ ...task, steps: [] }));
+  assert.equal(task_fix.what, task.what);
+  assert.equal(reject(task_fix), '');
+  const none = parseGate('not json').error ?? '';
+  assert.match(none, /dibs gate create --help/);
+  assert.deepEqual(exampleIn(none), EXAMPLES[0]);
+});
+
+test('the docs show the same examples the error does', async () => {
+  const docs = await readFile(
+    new URL('conventions.md.example', import.meta.url),
+    'utf8'
+  );
+  for (const example of EXAMPLES)
+    assert.ok(docs.includes(JSON.stringify(example)), example.kind);
+});
+
+test('the human_gate setting turns the format off or replaces it', async (t) => {
+  /**
+   * @param {unknown} setting - The human_gate value.
+   * @param {unknown} ask - The gate reason.
+   */
+  const check = (setting, ask) =>
+    refusal(
+      /** @type {any} */ ({ require_acceptance: false, human_gate: setting }),
+      'issues.create',
+      issue(ask)
+    ) ?? '';
+  assert.equal(check(false, { anything: true }), '');
+  assert.equal(check(false, 'plain words'), '');
+  const own = {
+    rule: 'Ask the owner plainly.',
+    schema: {
+      type: 'object',
+      required: ['ask'],
+      properties: { ask: { type: 'string', minLength: 1 } },
+      additionalProperties: false
+    },
+    examples: [{ ask: 'Renew the subscription?' }]
+  };
+  assert.equal(check(own, { ask: 'Ship it?' }), '');
+  // The built-in shape no longer passes; the error names the operator's rule
+  // and corrects from the operator's example.
+  const error = check(own, decision);
+  assert.match(error, /^Ask the owner plainly\. /);
+  assert.deepEqual(exampleIn(error), own.examples[0]);
+
+  const directory = await mkdtemp(join(tmpdir(), 'gate-policy-'));
+  t.after(() => rm(directory, { force: true, recursive: true }));
+  const file = join(directory, 'policy.json');
+  await writeFile(file, JSON.stringify({ human_gate: own }));
+  assert.deepEqual((await loadPolicy(file)).human_gate, own);
+  await writeFile(file, JSON.stringify({ human_gate: false }));
+  assert.equal((await loadPolicy(file)).human_gate, false);
+  for (const bad of [
+    { ...own, examples: [{ ask: '' }] },
+    { ...own, schema: { type: 'nonsense' } },
+    true
+  ]) {
+    await writeFile(file, JSON.stringify({ human_gate: bad }));
+    await assert.rejects(loadPolicy(file));
+  }
 });

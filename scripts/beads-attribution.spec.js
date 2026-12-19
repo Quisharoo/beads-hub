@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { refusal } from '../hub/policy.js';
 
 const script = new URL('./beads-attribution.py', import.meta.url).pathname;
 
@@ -112,6 +113,109 @@ test('shortcuts the hub cannot serve run as their supported equivalents (hub-98a
     rmSync(dir, { recursive: true, force: true });
   }
   assert.deepEqual(run('note', '--help'), ['note', '--help']);
+});
+
+test('gate create builds a valid human-gate reason from flags (hub-ngbhz)', () => {
+  /** @param {string[]} argv */
+  const reason = (argv) => {
+    const out = run('gate', 'create', '--blocks', 'hub-x', ...argv);
+    assert.deepEqual(out.slice(0, 3), ['gate', 'create', '--blocks']);
+    const json = out[out.indexOf('--reason') + 1];
+    assert(json);
+    return JSON.parse(json);
+  };
+  /** @param {unknown} ask */
+  const refused = (ask) =>
+    refusal({ require_acceptance: false }, 'issues.create', {
+      issue_type: 'gate',
+      await_type: 'human',
+      description:
+        'Ad-hoc gate blocking hub-x\n\nReason: ' + JSON.stringify(ask)
+    });
+  const decision = reason([
+    '--authority',
+    'money',
+    '--question',
+    'Renew the subscription?',
+    '--why=Access ends on Friday.',
+    '--option',
+    'Cancel=Access ends on Friday.',
+    '--option',
+    'Renew=We pay €10 for another month.',
+    '--detail',
+    'https://example.test/billing'
+  ]);
+  assert.equal(refused(decision), undefined);
+  assert.deepEqual(decision.options[0], {
+    label: 'Cancel',
+    outcome: 'Access ends on Friday.',
+    recommended: true
+  });
+  assert.equal(decision.you_do, 'nothing, just decide');
+  const picked = reason([
+    '--authority=taste',
+    '--question=Which name?',
+    '--why=It ships today.',
+    '--option=Alpha=Short.',
+    '--option=Beta=Clear.',
+    '--recommend=Beta',
+    '--you-do',
+    'Read the draft in the app.'
+  ]);
+  assert.equal(refused(picked), undefined);
+  assert.deepEqual(
+    picked.options.map((/** @type {any} */ o) => o.recommended),
+    [false, true]
+  );
+  const task = reason([
+    '--what',
+    'Sign in to the app.',
+    '--when-where',
+    'Laptop, about 2 minutes',
+    '--step',
+    'Open Settings.',
+    '--step',
+    'Choose Sign in.',
+    '--done-when',
+    'Your name appears in Settings.'
+  ]);
+  assert.equal(refused(task), undefined);
+  // Without builder flags the native command is untouched.
+  assert.deepEqual(
+    run('gate', 'create', '--blocks', 'hub-x', '--reason', '{}'),
+    ['gate', 'create', '--blocks', 'hub-x', '--reason', '{}']
+  );
+  /** @type {[string[], RegExp][]} */
+  const failures = [
+    [['--question', 'Go?'], /Missing --authority, --why, --option/],
+    [['--what', 'x', '--question', 'y'], /not both/],
+    [
+      [
+        '--authority',
+        'money',
+        '--question',
+        'Go?',
+        '--why',
+        'Now.',
+        '--option',
+        'Yes'
+      ],
+      /<label>=<outcome>/
+    ],
+    [
+      ['--question', 'Go?', '--reason', '{}'],
+      /either --reason JSON or the builder flags/
+    ]
+  ];
+  for (const [argv, message] of failures) {
+    const done = spawnSync(
+      'python3',
+      [script, '/bin/echo', 'gate', 'create', '--blocks', 'hub-x', ...argv],
+      { env: { ...process.env, BEADS_HUB_MACHINE: 'test' }, encoding: 'utf8' }
+    );
+    assert.equal(done.status, 2, done.stderr);
+    assert.match(done.stderr, message);
+  }
 });
 
 test('wait blocks until the named beads close, then names each (hub-asra)', () => {
@@ -749,6 +853,23 @@ assert sorted(p.name for p in held.parent.iterdir()) == [held.name]
   );
 });
 
+test('unclaim explains a holder mismatch and preserves the refusal detail', () => {
+  python(`
+import io, os
+from contextlib import redirect_stderr
+from subprocess import CompletedProcess
+from unittest.mock import patch
+for body in ({"changed": False, "detail": "claim moved"}, {"detail": "claim moved"}):
+    reply = CompletedProcess([], 0, json.dumps(body))
+    with patch.dict(os.environ, BEADS_ACTOR="desk/shell/abc", BEADS_HUB_TOKEN_FILE=sys.argv[1],
+                    BEADS_HUB_LEASE=".shell.x", BEADS_HUB_PROJECT="p", BEADS_HUB_URL="https://hub"), \\
+         patch("subprocess.run", return_value=reply), redirect_stderr(io.StringIO()) as err:
+        assert m["unclaim"]("hub-aki", False) == 1
+        assert "Only the holder or a coordinator can release" in err.getvalue()
+        assert "claim moved" in err.getvalue()
+`);
+});
+
 test('unclaim --force names the current holder, needs a reason, and leaves other commands native', () => {
   python(`
 import json, os
@@ -779,6 +900,7 @@ with patch.dict(os.environ, BEADS_ACTOR="vm/claude/abc", BEADS_DIR="/nonexistent
 note = calls[-1]
 assert note[:3] == ["bd", "update", "hub-aki"] and "--append-notes" in note, note
 assert "pro/codex/671beb9b69f9" in note[-1] and "holder idle since Dec 17" in note[-1], note
+assert "vm/claude/abc" in note[-1], note
 with patch("subprocess.check_output", return_value=json.dumps([{"status": "open"}])):
     assert unclaim("hub-aki", False, "bd", True, "x") == 1
 `);
@@ -804,5 +926,81 @@ with patch.dict(os.environ, BEADS_ACTOR="second"), \\
     row.update(notes="", assignee="second")
     attempt()
     assert bd.call_count == 4
+`);
+});
+
+test('groom bounds a mixed backlog and verifies exact results on resume', () => {
+  python(String.raw`
+from subprocess import CompletedProcess
+from unittest.mock import patch
+import io
+from contextlib import redirect_stdout, redirect_stderr
+
+rows = {f"demo-{i}": dict(id=f"demo-{i}", status="open", revision="10", priority=2,
+                         notes="source: https://example.org/item", labels=["repo:demo"])
+        for i in range(134)}
+plan = [dict(before=row.copy(), changes=dict(priority=3, append_notes="triaged"))
+        for row in rows.values()]
+plan[1]["changes"]["labels"] = ["repo:demo", "dispatch"]
+plan[2]["changes"]["parent"] = "demo-99"
+rows["demo-3"].update(revision="11", priority=1)
+rows["demo-4"].update(assignee="someone")
+writes = []
+reads = []
+def run(args, **kwargs):
+    binary, op, bead, *flags = args
+    row = rows[bead]
+    if op == "show":
+        reads.append(bead)
+        return CompletedProcess(args, 0, json.dumps([row]), "")
+    assert flags == ["--if-revision", "10", "--priority=3", "--append-notes=triaged", "--json"]
+    writes.append(bead)
+    if bead == "demo-5":
+        row.update(assignee="other", status="in_progress", revision="11")
+        return CompletedProcess(args, 13, "", "stale")
+    row.update(priority=3, revision="11")
+    if bead != "demo-6":
+        row["notes"] += "\ntriaged"
+    return CompletedProcess(args, 0, "", "")
+
+def window(offset, expected, *args):
+    out = io.StringIO()
+    with patch("pathlib.Path.read_text", return_value=json.dumps(plan)), patch("subprocess.run", side_effect=run), redirect_stdout(out), redirect_stderr(io.StringIO()):
+        assert m["groom"]("bd", ["plan", "--offset", str(offset), *args]) == expected
+    return [json.loads(line)["state"] for line in out.getvalue().splitlines()]
+
+assert window(0, 1)[0] == "ready" and not writes and len(reads) == 10
+states = window(0, 1, "--apply")
+assert states[:7] == ["verified", "unguarded", "unguarded", "conflict", "claimed", "claimed", "conflict"], states
+assert writes == ["demo-0", "demo-5", "demo-6", "demo-7", "demo-8", "demo-9"]
+assert window(0, 1, "--apply")[6] == "conflict" and len(writes) == 6
+for offset in range(10, 134, 10):
+    assert window(offset, 0, "--apply") == ["verified"] * min(10, 134-offset)
+assert len(writes) == 130
+plan.append(plan[0])
+assert window(0, 2, "--apply") == [] and len(writes) == 130
+`);
+});
+
+test('groom stops on throttling and reads back an ambiguous write before retry', () => {
+  python(`
+from subprocess import CompletedProcess
+from unittest.mock import patch
+before = dict(id="demo-1", status="open", revision="1", priority=2)
+item = m["groom_item"]
+for error, seconds in [("429 Retry-After: 75", 75), ("rate limit", 60)]:
+    with patch("time.sleep") as sleep, patch("subprocess.run", side_effect=[
+        CompletedProcess([], 0, json.dumps([before]), ""),
+        CompletedProcess([], 1, "", error),
+        CompletedProcess([], 0, json.dumps([dict(before, priority=1, revision="2")]), "")
+    ]) as run:
+        try:
+            item("bd", before, {"priority": 1}, True)
+            assert False
+        except ValueError as exc:
+            assert "rate limited" in str(exc)
+        sleep.assert_called_once_with(seconds)
+        assert item("bd", before, {"priority": 1}, True) == "verified"
+        assert run.call_count == 3
 `);
 });

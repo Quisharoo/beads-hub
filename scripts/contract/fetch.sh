@@ -12,7 +12,18 @@ trap 'rm -rf -- "$stage"' EXIT
 
 if [[ ! -x $out/core/bd ]]; then
   rm -rf -- "$out/core"
-  bash "$repo/hub/prepare-core.sh" "$out" "$stage"
+  DIBS_CORE_MODE=source bash "$repo/hub/prepare-core.sh" "$out" "$stage"
+fi
+
+# Exercise the shipped asset on every contract run, even on a source cache hit.
+if [[ -f $repo/hub/core-linux-amd64.pin && ${DIBS_CORE_MODE:-auto} != source ]]; then
+  # Only the install prerequisites are visible, even on a runner with Go.
+  mkdir "$stage/installed" "$stage/tools"
+  for tool in bash dirname uname sha256sum curl chmod mkdir install; do
+    ln -s "$(command -v "$tool")" "$stage/tools/$tool"
+  done
+  PATH="$stage/tools" bash "$repo/hub/prepare-core.sh" "$stage/installed" "$stage"
+  cmp "$out/core/bd" "$stage/installed/core/bd"
 fi
 
 line=$(grep -E '^ *Linux-x86_64\)' "$repo/scripts/install-binary.sh")

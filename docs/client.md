@@ -79,7 +79,32 @@ them as `spaces=garden:yes,shop:no`. Run any native command in a space with
 owner to run `hub/grant-space.sh <machine> <space>` on the hub. `health`,
 `conventions`, `setup` and updates are for the work queue only.
 
-Clients update themselves. Every `dibs` command starts
+### Diagnose an installation
+
+Run `dibs doctor` (or `bdh doctor`) without `--space`. It skips automatic
+updates, sends no version report and makes at most one authenticated
+`GET /identity` request. It never prints tokens, proxy settings or response
+bodies. Use `health` separately to test reading work.
+
+`dibs doctor --json` writes one object to stdout. Its numeric `exit_code`
+matches the process exit code, 0 for success or 1 if any check failed. The
+`checks` object always has these keys, each with a string `status` (`ok`, `fail`
+or `skipped`) and a string `remedy` (empty unless failed). For example, a
+successful gateway check is `{"status":"ok","remedy":""}`. A skipped check needs
+a prerequisite or does not apply to this machine.
+
+| Check          | What it checks                                                               |
+| -------------- | ---------------------------------------------------------------------------- |
+| `dependencies` | curl, Python 3, Node.js, tr and the installed bd-hub executable              |
+| `permissions`  | Private token and client .beads directory, readable target and configured CA |
+| `gateway`      | HTTPS response from the identity endpoint                                    |
+| `credentials`  | Token format, acceptance and expected machine identity                       |
+| `project`      | Local target URL and project match the installation and gateway              |
+| `services`     | On a hub installation, active Dolt, core and automation user services        |
+
+### Automatic updates
+
+Clients update themselves. Normal `dibs` commands start
 `dibs self-update --if-due` in the background, at most hourly, so any agent
 stays current. It reinstalls from the hub whenever the hub's client differs,
 newer or older, so a hub rollback rolls clients back. It runs the downloaded
@@ -90,13 +115,47 @@ and logs to `~/.local/share/beads-hub/client/self-update.log`. Set
 `BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates report
 the client to the hub, whose `/admin` page lists machines behind. Write means
 issue updates. Plain `dibs ready` and `dibs ready --limit 1` show a compact
-list. `dibs ready` leaves out epics and `parked` work, which waits on a PR, a
-run or a source observation; name the label in a filter
-(`dibs ready --label parked`) to see it. Use `--json` for scripts. Filters,
+list. `dibs ready` leaves out epics and blocked work. Use
+`dibs list --status blocked --label parked` to see dispatch work waiting on a
+PR, a run, a source observation or recovery. Use `--json` for scripts. Filters,
 claims and JSON output use the native CLI.
 
 Your hub may refuse a new issue without a done-when. Pass
 `--acceptance "<done when>"` on every `dibs create`; the refusal names the fix.
+
+## Groom a shared backlog
+
+Start with full snapshots of open, unassigned issues. Keep the plan private and
+reuse the same file when resuming. For example, to propose a priority change and
+add a source link to the existing notes, run
+
+```sh
+dibs show demo-123 demo-456 --json |
+  jq 'map({before: ., changes: {priority: 3, append_notes: "See https://example.org/review"}})' > plan.json
+dibs groom plan.json
+dibs groom plan.json --apply
+```
+
+Each entry needs a unique full ID in its original `before` snapshot. Edit only
+`changes`. Preview is read-only. Each invocation covers at most ten entries from
+a zero-based `--offset` and prints the next offset if needed. Review each window
+before continuing. Other clients share the rate budget. On a rate limit the
+command waits for the reported Retry-After seconds (default 60) and stops.
+Repeat the same window after an interruption.
+
+Each `ready` item gets one native revision-guarded update on apply. Items commit
+independently. A fresh read must match the planned priority, full notes, parent,
+labels, description, external reference and dependency links to report
+`verified`, including on resume. A changed revision with a different result is a
+`conflict`. Review it against a fresh snapshot. Leave `claimed` work to its
+holder.
+
+You can include a desired `parent` (empty string to detach) or `labels` (the
+full array) for comparison. If either still needs changing, the whole item is
+`unguarded` and stays untouched. Stock field guards cannot protect these
+operations. Review those changes separately. Exit 1 means some items need
+attention. Exit 2 means the command stopped, for example on a rejected write or
+unreadable plan.
 
 ## Private network install
 
@@ -143,9 +202,11 @@ comment, a close or `bdh heartbeat <id>`. Set `BEADS_HUB_IDLE_SECONDS`,
 `BEADS_HUB_IDLE_CPU_SECONDS` or `BEADS_HUB_ISSUE_IDLE_SECONDS` before claiming
 to change these. Running workers pick up an updated client automatically.
 
-A machine the owner granted with `hub/grant-release.sh` can release another
-session's abandoned claim: `bdh unclaim <id> --force --reason "<why>"`. It names
-the current holder, so the hub refuses it if the claim has moved, and the reason
+Only the holder or a coordinator can release a claim. The holder runs
+`bdh unclaim <id>`. The hub owner designates a coordinator machine with
+`hub/grant-release.sh <machine>`. On that machine, release another session's
+abandoned claim with `bdh unclaim <id> --force --reason "<why>"`. It names the
+current holder, so the hub refuses it if the claim has moved, and the reason
 goes in the bead's notes.
 
 ## Verify the installer

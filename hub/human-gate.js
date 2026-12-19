@@ -68,36 +68,136 @@ const task = z.strictObject({
 });
 const gate = z.discriminatedUnion('kind', [decision, task]);
 
-/** @param {unknown} description */
-export function parseGate(description) {
+// The examples conventions.md.example shows, so the error and the docs agree.
+export const EXAMPLES = [
+  {
+    kind: 'decision',
+    authority: 'money',
+    question: 'Renew the subscription?',
+    why: 'Access ends on Friday.',
+    you_do: 'nothing, just decide',
+    options: [
+      { label: 'Cancel', outcome: 'Access ends on Friday.', recommended: true },
+      { label: 'Renew', outcome: 'We pay €10 for another month.' }
+    ]
+  },
+  {
+    kind: 'task',
+    what: 'Sign in to the app.',
+    when_where: 'Laptop, about 2 minutes',
+    steps: ['Open Settings → Account → Sign in.'],
+    done_when: 'Your name appears in Settings.',
+    details: ['Account settings']
+  }
+];
+
+/**
+ * The gate format a hub enforces: the rule its errors start with, the shape a
+ * reason must have, and valid examples to correct an agent from.
+ *
+ * @typedef {{rule: string, schema: z.ZodType, examples: unknown[], builtin?: boolean}} GateFormat
+ */
+
+/** @type {GateFormat} */
+export const PRINCIPLE_5 = {
+  rule: 'Principle 5. Give the owner a complete human gate.',
+  schema: gate,
+  examples: EXAMPLES,
+  builtin: true
+};
+
+/**
+ * The format a policy's human_gate setting names: absent means Principle 5,
+ * false means no check, and an object replaces it with the operator's own
+ * JSON Schema and examples.
+ *
+ * @param {false | {rule: string, schema: Record<string, unknown>, examples: Record<string, unknown>[]} | undefined} setting
+ * @returns {GateFormat | false}
+ */
+export function gateFormat(setting) {
+  if (setting === undefined) return PRINCIPLE_5;
+  if (setting === false) return false;
+  return {
+    rule: setting.rule,
+    schema: z.fromJSONSchema(
+      /** @type {z.core.JSONSchema.JSONSchema} */ (setting.schema)
+    ),
+    examples: setting.examples
+  };
+}
+
+/** @param {unknown} value */
+const plain = (value) =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? /** @type {Record<string, unknown>} */ (value)
+    : undefined;
+
+/**
+ * A valid reason close to what the agent sent: its fields that passed, and
+ * the format's example for every field that failed or was missing.
+ *
+ * @param {GateFormat} format
+ * @param {unknown} value
+ * @param {readonly z.core.$ZodIssue[]} issues
+ */
+export function corrected(format, value, issues) {
+  const sent = plain(value) ?? {};
+  const example =
+    format.examples.find((e) => plain(e)?.kind === sent.kind) ??
+    format.examples[0];
+  const bad = new Set(
+    issues.flatMap((i) =>
+      i.code === 'unrecognized_keys' ? i.keys : [String(i.path[0] ?? '')]
+    )
+  );
+  const kept = Object.fromEntries(
+    Object.entries(sent).filter(([key]) => !bad.has(key))
+  );
+  const filled = { ...plain(example), ...kept };
+  return format.schema.safeParse(filled).success ? filled : example;
+}
+
+/**
+ * @param {unknown} description
+ * @param {GateFormat | false} [format] - The hub's human_gate setting.
+ */
+export function parseGate(description, format = PRINCIPLE_5) {
+  if (!format) return {};
   const text = typeof description === 'string' ? description.trim() : '';
   const marker = '\n\nReason: ';
   const index = text.indexOf(marker);
+  const example = (/** @type {unknown} */ value) =>
+    ' For example: --reason ' + JSON.stringify(value);
   let value;
   try {
     value = JSON.parse(index < 0 ? text : text.slice(index + marker.length));
   } catch {
     return {
       error:
-        'Pass --reason JSON with kind "decision" or "task". See dibs conventions.'
+        (format.builtin
+          ? 'Pass --reason JSON with kind "decision" or "task", or build it with flags (dibs gate create --help). See dibs conventions.'
+          : 'Pass --reason JSON. See dibs conventions.') +
+        example(format.examples[0])
     };
   }
-  const parsed = gate.safeParse(value);
+  const parsed = format.schema.safeParse(value);
   if (!parsed.success)
     return {
-      error: parsed.error.issues
-        .map((i) => i.path.join('.') + ' ' + i.message)
-        .join('. ')
+      error:
+        parsed.error.issues
+          .map((i) => i.path.join('.') + ' ' + i.message)
+          .join('. ') +
+        '.' +
+        example(corrected(format, value, parsed.error.issues))
     };
+  if (!format.builtin) return { data: undefined };
+  const data = /** @type {z.output<typeof gate>} */ (parsed.data);
   const target = text
     .slice(0, index)
     .match(/^Ad-hoc gate blocking ([\w.-]+)$/)?.[1];
   if (index >= 0 && target)
-    parsed.data.details = [
-      ...(parsed.data.details ?? []),
-      `Waiting work: \`${target}\``
-    ];
-  return { data: parsed.data };
+    data.details = [...(data.details ?? []), `Waiting work: \`${target}\``];
+  return { data };
 }
 
 /** @param {string[]} items */

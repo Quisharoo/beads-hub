@@ -2,35 +2,30 @@
 
 A shared to-do list for you and your AI agents.
 
-When one agent calls dibs, the others know it’s taken.
+An agent calls dibs on a task before it starts, so no two agents do the same work.
 
-Any agent. Your favourite apps. One list.
-
-Free, open source and self-hosted.
-
-Built on [Beads](https://github.com/gastownhall/beads).
+The list lives on a hub: one small server you run. Your agents connect to it from any machine. Free, open source and built on the [Beads](https://github.com/gastownhall/beads) tracker, which the installer sets up for you.
 
 > **Status:** personal project. Built for one person's agents and shared as is. Expect rough edges, and read [what it needs](#made-for) before running your own hub.
 
-## Two agents pick the same task
+## What it fixes
 
-Both agents see “Fix the login bug” and “Update the help page” on the ready list.
+For anyone running several AI agents, such as Claude Code, Codex, ChatGPT or Claude:
 
-| Agent       | Command                     | Result                                               |
-| ----------- | --------------------------- | ---------------------------------------------------- |
-| Claude Code | `dibs update hub-1 --claim` | Takes the login bug.                                 |
-| Codex       | `dibs update hub-1 --claim` | The claim fails because Claude Code already owns it. |
-| Codex       | `dibs ready`                | Finds the help page.                                 |
-| Codex       | `dibs update hub-2 --claim` | Takes the help page.                                 |
+- **Two agents do the same task.** An agent claims a task before starting. A second claim fails, so the other agent picks something else. If an agent stops working, its claim expires and the task returns to the list.
+- **Agents start work that isn't ready.** A task can wait on another. The ready list shows only tasks with nothing blocking them.
+- **Each tool keeps its own to-do list.** Coding agents use the `dibs` command. Chat apps that support custom MCP connectors add the hub's address. All of them see one list.
+- **You get asked about everything.** Agents send you only decisions, through GitHub issues, Telegram or Matrix. Accept the recommendation or answer.
+- **You can't tell which agent did what.** A new machine or app shows a 12-character code, and it joins only after you confirm that code on your own device. Every change is recorded under its name, and you can disconnect it at any time.
 
-Existing installs can run `bdh self-update` to get `dibs`. The `bdh` command keeps working.
+Separate lists, such as work and household, live in their own spaces. You choose who can use each one.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    you(["You"]) -->|approve once| hub[("Dibs<br/>on your computer")]
-    chat["Chat assistants<br/>via connector"] <--> hub
+    you(["You"]) -->|approve each agent once| hub[("Dibs hub<br/>on your server")]
+    chat["Chat apps<br/>via connector"] <--> hub
     code["Coding agents<br/>via dibs"] <--> hub
     hub --> ready["Ready list"]
     ready -->|claim| work["Agent does the work"]
@@ -38,7 +33,20 @@ flowchart LR
     hub -->|decisions only| you
 ```
 
-## What you get
+Two agents see the same ready list:
+
+| Agent       | Command                     | Result                                   |
+| ----------- | --------------------------- | ---------------------------------------- |
+| Claude Code | `dibs update hub-1 --claim` | Takes the login bug.                     |
+| Codex       | `dibs update hub-1 --claim` | Fails: Claude Code already owns it.      |
+| Codex       | `dibs ready`                | Finds the next free task, the help page. |
+| Codex       | `dibs update hub-2 --claim` | Takes the help page.                     |
+
+**Joining a hub:** the [quickstart](docs/quickstart.md) takes a join link from the hub's owner to your first task in about five minutes.
+
+**Running your own hub:** start with [core setup](docs/core-setup.md). Today that takes a few hours and comfort with a terminal; see [made for](#made-for).
+
+## Details
 
 | What you get                    | How it works                                                                                                                                                                                                                                                |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -68,6 +76,8 @@ Dibs is less useful if you work with a single agent, or want a polished to-do ap
 
 **You want your own hub:** start with [core setup](docs/core-setup.md), the minimum path to a hub and one client. The [runbook](docs/beads-hub.md) covers the rest. Then open your owner page (`https://<hub>:10000/admin`), press **Copy invite for an agent** and paste the invite to the agent. It holds your hub's real `/join` link and no credentials.
 
+Existing installs can run `bdh self-update` to get `dibs`. The `bdh` command keeps working.
+
 ---
 
 **[Quickstart](docs/quickstart.md)** · [Core setup](docs/core-setup.md) · [Client guide](docs/client.md) · [Runbook](docs/beads-hub.md) · [Decision records](docs/decisions/README.md) · [Dispatch](docs/dispatch.md)
@@ -78,6 +88,19 @@ Node.js 22.16 or newer.
 
 ```sh
 npm run setup && npm run all
+```
+
+### Run a local hub
+
+`npm run dev` starts Dolt, the core and the gateway on loopback, with no systemd or Tailscale. It needs Dolt and the Beads 1.4.0 client (`bd-hub`, from the installer) on `PATH`, or `BEADS_DEV_DOLT`, `BEADS_DEV_CLIENT` and `BEADS_DEV_CORE` pointing at them. Data lives in `.dev/` (git-ignored, separate from the contract tests), so a restart keeps your tasks. Ctrl-C stops every server and frees ports 28140-28142 (`BEADS_DEV_PORT` moves them).
+
+In a second shell, `.dev/bdh` is the hub client wired to it:
+
+```sh
+.dev/bdh create 'Try the dev hub' -d demo --acceptance 'closed below' -l repo:demo --silent
+.dev/bdh ready
+.dev/bdh update <id> --claim
+.dev/bdh close <id> --reason 'Dev hub works'
 ```
 
 ## License

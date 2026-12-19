@@ -105,6 +105,17 @@ def recovery_gate(ident, title, reason):
     return gate
 
 
+# run-latest executes dispatch.py alone. Sync imports the same parking rules.
+PARK_KEYS = ("pr", "verify_pr", "dispatch_run", "awaiting_source", "recovery")
+PARKED = "parked"
+PARK = ("--status", "blocked", "--add-label", PARKED)
+UNPARK = ("--status", "open", "--remove-label", PARKED)
+
+
+def waiting(meta, *, exclude=None):
+    return any(meta.get(k) not in (None, "", False) for k in PARK_KEYS if k != exclude)
+
+
 def eligible(row):
     meta = row.get("metadata") or {}
     # This worker has only a local checkout. Leave specialist work ready
@@ -117,7 +128,7 @@ def eligible(row):
         and row.get("status") == "open"
         and not row.get("assignee")
         and row.get("issue_type") != "gate"
-        and not any(meta.get(k) for k in ("pr", "verify_pr", "dispatch_run", "recovery", "awaiting_source"))
+        and not waiting(meta)
     )
 
 
@@ -639,9 +650,16 @@ def project_label(row):
                 "repo:beads-hub")
 
 
+def park(row, *updates):
+    # Release the claim in the same update. A separate unclaim would reopen it.
+    guard = ("--if-status", "in_progress", "--if-assignee", row["assignee"]) if row.get("assignee") else ()
+    return call("bdh", "update", row["id"], *guard, *PARK, "--assignee", "", *updates)
+
+
 def recover(row, reason):
     # No automatic recursive dispatch of the recovery itself.
     ident = row["id"]
+    reason = f"{reason} Check {log_ref(ident)}."
     ref = "dispatch-recovery:" + ident
     existing = board("list", "--all", "--external-ref", ref)
     if existing and all(item["status"] == "closed" for item in existing):
@@ -667,10 +685,8 @@ def recover(row, reason):
         )
         if int(row.get("priority", 2)) <= 1:
             recovery_gate(ident, row.get("title") or "", reason)
-    call(
-        "bdh",
-        "update",
-        ident,
+    park(
+        row,
         "--set-metadata",
         "recovery=" + ref,
         "--add-label",
@@ -747,11 +763,12 @@ def finish(row, repo, root, sha, report, workflow=None):
             "status" if action == "run" else "state",
         )
     elif action == "verified" or (action == "not_reproduced" and row.get("issue_type") == "bug"):
+        note = f"{action} at {sha}: {note} See {log_ref(ident)}."
         if observed(row):
             # The next independent observation decides: retire, wait or retry.
-            return call("bdh", "update", ident, "--set-metadata", "awaiting_source=true",
-                        "--unset-metadata", "dispatch_owner", "--append-notes", f"{action} at {sha}: {note}")
-        return call("bdh", "close", ident, "--reason", f"{action} at {sha}: {note}")
+            return park(row, "--set-metadata", "awaiting_source=true",
+                        "--unset-metadata", "dispatch_owner", "--append-notes", note)
+        return call("bdh", "close", ident, "--reason", note)
     else:
         raise ValueError("Unknown handoff")
     return record_wait(row, repo, action, number, note)
@@ -767,12 +784,12 @@ def request_review(ident, repo, number, note):
 
 
 def record_wait(row, repo, action, number, note):
-    ident = row["id"]
     meta = wait_metadata(repo, action, number)
-    call(
-        "bdh",
-        "update",
-        ident,
+    if action == "merge":
+        # Sync closes merged work without another worker turn.
+        note = f"{note} See {log_ref(row['id'])}."
+    park(
+        row,
         "--metadata",
         json.dumps(dict(meta, repair_pr=None)),
         "--append-notes",
@@ -790,12 +807,14 @@ def log_ref(ident):
 
     A failed copy never blocks the bead update: the note names the local log."""
     path = LOG / (ident + ".log")
-    if not ARCHIVE or not path.exists():
+    if not ARCHIVE:
         return str(path)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target = f"{ARCHIVE['dir']}/{ident}-{stamp}.log"
     q = shlex.quote
     try:
+        if not path.exists():
+            return str(path)
         with path.open("rb") as log:
             subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", ARCHIVE["host"],
                             f"umask 077 && mkdir -p {q(ARCHIVE['dir'])} && cat > {q(target)}"],
@@ -906,7 +925,7 @@ def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
         attempts = int(metadata.get("dispatch_attempts", 0))
         cycles = int(metadata.get("dispatch_cycles", attempts))
         if cycles >= CYCLE_LIMIT:
-            return recover(row, f"Dispatch exhausted {cycles} total cycles. Check {log_ref(ident)}")
+            return recover(row, f"Dispatch exhausted {cycles} total cycles.")
         counters = ("--set-metadata", f"dispatch_attempts={attempts + 1}",
                     "--set-metadata", f"dispatch_cycles={cycles + 1}")
         try:
@@ -939,7 +958,7 @@ def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
                 note = request_review(ident, repo, number, note)
             return record_wait(row, repo, "verify", number, note)
         if attempts >= LIMIT:
-            return recover(row, f"Dispatch exhausted {attempts} attempts. Check {log_ref(ident)}")
+            return recover(row, f"Dispatch exhausted {attempts} attempts.")
         worker_context(row, repo)
         call("bdh", "update", ident, *counters)
         counted = True
@@ -969,7 +988,7 @@ def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
                     note = f"Dispatch worker timeout after {WORKER_TIMEOUT}s. See {log_ref(ident)}"
                     event(note)
                     call("bdh", "update", ident, "--append-notes", note)
-                    return
+                    return False  # Timeout already recorded. Continue the batch.
                 current = board("show", ident)[0]
                 if current.get("assignee") != holder or current["status"] != "in_progress":
                     raise RuntimeError("Lost claim")
@@ -984,7 +1003,7 @@ def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
             call("bdh", "update", ident, "--append-notes", failure_note(ident, cycles + 1, exc))
         raise
     finally:
-        if board("show", ident)[0]["status"] != "closed":
+        if board("show", ident)[0]["status"] == "in_progress":
             call("bdh", "unclaim", ident)
 
 
@@ -1020,9 +1039,10 @@ def lane(row, default, hub_slug):
 
 def guarded(ident, *args):
     try:
-        dispatch(*args)
+        return dispatch(*args)
     except Exception as error:
         report_error(ident, error)
+        return False
 
 
 def dispatch_parallel(labels, default, operator, workers, max_load):
@@ -1031,10 +1051,15 @@ def dispatch_parallel(labels, default, operator, workers, max_load):
     hub_slug = operator.get("hub_slug", "beads-hub")
     seen, busy, started = set(), {}, 0
 
+    status = 0
+
     def settle():
+        nonlocal status
         done, _ = concurrent.futures.wait(busy, return_when=concurrent.futures.FIRST_COMPLETED)
         for future in done:
             busy.pop(future)
+            if future.result() is False:
+                status = 1
 
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         while started < STARTS:
@@ -1046,13 +1071,13 @@ def dispatch_parallel(labels, default, operator, workers, max_load):
                 raise ValueError("Invalid hub ready response")
             candidates = [r for r in rows if r["id"] not in seen and eligible(r)]
             if not candidates:
-                return
+                break
             free = [r for r in candidates if lane(r, default, hub_slug) not in busy.values()]
             if not free:
                 settle()
                 continue
             if over_load(max_load):
-                return
+                break
             candidate = min(free, key=lambda r: (r["priority"], r["created_at"]))
             ident = candidate["id"]
             seen.add(ident)
@@ -1072,7 +1097,11 @@ def dispatch_parallel(labels, default, operator, workers, max_load):
                     continue
                 busy[pool.submit(guarded, ident, row, default, operator.get("ci"), hub_slug)] = repo
             except Exception as error:
+                status = 1
                 report_error(ident, error)
+        while busy:
+            settle()
+    return status
 
 
 def positive(value, name, kind):
@@ -1093,7 +1122,7 @@ def main(argv=None):
         if not acquired:
             if bead is not None:
                 raise SystemExit(1)
-            return
+            return 1  # Only the lock holder can report a healthy run.
         config = HOME / ".config/beads-hub"
         operator = json.loads((config / "dispatch.json").read_text())
         global ARCHIVE
@@ -1124,15 +1153,16 @@ def main(argv=None):
         if workers > 1:
             return dispatch_parallel(labels, default, operator, workers, max_load)
         seen = set()
+        status = 0
         for _ in range(STARTS):
             rows = board("ready", "--label-any", ",".join(labels), "--unassigned", "--limit", "0")
             if not isinstance(rows, list):
                 raise ValueError("Invalid hub ready response")
             candidates = [r for r in rows if r["id"] not in seen and eligible(r)]
             if not candidates:
-                return
+                break
             if over_load(max_load):
-                return
+                break
             candidate = min(candidates, key=lambda r: (r["priority"], r["created_at"]))
             ident = candidate["id"]
             seen.add(ident)
@@ -1141,10 +1171,13 @@ def main(argv=None):
                     raise ValueError("Bad id")
                 row = board("show", ident)[0]
                 if eligible(row) and set(labels).intersection(row.get("labels", [])):
-                    dispatch(row, default, operator.get("ci"), operator.get("hub_slug", "beads-hub"))
+                    if dispatch(row, default, operator.get("ci"), operator.get("hub_slug", "beads-hub")) is False:
+                        status = 1
             except Exception as error:
+                status = 1
                 report_error(ident, error)
+        return status
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
