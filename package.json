@@ -9,7 +9,7 @@
   "scripts": {
     "setup": "npm ci && npm ci --prefix hub --ignore-scripts",
     "all": "node scripts/check-setup.js && npm run check:secrets && npm run lint && npm run tsc && npm run prettier:check && npm run test:hub && npm run test:ops",
-    "test:ops": "python3 -m unittest discover -s ops -p \"*_test.py\"",
+    "test:ops": "python3 -m unittest discover -b -s ops -p \"*_test.py\"",
     "tsc": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint hub scripts",
     "prettier:write": "prettier --write .",

@@ -481,7 +481,7 @@ def publish(row, repo, root, sha, report):
     call("git", "commit", "-m", title, cwd=root)
     if target and repair_target(row, repo, before_push=True) is None:
         raise ValueError("Stale PR repair")
-    call("git", "push", "origin", "HEAD:refs/heads/" + branch, cwd=root)
+    call("git", "push", "--quiet", "origin", "HEAD:refs/heads/" + branch, cwd=root)
     if target:
         return target[0]
     return create_pr(row, repo, root, branch, title, report["summary"])
