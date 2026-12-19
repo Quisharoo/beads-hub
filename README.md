@@ -1,6 +1,6 @@
 # Dibs
 
-One shared list for you and your AI assistants. Add groceries in one chat and check them off in another. Give two coding agents the same queue and only one can claim each task.
+One list for you and your AI assistants. Share groceries across chats or let coding agents claim tasks without duplicating work.
 
 Dibs is a self-hosted personal project built on [Beads](https://github.com/gastownhall/beads). One hub stores your lists in separate spaces. You choose which spaces and actions each app can use.
 
