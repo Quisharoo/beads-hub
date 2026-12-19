@@ -44,13 +44,18 @@ the tasks and credentials.
 For one machine, use the foreground launcher from the checkout. It binds Dolt,
 core and the CLI gateway to loopback ports 28130–28132. No front door or systemd
 setup is needed. Use Bash 4.3+, Node.js 22.16+, npm, Git, Python 3, jq, OpenSSL
-and the pinned binaries below. On Linux amd64 or arm64,
-`bash scripts/contract/fetch.sh "$HOME/dibs-bin"` prepares those binaries with
-curl, patch, sha256sum and Go with toolchain downloads enabled.
+and the pinned binaries below. On Linux amd64 or arm64, the
+`fetch.sh --prebuilt` line below downloads those binaries and checks each
+SHA-256 against this checkout's pins. It needs only curl, sha256sum and tar, not
+Go. Rerun it after an interruption; it keeps files it already verified. If it
+reports a missing or stale `hub/core-linux-<arch>.pin`, run `git pull` and
+retry. To build the core from source instead, install Go 1.26.5+ with toolchain
+downloads enabled and Git, then use `--auto`.
 
 ```bash
 npm ci --prefix hub --ignore-scripts
 bin="$HOME/dibs-bin"
+bash scripts/contract/fetch.sh "$bin" --prebuilt
 bash hub/local.sh "$HOME/dibs-state" "$bin/core/bd" "$bin/bd" "$bin/dolt"
 ```
 
