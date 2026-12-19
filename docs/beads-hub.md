@@ -852,7 +852,12 @@ timer, so it needs no public address.
    MATRIX_ROOM_ID=!<room id>:<server>
    # Required. Only these accounts can answer.
    MATRIX_APPROVERS=@<user>:<server>,@<user>:<server>
+   # Optional. A homeserver on a private CA: that CA's PEM, absolute path.
+   MATRIX_CA_FILE=/home/<user>/.config/beads-hub/matrix-ca.pem
    ```
+
+   `MATRIX_CA_FILE` is trusted for this homeserver's requests only. Verification
+   stays on, and no other channel or the system trust store changes.
 
 4. Put `matrix` first in `channels.json`, followed by any channel that still has
    open asks.

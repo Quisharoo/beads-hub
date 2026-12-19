@@ -128,6 +128,12 @@ generates its own key, and nothing sends it to a hub that did not issue it.
 
 ## Steps
 
+Before you start: run every step as a dedicated non-root user (for example
+`adduser beads`), logged in directly rather than through `su` or `sudo`.
+`bd serve` refuses to run from `/root`. `deploy.sh` checks the user, the systemd
+user bus, lingering, tools, ports and config files first, and lists every
+problem with its fix before it changes anything.
+
 1. **Prepare the host.**
    - Enable lingering: `loginctl enable-linger "$USER"`.
    - **Tailscale:** join the host to your tailnet. Note its DNS name without the

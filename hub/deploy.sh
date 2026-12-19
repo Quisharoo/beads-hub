@@ -140,6 +140,92 @@ root="$HOME/services/beads-hub"
 state="$HOME/.local/state/beads-hub"
 units="$HOME/.config/systemd/user"
 dolt_root="$state/dolt-config"
+config_files=(core-tokens gateway-token automation.json)
+# The loopback ports this release binds.
+ports=(18130 18131 18133 18135)
+if [[ -f $config/household.json ]]; then
+  config_files+=(household.json household-token)
+  ports+=(18136)
+fi
+if [[ $option == --enable-public ]]; then
+  config_files+=(hub.env github-client-secret oauth-signing-key)
+  ports+=(18132)
+fi
+
+# Check the host before changing anything and name every problem at once, each
+# with its fix, so a fresh host fails here and not halfway through activation.
+preflight() {
+  local problems=() user uid linger tool dir version line local_addr process port pid held foreign
+  uid=$(id -u)
+  user=$(id -un)
+  if [[ $uid == 0 ]]; then
+    problems+=('Running as root, and bd serve refuses to run from /root. Fix: create a dedicated non-root user (adduser beads) and set up and deploy the hub as that user.')
+  fi
+  if ! systemctl --user show-environment >/dev/null 2>&1; then
+    problems+=('The systemd user bus is unreachable. Fix: log in as the hub user directly (ssh, or machinectl shell <user>@), not through su or sudo, so XDG_RUNTIME_DIR is set.')
+  fi
+  linger=$(loginctl show-user "$user" --property=Linger --value 2>/dev/null || :)
+  if [[ $linger != yes && ! -e /var/lib/systemd/linger/$user ]]; then
+    problems+=("Lingering is off for $user, so hub services stop at logout. Fix: sudo loginctl enable-linger $user")
+  fi
+  local tools=(curl flock git jq sha256sum tar)
+  if [[ $mode == deploy && ! -f $root/releases/$sha/.prepared ]]; then
+    tools+=(go node npm)
+  fi
+  if [[ $mode == deploy && -f $config/enroll.json && -s $config/cloud-hook-repos ]]; then
+    tools+=(gh)
+  fi
+  for tool in "${tools[@]}"; do
+    command -v "$tool" >/dev/null ||
+      problems+=("$tool is not installed or not on PATH. Fix: install it (docs/core-setup.md, What you need).")
+  done
+  if [[ " ${tools[*]} " == *' node '* ]] && command -v node >/dev/null &&
+     ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 16)) process.exit(1)'; then
+    problems+=("Node.js $(node --version) is too old. Fix: install Node.js 22.16 or newer.")
+  fi
+  if [[ ! -x $root/bin/bd ]]; then
+    problems+=("$root/bin/bd is missing or not executable. Fix: install Beads v1.4.0 there (docs/core-setup.md, step 1).")
+  else
+    version=$("$root/bin/bd" --version 2>/dev/null || :)
+    [[ $version =~ ^bd\ version\ 1\.4\.0([[:space:]]|$) ]] ||
+      problems+=("$root/bin/bd reports '${version:-nothing}', not bd version 1.4.0. Fix: install Beads v1.4.0 there.")
+  fi
+  [[ -x $root/bin/dolt ]] ||
+    problems+=("$root/bin/dolt is missing or not executable. Fix: install Dolt v2.7.5 there (docs/core-setup.md, step 1).")
+  for dir in "$root" "$state" "$units"; do
+    while [[ ! -e $dir ]]; do dir=$(dirname "$dir"); done
+    [[ -d $dir && -w $dir ]] ||
+      problems+=("$dir is not a directory $user can write. Fix: chown it to $user.")
+  done
+  for file in "${config_files[@]}"; do
+    [[ -s $config/$file && $(stat -c %a "$config/$file") == 600 ]] ||
+      problems+=("$config/$file is missing, empty or not mode 0600. Fix: write it (docs/core-setup.md, Credentials and config files) and chmod 600 it.")
+  done
+  # Each port must be free, or held by this hub's own units during a redeploy.
+  # A process of another user shows no pid, so it counts as foreign.
+  if command -v ss >/dev/null; then
+    while read -r _ _ _ local_addr _ process; do
+      port=${local_addr##*:}
+      [[ " ${ports[*]} " == *" $port "* ]] || continue
+      held=0 foreign=0
+      for pid in $(grep -oE 'pid=[0-9]+' <<<"$process" | cut -d= -f2 || :); do
+        held=1
+        grep -qs beads-hub "${BEADS_PREFLIGHT_PROC:-/proc}/$pid/cgroup" || foreign=1
+      done
+      if (( ! held || foreign )); then
+        problems+=("Port $port is held by another program${process:+ ($process)}. Fix: stop or move it; the hub binds 127.0.0.1:$port.")
+      fi
+    done < <(ss -Hltnp 2>/dev/null || :)
+  else
+    echo 'Preflight: ss is not installed, so the hub ports were not checked. Install iproute2 to check them.' >&2
+  fi
+  if (( ${#problems[@]} )); then
+    for line in "${problems[@]}"; do echo "Preflight: $line" >&2; done
+    echo "Preflight found ${#problems[@]} problem(s). Nothing was changed." >&2
+    return 1
+  fi
+}
+preflight || exit 2
 install -d -m 700 "$root/releases" "$state/dolt" "$state/workspace" "$state/oauth" "$dolt_root" "$units"
 exec 9>"$root/deploy.lock"
 flock -n 9 || {
@@ -156,16 +242,6 @@ umask 077
 DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" config --global --add versioncheck.disabled true >/dev/null
 DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" config --global --add metrics.disabled true >/dev/null
 [[ $(DOLT_ROOT_PATH="$dolt_root" "$root/bin/dolt" version 2>/dev/null) == 'dolt version 2.7.5' ]]
-config_files=(core-tokens gateway-token automation.json)
-if [[ -f $config/household.json ]]; then
-  config_files+=(household.json household-token)
-fi
-if [[ $option == --enable-public ]]; then
-  config_files+=(hub.env github-client-secret oauth-signing-key)
-fi
-for file in "${config_files[@]}"; do
-  [[ -s $config/$file && $(stat -c %a "$config/$file") == 600 ]]
-done
 
 release="$root/releases/$sha"
 stage=$(mktemp -d "$root/releases/.stage.XXXXXXXX")

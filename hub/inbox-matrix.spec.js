@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -265,4 +268,122 @@ test('matrix.env: absent is unset, malformed is refused', async (t) => {
     `MATRIX_HOMESERVER=http://matrix.example.org\nMATRIX_ACCESS_TOKEN=${token}\nMATRIX_ROOM_ID=${room}\nMATRIX_APPROVERS=${owner}\n`
   );
   await assert.rejects(matrixConfig(directory));
+});
+
+/**
+ * A throwaway root and a leaf for 127.0.0.1, as a homelab CA would issue.
+ *
+ * @param {string} directory
+ */
+async function throwawayCa(directory) {
+  const ec = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes'];
+  /** @param {string[]} args */
+  const openssl = (args) => {
+    const result = spawnSync('openssl', args, {
+      cwd: directory,
+      encoding: 'utf8'
+    });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  openssl([
+    'req',
+    '-x509',
+    ...ec,
+    '-keyout',
+    'ca.key',
+    '-out',
+    'ca.pem',
+    '-days',
+    '2',
+    '-subj',
+    '/CN=Example Homelab Root',
+    '-addext',
+    'basicConstraints=critical,CA:true',
+    '-addext',
+    'keyUsage=critical,keyCertSign'
+  ]);
+  openssl([
+    'req',
+    ...ec,
+    '-keyout',
+    'leaf.key',
+    '-out',
+    'leaf.csr',
+    '-subj',
+    '/CN=127.0.0.1'
+  ]);
+  await writeFile(
+    join(directory, 'ext'),
+    'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n'
+  );
+  openssl([
+    'x509',
+    '-req',
+    '-in',
+    'leaf.csr',
+    '-CA',
+    'ca.pem',
+    '-CAkey',
+    'ca.key',
+    '-CAcreateserial',
+    '-out',
+    'leaf.pem',
+    '-days',
+    '2',
+    '-extfile',
+    'ext'
+  ]);
+}
+
+test('MATRIX_CA_FILE trusts a private CA for that homeserver only', async (t) => {
+  if (spawnSync('openssl', ['version']).status !== 0) {
+    t.skip('openssl is needed to issue a test certificate');
+    return;
+  }
+  const directory = await dir(t);
+  await throwawayCa(directory);
+  /** @type {string[]} */
+  const seen = [];
+  const server = createServer(
+    {
+      key: await readFile(join(directory, 'leaf.key')),
+      cert: await readFile(join(directory, 'leaf.pem'))
+    },
+    (request, response) => {
+      seen.push(`${request.method} ${request.headers.authorization}`);
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ event_id: '$notice' }));
+    }
+  ).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const address = /** @type {import('node:net').AddressInfo} */ (
+    server.address()
+  );
+  const local = `https://127.0.0.1:${address.port}`;
+  const env = (/** @type {string} */ extra) =>
+    writeFile(
+      join(directory, 'matrix.env'),
+      `MATRIX_HOMESERVER=${local}\nMATRIX_ACCESS_TOKEN=${token}\nMATRIX_ROOM_ID=${room}\nMATRIX_APPROVERS=${owner}\n${extra}`
+    );
+  const notify = async () => {
+    const config = await matrixConfig(directory);
+    assert.ok(config);
+    return matrixChannel(config, join(directory, 'state')).notify?.('hello');
+  };
+
+  await env('');
+  await assert.rejects(notify(), 'a private CA is not trusted by default');
+  assert.deepEqual(seen, []);
+
+  await env(`MATRIX_CA_FILE=${join(directory, 'ca.pem')}\n`);
+  await notify();
+  assert.deepEqual(seen, [`PUT Bearer ${token}`]);
+  // Nothing global changed: the process's own fetch still refuses it.
+  await assert.rejects(fetch(local));
+
+  await env('MATRIX_CA_FILE=ca.pem\n');
+  await assert.rejects(matrixConfig(directory), /absolute path/);
+  await env(`MATRIX_CA_FILE=${join(directory, 'ext')}\n`);
+  await assert.rejects(matrixConfig(directory), /no PEM certificate/);
 });
