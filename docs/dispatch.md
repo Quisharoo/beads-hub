@@ -121,6 +121,10 @@ One run starts at most 12 beads. Optional `dispatch.json` settings:
 
 - Only explicit merge-only reports use metadata.pr. Ops-sync checks all linked
   PRs and skips assigned work and blocks outside dispatch.
+- For work outside supervisor waits, ops-sync reads standalone `Bead: hub-…`
+  lines on same-repository PRs merged to main in the last seven days. It can
+  close an open or in-progress task even while the holder is heartbeating.
+  Gates, epics and later claims stay out of this path.
 - A merged PR whose title names the bead, such as one a session opened and
   recorded only in notes, goes into the worker's brief: the worker verifies it
   on main and changes code only for what is still missing.
