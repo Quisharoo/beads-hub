@@ -61,9 +61,20 @@ export function createFileCache(parse, options = {}) {
       entries.set(file, hit);
       return hit.value;
     }
-    const text = await readFile(file, 'utf8');
-    // Re-stat after reading to avoid caching stale metadata across a concurrent write.
-    const after = await stat(file, { bigint: true }).catch(() => info);
+    let text = await readFile(file, 'utf8');
+    // Only cache text read while the fingerprint held still: a write between
+    // the read and the re-stat would otherwise pin old contents to new metadata.
+    let before = key;
+    let after = stamp(await stat(file, { bigint: true }));
+    for (let tries = 0; after !== before; tries++) {
+      if (tries >= 3) {
+        evict(file);
+        return parse(text);
+      }
+      before = after;
+      text = await readFile(file, 'utf8');
+      after = stamp(await stat(file, { bigint: true }));
+    }
     const value = parse(text);
     evict(file);
     while (entries.size >= limit) {
@@ -79,7 +90,7 @@ export function createFileCache(parse, options = {}) {
     } catch {
       // Environments without fs.watch still revalidate via nanosecond stat().
     }
-    entries.set(file, { stamp: stamp(after), value, watcher });
+    entries.set(file, { stamp: after, value, watcher });
     return value;
   }
 
