@@ -42,9 +42,15 @@ Two agents see the same ready list:
 | Codex       | `dibs ready`                | Finds the next free task, the help page. |
 | Codex       | `dibs update hub-2 --claim` | Takes the help page.                     |
 
-**Joining a hub:** the [quickstart](docs/quickstart.md) takes a join link from the hub's owner to your first task in about five minutes.
+Pick one way in:
 
-**Running your own hub:** start with [core setup](docs/core-setup.md). Today that takes a few hours and comfort with a terminal; see [made for](#made-for).
+| You want to                         | Path                                                             | You need                                                                                                    |
+| ----------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| **Try it on one machine**           | [Local trial](docs/core-setup.md#try-it-on-one-machine), minutes | Docker, or a Linux computer with Node.js. No invitation, domain or public server.                           |
+| **Join someone's hub**              | [Quickstart](docs/quickstart.md), about five minutes             | A join link from the hub's owner.                                                                           |
+| **Share a hub with other machines** | [Core setup](docs/core-setup.md#what-you-need), a few hours      | An always-on Linux computer, Tailscale or a domain with a reverse proxy, and you approve each machine once. |
+
+The local trial is one client on one machine: no owner page, no invites and no way to add another machine. Several agents on that machine can still compete for tasks ([two-agent demo](docs/core-setup.md#two-agents-on-one-trial-hub)). Its tasks stay in the trial; a shared hub starts empty.
 
 ## Details
 
@@ -70,11 +76,11 @@ Dibs is less useful if you work with a single agent, or want a polished to-do ap
 
 ## Get started
 
+**You want to look before committing:** run the [local trial](docs/core-setup.md#try-it-on-one-machine). It needs no invitation, domain or public server, and it is single-client: one machine, no owner page and no invites.
+
 **You have a join link or an invite** from the owner: follow the [quickstart](docs/quickstart.md). With neither, ask the owner to press **Copy invite for an agent** on their owner page; don't guess the link. If the owner also gave you a CA file and its SHA-256, the hub uses a private CA; the quickstart covers that. It's a set of prompts you paste into your agent. Each one asks before it changes anything, and the page says how to undo every step. About five minutes.
 
 **You use a chat assistant with custom connectors:** follow [connect a chat app](docs/beads-hub.md#chatgpt-and-claude), using the address the hub's owner gives you.
-
-**Try a local hub** with [Docker Compose](docs/core-setup.md#try-docker-compose). The image includes an authenticated CLI.
 
 **You want your own hub:** start with [core setup](docs/core-setup.md), the minimum path to a hub and one client. The [runbook](docs/beads-hub.md) covers the rest. Then open your owner page (`https://<hub>:10000/admin`), press **Copy invite for an agent** and paste the invite to the agent. It holds your hub's real `/join` link and no credentials.
 
