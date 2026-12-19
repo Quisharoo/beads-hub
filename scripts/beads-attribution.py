@@ -574,6 +574,85 @@ def wait(binary, args, sleep=time.sleep, clock=time.monotonic, out=sys.stdout):
         sleep(min(every, max(deadline - clock(), 0)))
 
 
+GATE_USAGE = """Build the human-gate --reason from flags instead of JSON:
+  Decision: --authority taste|voice|money|irreversible_risk|permission --question "<one sentence>"
+            --why "<one or two sentences>" --option "<label>=<outcome>" --option "<label>=<outcome>"
+            [--recommend <label>] (default: the first option) [--you-do "<step>"]... [--detail "<link or id>"]...
+  Task:     --what "<one sentence>" --when-where "<when and where>" --step "<step>"...
+            --done-when "<check>" [--detail "<link or id>"]...
+  Example:  dibs gate create --blocks <id> --authority money --question "Renew the subscription?" \\
+              --why "Access ends on Friday." --option "Cancel=Access ends on Friday." --option "Renew=We pay 10 more."
+"""
+
+# Flag -> (field, repeats). Values are always the next word or after =.
+GATE_FLAGS = {
+    "--authority": ("authority", False), "--question": ("question", False),
+    "--why": ("why", False), "--option": ("options", True), "--recommend": ("recommend", False),
+    "--you-do": ("you_do", True), "--what": ("what", False), "--when-where": ("when_where", False),
+    "--step": ("steps", True), "--done-when": ("done_when", False), "--detail": ("details", True),
+}
+
+
+def gate_arguments(args):
+    """Turn gate create's builder flags into one --reason the hub accepts
+    (Principle 5), so an agent need not hand-write the JSON (hub-ngbhz).
+    Returns args unchanged when no builder flag is present."""
+    if args[:2] != ["gate", "create"]:
+        return args
+    rest, fields, i = [], {}, 2
+    while i < len(args):
+        key, equals, value = args[i].partition("=")
+        if key not in GATE_FLAGS:
+            rest.append(args[i])
+            i += 1
+            continue
+        if not equals:
+            if i + 1 >= len(args):
+                raise ValueError(f"{key} needs a value.\n{GATE_USAGE}")
+            value = args[i + 1]
+            i += 1
+        i += 1
+        field, repeats = GATE_FLAGS[key]
+        if repeats:
+            fields.setdefault(field, []).append(value)
+        else:
+            fields[field] = value
+    if not fields:
+        return args
+    if any(arg.split("=")[0] in ("--reason", "-r") or (arg.startswith("-r") and not arg.startswith("--"))
+           for arg in rest):
+        raise ValueError("Pass either --reason JSON or the builder flags, not both.")
+    decision = {"authority", "question", "why", "options", "recommend", "you_do"} & fields.keys()
+    task = {"what", "when_where", "steps", "done_when"} & fields.keys()
+    if decision and task:
+        raise ValueError(f"Use decision flags or task flags, not both.\n{GATE_USAGE}")
+    if task:
+        required = ["what", "when_where", "steps", "done_when"]
+        reason = {"kind": "task", **{key: fields[key] for key in required if key in fields}}
+    else:
+        required = ["authority", "question", "why", "options"]
+        options = []
+        for option in fields.get("options", []):
+            label, sep, outcome = option.partition("=")
+            if not sep:
+                raise ValueError(f"--option {option!r} needs <label>=<outcome>.")
+            options.append({"label": label.strip(), "outcome": outcome.strip()})
+        pick = fields.get("recommend", options[0]["label"] if options else None)
+        if options and pick not in [o["label"] for o in options]:
+            raise ValueError(f"--recommend {pick!r} names no --option label.")
+        for option in options:
+            option["recommended"] = option["label"] == pick
+        reason = {"kind": "decision", **{key: fields[key] for key in ("authority", "question", "why") if key in fields},
+                  "you_do": fields.get("you_do", "nothing, just decide"), "options": options}
+    missing = [key for key in required if key not in fields]
+    if missing:
+        flags = ", ".join("--" + key.replace("_", "-").removesuffix("s") for key in missing)
+        raise ValueError(f"Missing {flags}.\n{GATE_USAGE}")
+    if "details" in fields:
+        reason["details"] = fields["details"]
+    return ["gate", "create", *rest, "--reason", json.dumps(reason, ensure_ascii=False)]
+
+
 def shortcut(args, stdin=sys.stdin):
     """Rewrite a bd shortcut whose native route the hub's HTTP backend does not
     serve into the supported command that does the same (hub-98ax)."""
@@ -764,6 +843,15 @@ def main(machine, binary, args):
             bead, want_json, force, reason = parsed
             return unclaim(bead, want_json, binary, force, reason)
     args = shortcut(args)
+    if args[:2] == ["gate", "create"]:
+        if any(arg in ("-h", "--help") for arg in args):
+            print(GATE_USAGE, flush=True)
+        else:
+            try:
+                args = gate_arguments(args)
+            except ValueError as error:
+                print(error, file=sys.stderr)
+                return 2
     if args and args[0] == "wait":
         if any(arg in ("-h", "--help") for arg in args):
             print(WAIT_USAGE + "\n" + wait.__doc__.split("\n\n")[1].replace("    ", ""))

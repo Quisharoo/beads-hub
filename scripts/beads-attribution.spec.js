@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { refusal } from '../hub/policy.js';
 
 const script = new URL('./beads-attribution.py', import.meta.url).pathname;
 
@@ -112,6 +113,109 @@ test('shortcuts the hub cannot serve run as their supported equivalents (hub-98a
     rmSync(dir, { recursive: true, force: true });
   }
   assert.deepEqual(run('note', '--help'), ['note', '--help']);
+});
+
+test('gate create builds a valid human-gate reason from flags (hub-ngbhz)', () => {
+  /** @param {string[]} argv */
+  const reason = (argv) => {
+    const out = run('gate', 'create', '--blocks', 'hub-x', ...argv);
+    assert.deepEqual(out.slice(0, 3), ['gate', 'create', '--blocks']);
+    const json = out[out.indexOf('--reason') + 1];
+    assert(json);
+    return JSON.parse(json);
+  };
+  /** @param {unknown} ask */
+  const refused = (ask) =>
+    refusal({ require_acceptance: false }, 'issues.create', {
+      issue_type: 'gate',
+      await_type: 'human',
+      description:
+        'Ad-hoc gate blocking hub-x\n\nReason: ' + JSON.stringify(ask)
+    });
+  const decision = reason([
+    '--authority',
+    'money',
+    '--question',
+    'Renew the subscription?',
+    '--why=Access ends on Friday.',
+    '--option',
+    'Cancel=Access ends on Friday.',
+    '--option',
+    'Renew=We pay €10 for another month.',
+    '--detail',
+    'https://example.test/billing'
+  ]);
+  assert.equal(refused(decision), undefined);
+  assert.deepEqual(decision.options[0], {
+    label: 'Cancel',
+    outcome: 'Access ends on Friday.',
+    recommended: true
+  });
+  assert.equal(decision.you_do, 'nothing, just decide');
+  const picked = reason([
+    '--authority=taste',
+    '--question=Which name?',
+    '--why=It ships today.',
+    '--option=Alpha=Short.',
+    '--option=Beta=Clear.',
+    '--recommend=Beta',
+    '--you-do',
+    'Read the draft in the app.'
+  ]);
+  assert.equal(refused(picked), undefined);
+  assert.deepEqual(
+    picked.options.map((/** @type {any} */ o) => o.recommended),
+    [false, true]
+  );
+  const task = reason([
+    '--what',
+    'Sign in to the app.',
+    '--when-where',
+    'Laptop, about 2 minutes',
+    '--step',
+    'Open Settings.',
+    '--step',
+    'Choose Sign in.',
+    '--done-when',
+    'Your name appears in Settings.'
+  ]);
+  assert.equal(refused(task), undefined);
+  // Without builder flags the native command is untouched.
+  assert.deepEqual(
+    run('gate', 'create', '--blocks', 'hub-x', '--reason', '{}'),
+    ['gate', 'create', '--blocks', 'hub-x', '--reason', '{}']
+  );
+  /** @type {[string[], RegExp][]} */
+  const failures = [
+    [['--question', 'Go?'], /Missing --authority, --why, --option/],
+    [['--what', 'x', '--question', 'y'], /not both/],
+    [
+      [
+        '--authority',
+        'money',
+        '--question',
+        'Go?',
+        '--why',
+        'Now.',
+        '--option',
+        'Yes'
+      ],
+      /<label>=<outcome>/
+    ],
+    [
+      ['--question', 'Go?', '--reason', '{}'],
+      /either --reason JSON or the builder flags/
+    ]
+  ];
+  for (const [argv, message] of failures) {
+    const done = spawnSync(
+      'python3',
+      [script, '/bin/echo', 'gate', 'create', '--blocks', 'hub-x', ...argv],
+      { env: { ...process.env, BEADS_HUB_MACHINE: 'test' }, encoding: 'utf8' }
+    );
+    assert.equal(done.status, 2, done.stderr);
+    assert.match(done.stderr, message);
+  }
 });
 
 test('wait blocks until the named beads close, then names each (hub-asra)', () => {

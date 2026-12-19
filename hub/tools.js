@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { readTokenFile } from './cache.js';
-import { parseGate } from './human-gate.js';
+import { PRINCIPLE_5, gateFormat, parseGate } from './human-gate.js';
 import { loadPolicy, refusal } from './policy.js';
 
 /** @import { CallToolResult } from '@modelcontextprotocol/sdk/types.js' */
@@ -22,7 +22,12 @@ const ISSUE_TYPE = z.enum(['task', 'bug', 'feature', 'epic', 'chore']);
 const GATE_REASON = z.union([z.string(), z.record(z.string(), z.unknown())]);
 
 /** @typedef {{method: string, path: string, params?: Record<string, string | number | undefined>, body?: object}} CoreRequest */
-/** @typedef {(name: string, actor: string, request: CoreRequest) => Promise<unknown>} Gateway */
+/**
+ * gateFormat reads the hub's human_gate setting; a gateway without one checks
+ * gates against Principle 5.
+ *
+ * @typedef {((name: string, actor: string, request: CoreRequest) => Promise<unknown>) & {gateFormat?: () => Promise<import('./human-gate.js').GateFormat | false>}} Gateway
+ */
 
 export class ToolError extends Error {
   /**
@@ -47,7 +52,17 @@ export function createGateway(tokenFile, project_id, port, policyFile) {
   if (!project_id) {
     throw new Error('Beads project ID is required');
   }
-  return async (name, actor, { method, path, params, body }) => {
+  const policy = async () =>
+    policyFile
+      ? await loadPolicy(policyFile).catch(() => {
+          throw new ToolError(
+            'The hub write policy is invalid. The hub owner must fix policy.json.',
+            503
+          );
+        })
+      : undefined;
+  /** @type {Gateway} */
+  const gateway = async (name, actor, { method, path, params, body }) => {
     // The policy's operation for each write a tool sends: a label edit is an
     // issues.update, so dispatch labels stay with dispatch_actors (policy.js).
     const operation =
@@ -56,14 +71,9 @@ export function createGateway(tokenFile, project_id, port, policyFile) {
         : method === 'PATCH' && /^\/issues\/[^/]+$/.test(path)
           ? 'issues.update'
           : undefined;
-    if (policyFile && operation) {
-      const policy = await loadPolicy(policyFile).catch(() => {
-        throw new ToolError(
-          'The hub write policy is invalid. The hub owner must fix policy.json.',
-          503
-        );
-      });
-      const reason = refusal(policy, operation, body, actor);
+    const rules = operation && (await policy());
+    if (rules && operation) {
+      const reason = refusal(rules, operation, body, actor);
       if (reason) throw new ToolError(reason, 400);
     }
     const url = new URL(base + '/v0/beads' + path);
@@ -113,13 +123,15 @@ export function createGateway(tokenFile, project_id, port, policyFile) {
       throw new ToolError('Beads returned an invalid response.', 502);
     }
   };
+  gateway.gateFormat = async () => gateFormat((await policy())?.human_gate);
+  return gateway;
 }
 
 /**
  * @template {z.ZodRawShape} Shape
  * @param {string} description
  * @param {Shape} shape
- * @param {(input: z.output<z.ZodObject<Shape>>, actor: string) => CoreRequest} buildRequest
+ * @param {(input: z.output<z.ZodObject<Shape>>, actor: string, gateway: Gateway) => CoreRequest | Promise<CoreRequest>} buildRequest
  */
 function tool(description, shape, buildRequest) {
   const schema = z.strictObject(shape);
@@ -133,7 +145,11 @@ function tool(description, shape, buildRequest) {
      * @param {unknown} input
      */
     async execute(gateway, name, actor, input) {
-      return gateway(name, actor, buildRequest(schema.parse(input), actor));
+      return gateway(
+        name,
+        actor,
+        await buildRequest(schema.parse(input), actor, gateway)
+      );
     }
   };
 }
@@ -257,19 +273,19 @@ const TOOLS = Object.freeze({
       'Mark exactly one option recommended. Keep links and bead IDs in details. ' +
       'Add "close":"superseded" or "close":"wont_do" to an option to close the blocked issue when it is picked, without starting an agent.',
     { blocks: ID, reason: GATE_REASON },
-    ({ blocks, reason }, actor) => {
+    async ({ blocks, reason }, actor, gateway) => {
       const description =
         'Ad-hoc gate blocking ' +
         blocks +
         '\n\nReason: ' +
         (typeof reason === 'string' ? reason : JSON.stringify(reason));
-      // Every space checks the gate, not only one whose policy.json is on.
-      const { error } = parseGate(description);
-      if (error)
-        throw new ToolError(
-          'Principle 5. Give the owner a complete human gate. ' + error,
-          400
-        );
+      // Every space checks the gate, not only one whose policy.json is on,
+      // against the hub's human_gate setting when its gateway has one.
+      const format = gateway.gateFormat
+        ? await gateway.gateFormat()
+        : PRINCIPLE_5;
+      const { error } = parseGate(description, format);
+      if (format && error) throw new ToolError(format.rule + ' ' + error, 400);
       return {
         method: 'POST',
         path: '/issues',

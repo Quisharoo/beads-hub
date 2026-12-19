@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createFileCache } from './cache.js';
-import { parseGate } from './human-gate.js';
+import { gateFormat, parseGate } from './human-gate.js';
 
 const POLICY = z.strictObject({
   require_acceptance: z.boolean().default(false),
@@ -15,7 +15,44 @@ const POLICY = z.strictObject({
   dispatch_labels: z.array(z.string().min(1)).optional(),
   dispatch_actors: z.array(z.string().min(1)).optional(),
   // Machines that may write memories, which every session's prime reads verbatim.
-  memory_actors: z.array(z.string().min(1)).optional()
+  memory_actors: z.array(z.string().min(1)).optional(),
+  // The human-gate format (Principle 5). Absent keeps the built-in decision
+  // and task shapes; false accepts any reason; an object replaces them with a
+  // JSON Schema, the rule its errors start with, and valid examples that a
+  // refusal corrects the agent's reason from.
+  human_gate: z
+    .union([
+      z.literal(false),
+      z
+        .strictObject({
+          rule: z.string().min(1),
+          schema: z.record(z.string(), z.unknown()),
+          examples: z.array(z.record(z.string(), z.unknown())).min(1)
+        })
+        .superRefine((setting, ctx) => {
+          let format;
+          try {
+            format = gateFormat(setting);
+          } catch (error) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['schema'],
+              message: `Not a JSON Schema zod can read: ${/** @type {Error} */ (error).message}`
+            });
+            return;
+          }
+          if (!format) return;
+          setting.examples.forEach((example, i) => {
+            if (!format.schema.safeParse(example).success)
+              ctx.addIssue({
+                code: 'custom',
+                path: ['examples', i],
+                message: 'Each example must pass the schema.'
+              });
+          });
+        })
+    ])
+    .optional()
 });
 
 /** Label lists that only take labels away. */
@@ -137,9 +174,9 @@ export function refusal(policy, operation, body, machine) {
   const issues = createdIssues(operation, body);
   for (const issue of issues) {
     if (issue.await_type !== 'human') continue;
-    const { error } = parseGate(issue.description);
-    if (error)
-      return 'Principle 5. Give the owner a complete human gate. ' + error;
+    const format = gateFormat(policy.human_gate);
+    const { error } = parseGate(issue.description, format);
+    if (format && error) return format.rule + ' ' + error;
   }
   const work = issues.filter(
     (issue) =>
