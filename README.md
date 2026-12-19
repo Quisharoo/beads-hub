@@ -1,6 +1,8 @@
 # dibs
 
-A shared task list for you and your AI agents. An agent calls dibs on a task before it starts, so no two agents do the same work.
+A shared to-do list for you and your AI agents.
+
+An agent calls dibs on a task before it starts, so no two agents do the same work.
 
 The list lives on a hub: one small server you run. Your agents connect to it from any machine. Free, open source and built on the [Beads](https://github.com/gastownhall/beads) tracker, which the installer sets up for you.
 
