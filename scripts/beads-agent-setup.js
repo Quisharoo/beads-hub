@@ -18,6 +18,7 @@ const HUB_GUIDANCE = [
   '',
   'Use `dibs` for shared task tracking. Never run plain `bd setup` in a hub-connected repository.',
   'Use `dibs ready`, `dibs show <id>`, `dibs update <id> --claim`, and `dibs close <id>` for hub work.',
+  'Before starting a fix or opening a PR, claim the bead with `dibs update <id> --claim` unless your supervisor already claimed it for you. Stop if the claim fails. Include `Bead: <id>` on its own line in the PR body.',
   'Use `dibs prime` to refresh context manually. Run any Beads commands shown in that output with `dibs`.',
   'Separate projects live in hub spaces rather than the work queue: `dibs health` lists them and whether this machine may use each, and `dibs --space <name> <command>` runs a command in one.',
   '`dibs` writes straight to the hub, so task changes need no Git commit or push. If a command fails, run `dibs health`; if it reports a refused token, ask the owner instead of re-enrolling.',

@@ -417,17 +417,50 @@ def stuck_evidence(repo, pr, failed, required=()):
     return quoted("GitHub checks", limit=1200, **fields) if fields else ""
 
 
-def pulls(repo, existing):
+def missing_claims(repo, pr, by_id):
+    """Only match known IDs. GitHub logins do not identify hub sessions."""
+    token = r"hub-[a-z0-9]+(?:\.[0-9]+)*(?![a-zA-Z0-9]|\.[0-9])"
+    ids = set(re.findall(r"(?im)^[ \t]*bead:[ \t]*`?(" + token + r")`?[ \t]*\r?$", pr.get("body") or ""))
+    for field in ("headRefName", "title"):
+        ids.update(re.findall(r"(?<![a-zA-Z0-9])" + token, pr[field]))
+    missing = []
+    for ident in sorted(ids):
+        row = by_id.get(ident)
+        if not row or row.get("assignee") or row["status"] == "closed":
+            continue
+        # Dispatch claims before publication and releases while waiting for this exact PR.
+        meta = row.get("metadata") or {}
+        if (meta.get("dispatch_owner") == "supervisor" and meta.get("repo") == repo
+                and str(pr["number"]) in (meta.get("pr"), meta.get("verify_pr"))):
+            continue
+        missing.append(ident)
+    return missing
+
+
+def pulls(repo, existing, by_id=None):
     prefix = f"github:{repo}:pr:"
     tracked = {ref for ref, bead in existing.items()
                if ref.startswith(prefix) and bead["status"] != "closed"}
+    claims = f"github:{repo}:claim:"
+    watching = {ref for ref, bead in existing.items()
+                if ref.startswith(claims) and bead["status"] != "closed"}
     required = required_checks(repo)
     now = datetime.now(timezone.utc)
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200", "--json",
-                  "number,title,url,isDraft,mergeable,reviewDecision,updatedAt,statusCheckRollup,headRefName")
+                  "number,title,url,isDraft,mergeable,reviewDecision,updatedAt,statusCheckRollup,headRefName,body")
     done = "the PR merges or closes, or nothing blocks it."
     for pr in prs:
         ref = prefix + str(pr["number"])
+        # A claim warning must neither dispatch a second worker nor clear a stuck PR.
+        warning = claims + str(pr["number"])
+        missing = missing_claims(repo, pr, by_id or {})
+        subject = f"PR {repo.split('/')[-1]}#{pr['number']} names unclaimed work"
+        resolved = "the named work is claimed, the reference is corrected or the PR closes."
+        if missing:
+            yield observation(warning, subject, "unclaimed", pr["url"],
+                              "Unclaimed: " + ", ".join(missing) + ". Claim before continuing work.", resolved)
+        elif warning in watching:
+            yield observation(warning, subject, "recovered", pr["url"], "No outstanding claim warning.", resolved)
         # Anyone can open a PR, so its title and branch are external text.
         title = f"PR {repo.split('/')[-1]}#{pr['number']} stuck"
         reasons = stuck_reasons(pr, required, now)
@@ -443,7 +476,8 @@ def pulls(repo, existing):
               and all(check_results(pr, required).get(name) in {"SUCCESS", "SKIPPED", "NEUTRAL"}
                       for name in required)):
             yield observation(ref, title, "unstuck", pr["url"], "Nothing blocks the PR now.", done)
-    for ref in tracked - {prefix + str(pr["number"]) for pr in prs}:
+    listed = {base + str(pr["number"]) for pr in prs for base in (prefix, claims)}
+    for ref in (tracked | watching) - listed:
         pr = command("gh", "pr", "view", ref.rsplit(":", 1)[-1], "-R", repo, "--json", "state,url,title")
         state = pr["state"].lower()
         if state == "open":
@@ -966,7 +1000,7 @@ def reconcile(item, existing, apply):
     else:
         source = ref.split(":", 1)[0]
         area = {"vps-health": "ops", "sentry": "app", "github": "ci", "testflight": "ci", "xcodecloud": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
-        label = ("github-pr" if ":pr:" in ref else "github-actions") if source == "github" else source
+        label = ("github-pr" if ":pr:" in ref or ":claim:" in ref else "github-actions") if source == "github" else source
         if source == "beads-hub":
             label = "beads-hub"
         if source in {"vps-health", "beads-hub"}:
@@ -1182,7 +1216,7 @@ def main():
                                 for workflow in WORKFLOWS),
                               ("TestFlight", lambda: testflight(existing)),
                               ("Xcode Cloud", lambda: xcode_cloud(existing)),
-                              *((f"{repo} PRs", lambda repo=repo: pulls(repo, existing))
+                              *((f"{repo} PRs", lambda repo=repo: pulls(repo, existing, by_id))
                                 for repo in PR_REPOS),
                               *((f"{repo} late pushes", lambda repo=repo: late_pushes(repo, existing))
                                 for repo in PR_REPOS)]:
