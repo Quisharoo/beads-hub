@@ -26,5 +26,6 @@ COPY scripts/beads-attribution.py scripts/beads-read.py scripts/
 RUN install -d -o node -g node -m 700 /data/state \
     && ln -s /data/state/client/bdh /usr/local/bin/dibs
 USER node
-ENV HOME=/data/state/home
+# Upstream bd sends anonymous usage metrics by default; this image keeps them off.
+ENV HOME=/data/state/home BD_DISABLE_METRICS=1
 CMD ["bash", "hub/local.sh", "/data/state", "/opt/dibs/core/bd", "/opt/dibs/bd", "/opt/dibs/dolt"]

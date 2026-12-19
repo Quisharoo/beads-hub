@@ -62,9 +62,20 @@ docker compose up --wait
 docker compose exec hub dibs show hub-abc
 ```
 
-The health check runs an authenticated `dibs ready` query. Dolt and core listen
-only on container loopback. Docker publishes the CLI gateway on host
-`127.0.0.1:28132`. This single-client evaluation has no owner page or invites.
+The health check runs an authenticated `dibs ready` query. A first start can
+take a few minutes on a slow or emulated machine; `docker compose logs hub`
+shows each step, and `up --wait` returns once the hub is ready. If startup has
+not finished within 240 seconds (`DIBS_START_TIMEOUT`), the launcher exits,
+naming the step and its log, and `up --wait` fails. Dolt and core listen only on
+container loopback. Docker publishes the CLI gateway on host `127.0.0.1:28132`.
+This single-client evaluation has no owner page or invites.
+
+Nothing leaves the machine at runtime from this image or the local launcher
+below. Stock bd 1.4.0 sends anonymous usage metrics by default (each command's
+name, the bd version and OS, keyed by a machine-derived ID, to
+`gastownhall-eventsapi.com`); both set `BD_DISABLE_METRICS=1`, so bd shows no
+metrics notice. Set `BD_DISABLE_METRICS=0` to opt in. Dolt's metrics and release
+check are off too. Building the image downloads the pinned binaries.
 
 The Compose project's named `state` volume holds the database, workspace,
 credentials and service logs under `/data/state`. Keep it private and retain the
@@ -91,13 +102,17 @@ bash scripts/contract/fetch.sh "$bin" --prebuilt
 bash hub/local.sh "$HOME/dibs-state" "$bin/core/bd" "$bin/bd" "$bin/dolt"
 ```
 
-Startup runs an authenticated ready query. In another terminal run
-`"$HOME/dibs-state/client/bdh" ready`. This client has the standard CLI
-operations, including task writes, without cross-holder release. Keep the whole
-state directory private (0700). It contains the database, project, logs and
-credentials. Stop with Ctrl-C and repeat the launcher command with the same
-directory to resume. Keep the checkout and binaries in place for the generated
-wrapper.
+The launcher prints each startup step. Wait for `Local hub ready`, then in
+another terminal run `"$HOME/dibs-state/client/bdh" ready`; before that, the
+client only reports the current step. Tool notes from the first start go to
+`startup.log` in the state directory and are shown only if a step fails. A step
+still waiting after 240 seconds (`DIBS_START_TIMEOUT`) fails with its log path.
+Ctrl-C also stops the database proxy the core starts, within 5 seconds. This
+client has the standard CLI operations, including task writes, without
+cross-holder release. Keep the whole state directory private (0700). It contains
+the database, project, logs and credentials. Stop with Ctrl-C and repeat the
+launcher command with the same directory to resume. Keep the checkout and
+binaries in place for the generated wrapper.
 
 ## Two agents on one trial hub
 

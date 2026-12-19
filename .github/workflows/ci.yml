@@ -110,6 +110,7 @@ jobs:
           docker compose up -d
           docker compose up --wait --wait-timeout 120
           test "$(docker compose exec -T hub uname -m)" = aarch64
+          test "$(docker compose exec -T hub printenv BD_DISABLE_METRICS)" = 1
           test "$(docker compose port hub 28132)" = 127.0.0.1:28132
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:28132/v0/beads/issues)" = 401
           id=$(docker compose exec -T hub dibs create "Try Dibs" -d "Check persistence" --json | jq -er .id)
