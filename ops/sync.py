@@ -327,14 +327,20 @@ def github(workflow, existing):
                           "the cause is assessed and the matching job passes on main.", run_updated=run["updatedAt"])
 
 
-def required_checks(repo):
+def required_checks(repo, *, require_strict=False):
     rules = command("gh", "api", f"repos/{repo}/rules/branches/main")
     names = {check["context"] for rule in rules if rule["type"] == "required_status_checks"
              for check in rule["parameters"]["required_status_checks"]}
+    strict = any(rule["parameters"].get("strict_required_status_checks_policy") is True
+                 for rule in rules if rule["type"] == "required_status_checks")
     try:
-        names.update(command("gh", "api", f"repos/{repo}/branches/main/protection/required_status_checks")["contexts"])
+        classic = command("gh", "api", f"repos/{repo}/branches/main/protection/required_status_checks")
+        names.update(classic["contexts"])
+        strict = strict or classic.get("strict") is True
     except RuntimeError:
         pass  # No classic branch protection: rulesets alone decide.
+    if require_strict and not strict:
+        raise RuntimeError(f"{repo}: refusing auto-merge until main requires branches to be up to date")
     return names
 
 
@@ -728,7 +734,9 @@ def auto_merge(repo, apply):
     """Enable squash auto-merge on the owner's ready PRs. GitHub merges once the
     required checks pass, Codex's review included in reviewed_repos."""
     # docs/decisions/0001: unattended landing only behind required checks.
-    required = required_checks(repo)
+    # Only GitHub can enforce freshness atomically when another PR lands after arming.
+    hub = repo.casefold() == HUB_REPOSITORY.casefold()
+    required = required_checks(repo, require_strict=hub)
     if not required:
         raise RuntimeError(f"{repo} has no required checks on main; refusing to arm auto-merge. "
                            "Add a required check (org standard), or remove the repo from pr_repos.")
@@ -736,10 +744,24 @@ def auto_merge(repo, apply):
         raise RuntimeError(f"{repo} is in reviewed_repos but {REVIEW_CHECK} is not a required check on main; "
                            f"refusing to arm auto-merge. Add {REVIEW_CHECK} to its required checks.")
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "--author", AUTO_MERGE_AUTHOR,
-                  "-L", "200", "--json", "number,isDraft,autoMergeRequest")
+                  "-L", "200", "--json", "number,isDraft,autoMergeRequest,baseRefName,headRefOid,mergeStateStatus")
     enabled = []
     for pr in prs:
-        if pr["isDraft"] or pr.get("autoMergeRequest"):
+        if pr["isDraft"] or (hub and pr["baseRefName"] != "main"):
+            continue
+        if hub and pr["mergeStateStatus"] == "BEHIND":
+            # Already armed PRs also need a fresh head to trigger checks again.
+            number = pr["number"]
+            if apply:
+                try:
+                    command("gh", "api", "-X", "PUT", f"repos/{repo}/pulls/{number}/update-branch",
+                            "-f", f"expected_head_sha={pr['headRefOid']}", parse=False)
+                except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    print(f"{repo}#{number}: branch update failed: {error}", file=sys.stderr)
+                    continue
+            print(f"{repo}#{number}: branch update {'requested' if apply else 'needed'}")
+            continue
+        if pr.get("autoMergeRequest"):
             continue
         # One PR that cannot be armed (closed meanwhile, conflicts) must not stop the rest.
         error = arm(repo, pr["number"]) if apply else None
