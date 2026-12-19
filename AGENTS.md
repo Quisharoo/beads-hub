@@ -16,6 +16,10 @@
   nicknames such as hel are fine in prose.
 - Use ECMAScript modules and JSDoc types for JavaScript. Test gateway and
   release behavior with Node's test runner.
+- Work in a worktree from `origin/main` (`git worktree add <path> origin/main`),
+  not in a shared checkout: nothing keeps one current, and agents have read code
+  a hundred lines out of date. A SessionStart hook says when `main` here is
+  behind.
 - Run `npm run setup` and `npm run all` before handoff. The aggregate check
   includes the secret scan and hub tests.
 
