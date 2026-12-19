@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for bead status changes to post
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
