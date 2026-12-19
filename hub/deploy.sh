@@ -288,6 +288,8 @@ if [[ $mode == deploy && -f $config/enroll.json ]]; then
     exit 1
   }
   "$release/node" "$release/scripts/beads-agent-setup.js" print-cloud-hook > "$stage/expected-hook"
+  # Give ops-sync the trusted output for this exact release, outside the PR.
+  install -m 600 "$stage/expected-hook" "$release/expected-hook"
   # The previous auto-deployer still reads the shared paths during rollout.
   report=${BEADS_HOOK_REPORT:-$root}
   rm -f -- "$report/stale-hooks" "$report/expected-hook"

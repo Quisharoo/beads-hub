@@ -595,7 +595,7 @@ def review_blockers(repo, number, head, base="main", apply=False):
     if any(head.startswith(prefix) for prefix in receipts):
         review = {"status": "completed", "commit_sha": head}
     if review.get("status") != "completed":
-        return ["Codex review has not finished. The owner can request it manually."]
+        return ["Codex review has not finished. Auto-merge waits for review."]
     reviewed = review.get("commit_sha")
     if reviewed != head:
         # A clear review of an earlier commit says nothing about a change pushed
@@ -688,11 +688,47 @@ def needs_review(repo, base, head, cache):
             or any(fnmatchcase(name, pattern) for name in names for pattern in scope))
 
 
+HOOK_PATH = ".claude/hooks/beads-cloud.py"
+
+
+def generated_hook(repo, pr):
+    """Only exempt the exact file emitted by a prepared hub release on main."""
+    base = pr.get("baseRefOid") or ""
+    if (repo.casefold() != HUB_REPOSITORY.casefold() or pr.get("baseRefName") != "main"
+            or pr.get("isCrossRepository") is not False or not re.fullmatch("[0-9a-f]{40}", base)
+            or pr.get("headRefName") != "beads-hub/cloud-hook-" + base[:12]
+            or (pr.get("author") or {}).get("login", "").casefold() != AUTO_MERGE_AUTHOR.casefold()):
+        return False
+
+    def files(commit):
+        tree = command("gh", "api", f"repos/{repo}/git/trees/{commit}?recursive=1")
+        if tree["truncated"] is not False or not tree["tree"]:
+            raise ValueError("Incomplete hook tree")
+        return {entry["path"]: (entry["mode"], entry["type"], entry["sha"])
+                for entry in tree["tree"] if entry["type"] != "tree"}
+
+    try:
+        # Never run the generator from the pull request or trust its declared digest.
+        release = HOME / "services/beads-hub/releases" / base
+        if not (release / ".prepared").is_file() or not (release / "expected-hook").stat().st_size:
+            return False
+        blob = command("git", "hash-object", "--no-filters", str(release / "expected-hook"), parse=False).strip()
+        head = pr["headRefOid"]
+        commit = command("gh", "api", f"repos/{repo}/git/commits/{head}")
+        if [parent["sha"] for parent in commit["parents"]] != [base]:
+            return False
+        before, after = files(base), files(head)
+        expected = ("100644", "blob", blob)
+        return before.get(HOOK_PATH) != expected and after == {**before, HOOK_PATH: expected}
+    except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return False
+
+
 def review_status(repo, apply):
     """Post Codex's verdict on every open PR's head as the required status
     REVIEW_CHECK, so GitHub enforces it on every merge path (one owner)."""
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200",
-                  "--json", "number,headRefOid,baseRefName,baseRefOid,author")
+                  "--json", "number,headRefOid,baseRefName,baseRefOid,author,headRefName,isCrossRepository")
     # One status per commit: PRs sharing a head get the worst verdict among them.
     verdicts, scopes = {}, {}
     for pr in prs:
@@ -701,11 +737,14 @@ def review_status(repo, apply):
         if author in REVIEW_EXEMPT:
             verdict = ("success", f"{author}: Codex does not review this author")
         else:
-            required = needs_review(repo, pr.get("baseRefOid"), sha, scopes)
+            generated = generated_hook(repo, pr)
+            required = not generated and needs_review(repo, pr.get("baseRefOid"), sha, scopes)
             blockers = (review_blockers(repo, pr["number"], sha, base, apply) if required
                         else thread_blockers(repo, pr["number"]))
             clear = ("Codex review finished with no open threads" if required
                      else f"#{pr['number']}: changes no path listed in {REVIEW_SCOPE}")
+            if generated:
+                clear = f"#{pr['number']}: exact generated hook from prepared main release"
             stale = blockers == [STALE_REVIEW]
             if stale:
                 if not author or author.casefold() != AUTO_MERGE_AUTHOR.casefold():

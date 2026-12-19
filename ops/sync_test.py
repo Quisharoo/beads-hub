@@ -647,6 +647,55 @@ class AutoMerge(unittest.TestCase):
             sync.review_status("o/r", True)
             self.assertEqual([w["state"] for w in writes if "state" in w], [state], receipts)
 
+    def test_only_the_trusted_generated_hook_can_skip_waiting_for_review(self):
+        base, head = "a" * 40, "b" * 40
+        pr = {"number": 7, "headRefOid": head, "baseRefName": "main", "baseRefOid": base,
+              "author": {"login": sync.AUTO_MERGE_AUTHOR}, "isCrossRepository": False,
+              "headRefName": "beads-hub/cloud-hook-" + base[:12]}
+        with tempfile.TemporaryDirectory() as home, patch.object(sync, "HOME", Path(home)), \
+                patch.object(sync, "HUB_REPOSITORY", "o/r"):
+            release = Path(home) / "services/beads-hub/releases" / base
+            release.mkdir(parents=True)
+            (release / ".prepared").touch()
+            hook = release / "expected-hook"
+            hook.write_text("trusted release output")
+            blob = self.real("git", "hash-object", "--no-filters", str(hook), parse=False).strip()
+            entry = {"path": sync.HOOK_PATH, "type": "blob", "mode": "100644", "sha": blob}
+            old = dict(entry, sha="c" * 40)
+
+            def check(*, candidate=pr, files=(entry,), parents=(base,), truncated=False, threads=()):
+                _, writes, _, _ = self.gh([candidate], review=None, threads=threads)
+                fallback = sync.command
+
+                def command(*args, parse=True):
+                    if args[:2] == ("git", "hash-object"):
+                        return self.real(*args, parse=parse)
+                    if args[:2] == ("gh", "api"):
+                        if args[-1] == f"repos/o/r/git/commits/{head}":
+                            return {"parents": [{"sha": sha} for sha in parents]}
+                        if args[-1] == f"repos/o/r/git/trees/{base}?recursive=1":
+                            return {"tree": [old], "truncated": False}
+                        if args[-1] == f"repos/o/r/git/trees/{head}?recursive=1":
+                            return {"tree": files, "truncated": truncated}
+                    return fallback(*args, parse=parse)
+
+                with patch.object(sync, "command", command):
+                    sync.review_status("o/r", True)
+                return [w["state"] for w in writes if "state" in w]
+
+            self.assertEqual(check(), ["success"])
+            self.assertEqual(check(threads=[(sync.CODEX, False)]), ["failure"])
+            for changes in ({"author": {"login": "contributor"}}, {"isCrossRepository": True},
+                            {"headRefName": "feature"}, {"baseRefName": "other"}):
+                self.assertEqual(check(candidate={**pr, **changes}), ["pending"])
+            for files in ([old], [dict(entry, mode="120000")], [dict(entry, mode="100755")],
+                          [entry, dict(entry, path="ops/sync.py")]):
+                self.assertEqual(check(files=files), ["pending"])
+            self.assertEqual(check(parents=["d" * 40]), ["pending"])
+            self.assertEqual(check(truncated=True), ["pending"])
+            hook.unlink()
+            self.assertEqual(check(), ["pending"])
+
     def test_only_prs_touching_the_repos_review_paths_wait_for_codex(self):
         # 2026-12-16: onemore says only sensitive changes need Codex, but every PR waited on it.
         pr = {"number": 7, "headRefOid": "abc", "baseRefName": "main", "author": {"login": sync.AUTO_MERGE_AUTHOR}}
