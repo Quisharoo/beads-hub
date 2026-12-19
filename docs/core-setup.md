@@ -47,6 +47,11 @@ Apple Silicon). The build downloads the pinned core, Beads CLI and Dolt for your
 architecture; without a core pin for it, the image builds the core itself. You
 need no host Go, systemd or Tailscale. Leave host port 28132 free.
 
+The first `up -d` builds the image before starting the container. On an emulated
+machine this can take several minutes. Watch the build output for layer
+downloads and package installs. Container logs become available after the build.
+If you interrupt it, repeat `docker compose up -d` to reuse completed layers.
+
 ```bash
 docker compose up -d
 docker compose up --wait
