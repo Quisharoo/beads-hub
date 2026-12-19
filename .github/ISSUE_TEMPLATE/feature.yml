@@ -1,0 +1,23 @@
+name: Feature request
+description: Something the hub can't do yet that your agents or team need.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you're trying to do
+      description:
+        The job, not the solution. Who does it, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: How you'd know it works
+      description: What you'd see if this were solved.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do instead today
