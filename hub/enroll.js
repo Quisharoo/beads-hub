@@ -164,13 +164,47 @@ export async function renderInstaller(
 }
 
 /**
+ * The SHA-256 of the exact bytes the public listener serves at /install.
+ * Version 4 identity carries it, so self-update runs only the installer the
+ * authenticated hub vouches for, not whatever the public listener returns.
+ *
+ * @param {string} host
+ * @param {'tailscale'|'owner-key'} approval
+ */
+export async function installerDigest(host, approval) {
+  return createHash('sha256')
+    .update(await renderInstaller(host, approval))
+    .digest('hex');
+}
+
+/**
+ * The /install digest an enroll.json serves, for {@link identityRoute}. Both
+ * listeners pin the same bytes.
+ *
+ * @param {unknown} config
+ */
+export function installerPin(config) {
+  const { host } = settings.parse(config);
+  const approval = approvalMode(config);
+  return () => installerDigest(host, approval);
+}
+
+/**
  * @param {Express} app
  * @param {string} directory
  * @param {string} project
  * @param {{name: string, tools: string[]}[]} [spaces] - Custom spaces, which
  * version 3 clients list in bdh health with whether this machine may use them.
+ * @param {() => Promise<string>} [installer] - The /install digest, for
+ * version 4 clients. A hub without enrollment serves no installer to pin.
  */
-export function identityRoute(app, directory, project, spaces = []) {
+export function identityRoute(
+  app,
+  directory,
+  project,
+  spaces = [],
+  installer = undefined
+) {
   app.get('/identity', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const client = await authenticate(
@@ -193,7 +227,7 @@ export function identityRoute(app, directory, project, spaces = []) {
         client.actor,
         project,
         ...client.tools,
-        ...(req.query.versions === '3'
+        ...(['3', '4'].includes(String(req.query.versions))
           ? spaces.map(
               (space) =>
                 'space=' +
@@ -205,10 +239,14 @@ export function identityRoute(app, directory, project, spaces = []) {
             )
           : []),
         // Version 1 clients parse everything after core= as the version.
-        ...(['1', '2', '3'].includes(String(req.query.versions))
+        ...(['1', '2', '3', '4'].includes(String(req.query.versions))
           ? ['core=' + app.locals.coreVersion]
           : []),
-        ...(req.query.versions === '2' || req.query.versions === '3'
+        // Before client=, which every version parses as the last field.
+        ...(req.query.versions === '4' && installer
+          ? ['installer=' + (await installer())]
+          : []),
+        ...(['2', '3', '4'].includes(String(req.query.versions))
           ? ['client=' + (await clientRelease())]
           : [])
       ].join(' ')
@@ -550,7 +588,7 @@ export function enrollment(
     'owner_key_sha256' in parsed ? ownerKey(parsed, now, directory) : undefined;
   const app = createGatewayApp();
   app.locals.coreVersion = privateApp.locals.coreVersion;
-  identityRoute(app, directory, project, custom);
+  identityRoute(app, directory, project, custom, installerPin(config));
   conventionsRoute(app, directory);
   mountCli(app, directory, project);
   for (const space of custom) mountSpaceCli(app, directory, space);
