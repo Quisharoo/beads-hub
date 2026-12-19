@@ -6,7 +6,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { configuredChannels, missingChannelsMessage } from './channels.js';
 import { openHumanGates } from './gates.js';
-import { syncInbox } from './inbox.js';
+import { resolveWithCore, syncInbox } from './inbox.js';
 
 /**
  * @param {object} options
@@ -39,7 +39,16 @@ export async function gateAlerts({
     channels,
     open: await openHumanGates(directory, core, send),
     stateFile: inboxFile,
-    resolve
+    resolve:
+      resolve ??
+      ((id, reason, receipt, outcome) =>
+        resolveWithCore(
+          { directory, core, send },
+          id,
+          reason,
+          receipt,
+          outcome
+        ))
   });
   if (answered) console.info('answered human_gates=%d', answered);
   return opened;

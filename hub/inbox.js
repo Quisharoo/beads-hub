@@ -2,6 +2,7 @@
 // against the configured approvers and decides what the answer means.
 import { execFile } from 'node:child_process';
 import { readFile, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { parseGate, renderGate } from './human-gate.js';
@@ -54,6 +55,138 @@ const notDone =
 const closeWords = { superseded: 'Superseded', wont_do: "Won't do" };
 
 /**
+ * How one transport reads and writes the core. `resolveGate` is the only owner
+ * of what happens to a gate's waiting work; adapters only move bytes.
+ *
+ * @typedef {object} GateTransport
+ * @property {(id:string)=>Promise<string[]>} blocked - Ids the gate blocks.
+ * @property {(ids:string[])=>Promise<{id:string, external:boolean}[]>} followUps
+ * @property {(id:string, reason:string)=>Promise<void>} forceClose
+ * @property {(id:string, line:string, dispatch:boolean)=>Promise<void>} appendNote
+ * @property {(id:string, summary:string)=>Promise<void>} resolve
+ */
+
+const dependents = z.array(
+  z.object({ id: z.string(), dependency_type: z.string() })
+);
+const followUpRow = z.object({
+  id: z.string(),
+  notes: z.string().nullish(),
+  revision: z.string().optional(),
+  metadata: z
+    .object({ inbox_follow_up: z.literal('external').optional() })
+    .nullish()
+});
+
+/** @param {unknown} shown */
+function blockedIds(shown) {
+  const row = /** @type {{dependents?: unknown}|undefined} */ (
+    Array.isArray(shown) ? shown[0] : shown
+  );
+  return dependents
+    .parse(row?.dependents ?? [])
+    .filter((d) => d.dependency_type === 'blocks')
+    .map((d) => d.id);
+}
+
+/** @param {z.output<typeof followUpRow>} row */
+const isExternal = (row) => row.metadata?.inbox_follow_up === 'external';
+
+/**
+ * @param {GateTransport} core
+ * @param {string} id
+ * @param {string} reason
+ * @param {string} [receipt] - Link and time of the observed inbox closure.
+ * @param {Outcome} [outcome] - The answer settles the waiting work.
+ */
+export async function resolveGate(core, id, reason, receipt, outcome) {
+  // The waiting work may have lost its session: hand it to ops-dispatch with the answer.
+  const ids = await core.blocked(id);
+  // Dependency edges omit task metadata. Require the complete routing decision
+  // before making any writes, including when a gate blocks several tasks.
+  const external = new Set();
+  if (ids.length) {
+    const rows = await core.followUps(ids);
+    if (ids.some((b) => !rows.some((row) => row.id === b)))
+      throw new Error('Missing inbox follow-up task. Retry before resolving.');
+    for (const row of rows) if (row.external) external.add(row.id);
+  }
+  // An external owner re-reads the issue at action time. A later comment
+  // can change the decision, so never cache an approval for it.
+  const reference = receipt ?? 'See the linked decision inbox issue.';
+  for (const bead of ids) {
+    const managed = external.has(bead);
+    if (outcome && !managed) {
+      // The gate still blocks it until resolved below, so force the close.
+      // A failure here leaves the gate open for the next run to retry.
+      await core.forceClose(
+        bead,
+        `${closeWords[outcome.close]} by owner decision ${outcome.link} (gate ${id})`
+      );
+      continue;
+    }
+    await core.appendNote(
+      bead,
+      `Inbox ${id}: ${managed ? reference : reason}`,
+      !managed
+    );
+  }
+  const answer = external.size ? reference : reason;
+  const summary =
+    Array.from(answer).length <= 255
+      ? answer
+      : 'Owner replied in the decision inbox. See the linked task notes for the full answer.';
+  await core.resolve(id, summary);
+}
+
+/**
+ * @param {(...args:string[])=>Promise<{stdout:string}>} run
+ * @returns {GateTransport}
+ */
+export function bdhTransport(run) {
+  return {
+    async blocked(id) {
+      const { stdout } = await run(
+        'show',
+        id,
+        '--json',
+        '--include-dependents'
+      );
+      return blockedIds(JSON.parse(stdout));
+    },
+    async followUps(ids) {
+      const { stdout } = await run(
+        'list',
+        '--id',
+        ids.join(','),
+        '--all',
+        '--brief',
+        '--json'
+      );
+      return z
+        .array(followUpRow)
+        .parse(JSON.parse(stdout))
+        .map((row) => ({ id: row.id, external: isExternal(row) }));
+    },
+    async forceClose(id, reason) {
+      await run('close', id, '--force', '--reason', reason);
+    },
+    async appendNote(id, line, dispatch) {
+      await run(
+        'update',
+        id,
+        ...(dispatch ? ['--add-label', 'dispatch'] : []),
+        '--append-notes',
+        line
+      );
+    },
+    async resolve(id, summary) {
+      await run('gate', 'resolve', id, '--reason', summary);
+    }
+  };
+}
+
+/**
  * Resolve a gate through the hub client, as this host's identity.
  *
  * @param {string} id
@@ -62,79 +195,148 @@ const closeWords = { superseded: 'Superseded', wont_do: "Won't do" };
  * @param {string} [receipt] - Link and time of the observed inbox closure.
  * @param {Outcome} [outcome] - The answer settles the waiting work.
  */
-export async function resolveWithBdh(
+export function resolveWithBdh(
   id,
   reason,
   run = (...args) => promisify(execFile)('bdh', args, { timeout: 30000 }),
   receipt,
   outcome
 ) {
-  // The waiting work may have lost its session: hand it to ops-dispatch with the answer.
-  const { stdout } = await run('show', id, '--json', '--include-dependents');
-  const shown = JSON.parse(stdout);
-  const blocked = z
-    .array(z.object({ id: z.string(), dependency_type: z.string() }))
-    .parse((Array.isArray(shown) ? shown[0] : shown).dependents ?? [])
-    .filter((d) => d.dependency_type === 'blocks');
-  // Dependency edges omit task metadata. Require the complete routing decision
-  // before making any writes, including when a gate blocks several tasks.
-  const external = new Set();
-  if (blocked.length) {
-    const ids = blocked.map((b) => b.id);
-    const tasks = await run(
-      'list',
-      '--id',
-      ids.join(','),
-      '--all',
-      '--brief',
-      '--json'
-    );
-    const rows = z
-      .array(
-        z.object({
-          id: z.string(),
-          metadata: z
-            .object({ inbox_follow_up: z.literal('external').optional() })
-            .nullish()
-        })
-      )
-      .parse(JSON.parse(tasks.stdout));
-    if (ids.some((id) => !rows.some((row) => row.id === id)))
-      throw new Error('Missing inbox follow-up task. Retry before resolving.');
-    for (const row of rows)
-      if (row.metadata?.inbox_follow_up === 'external') external.add(row.id);
-  }
-  // An external owner re-reads the issue at action time. A later comment
-  // can change the decision, so never cache an approval for it.
-  const reference = receipt ?? 'See the linked decision inbox issue.';
-  for (const bead of blocked) {
-    const managed = external.has(bead.id);
-    if (outcome && !managed) {
-      // The gate still blocks it until resolved below, so force the close.
-      // A failure here leaves the gate open for the next run to retry.
-      await run(
-        'close',
-        bead.id,
-        '--force',
-        '--reason',
-        `${closeWords[outcome.close]} by owner decision ${outcome.link} (gate ${id})`
+  return resolveGate(bdhTransport(run), id, reason, receipt, outcome);
+}
+
+/**
+ * Talk to the local core HTTP API directly, so a hub host need not enroll
+ * itself as a bdh client.
+ *
+ * @param {object} options
+ * @param {string} options.token - Core gateway bearer token.
+ * @param {string} [options.core] - Core base URL.
+ * @param {typeof fetch} [options.send]
+ * @param {string} [options.actor]
+ * @returns {GateTransport}
+ */
+export function coreTransport({
+  token,
+  core = 'http://127.0.0.1:18131',
+  send = fetch,
+  actor = 'inbox'
+}) {
+  /**
+   * @param {string} method
+   * @param {string} path
+   * @param {object} [body]
+   */
+  async function request(method, path, body) {
+    const reply = await send(core + '/v0/beads' + path, {
+      method,
+      headers: {
+        Authorization: 'Bearer ' + token,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!reply.ok) {
+      throw Object.assign(
+        new Error(`Core returned HTTP ${reply.status} for ${method} ${path}`),
+        { status: reply.status }
       );
-      continue;
     }
-    await run(
-      'update',
-      bead.id,
-      ...(managed ? [] : ['--add-label', 'dispatch']),
-      '--append-notes',
-      `Inbox ${id}: ${managed ? reference : reason}`
-    );
+    return reply.json();
   }
-  const answer = external.size ? reference : reason;
-  const summary =
-    Array.from(answer).length <= 255
-      ? answer
-      : 'Owner replied in the decision inbox. See the linked task notes for the full answer.';
-  await run('gate', 'resolve', id, '--reason', summary);
+  /** @param {string} id */
+  async function show(id) {
+    const raw = await request('GET', `/issues/${encodeURIComponent(id)}`);
+    return followUpRow.parse(Array.isArray(raw) ? raw[0] : raw);
+  }
+  return {
+    async blocked(id) {
+      return blockedIds(
+        await request(
+          'GET',
+          `/issues/${encodeURIComponent(id)}?include_dependents=true`
+        )
+      );
+    },
+    async followUps(ids) {
+      const rows = [];
+      for (const id of ids) {
+        const row = await show(id);
+        rows.push({ id: row.id, external: isExternal(row) });
+      }
+      return rows;
+    },
+    async forceClose(id, reason) {
+      await request('POST', `/issues/${encodeURIComponent(id)}:close`, {
+        actor,
+        force: true,
+        reason
+      });
+    },
+    async appendNote(id, line, dispatch) {
+      // The core has no append, so write against the revision just read and
+      // re-read on conflict: a concurrent note is never overwritten.
+      for (let attempt = 0; ; attempt++) {
+        const row = await show(id);
+        const notes = row.notes ? `${row.notes}\n${line}` : line;
+        try {
+          await request('PATCH', `/issues/${encodeURIComponent(id)}`, {
+            actor,
+            expected_version: row.revision,
+            patch: { ...(dispatch ? { add_labels: ['dispatch'] } : {}), notes }
+          });
+          return;
+        } catch (error) {
+          const status = /** @type {{status?: number}} */ (error).status;
+          if (attempt >= 4 || (status !== 409 && status !== 412)) throw error;
+        }
+      }
+    },
+    async resolve(id, summary) {
+      await request('POST', `/issues/${encodeURIComponent(id)}:close`, {
+        actor,
+        reason: summary
+      });
+    }
+  };
+}
+
+/**
+ * Resolve a gate against the local core without spawning a loopback `bdh`.
+ *
+ * @param {object} options
+ * @param {string} [options.directory] - Hub configuration directory holding gateway-token.
+ * @param {string} [options.token] - Direct bearer token (used when directory is omitted).
+ * @param {string} [options.core] - Core base URL.
+ * @param {typeof fetch} [options.send]
+ * @param {string} [options.actor]
+ * @param {string} id
+ * @param {string} reason
+ * @param {string} [receipt] - Link and time of the observed inbox closure.
+ * @param {Outcome} [outcome] - The answer settles the waiting work.
+ */
+export async function resolveWithCore(
+  { directory, token, ...options },
+  id,
+  reason,
+  receipt,
+  outcome
+) {
+  const bearer =
+    token ??
+    (directory
+      ? (await readFile(join(directory, 'gateway-token'), 'utf8')).trim()
+      : '');
+  if (!bearer) throw new Error('Missing core gateway token for inbox resolve.');
+  return resolveGate(
+    coreTransport({ token: bearer, ...options }),
+    id,
+    reason,
+    receipt,
+    outcome
+  );
 }
 
 /**
