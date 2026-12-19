@@ -8,6 +8,29 @@ listed under [Optional extras](#optional-extras) and can wait.
 Only joining someone else's hub? Skip this page and use the
 [quickstart](quickstart.md).
 
+## Run a local hub
+
+For one machine, use the foreground launcher from the checkout. It binds Dolt,
+core and the CLI gateway to loopback ports 28130–28132. No front door or systemd
+setup is needed. Use Bash 4.3+, Node.js 22.16+, npm, Git, Python 3, jq, OpenSSL
+and the pinned binaries below. On Linux x86_64,
+`bash scripts/contract/fetch.sh "$HOME/dibs-bin"` prepares those binaries with
+curl, patch, sha256sum and Go with toolchain downloads enabled.
+
+```bash
+npm ci --prefix hub --ignore-scripts
+bin="$HOME/dibs-bin"
+bash hub/local.sh "$HOME/dibs-state" "$bin/core/bd" "$bin/bd" "$bin/dolt"
+```
+
+Startup runs an authenticated ready query. In another terminal run
+`"$HOME/dibs-state/client/bdh" ready`. This client has the standard CLI
+operations, including task writes, without cross-holder release. Keep the whole
+state directory private (0700). It contains the database, project, logs and
+credentials. Stop with Ctrl-C and repeat the launcher command with the same
+directory to resume. Keep the checkout and binaries in place for the generated
+wrapper.
+
 ## What you need
 
 | Need                    | Detail                                                                                                                      | Status                                                                                                        |
@@ -15,7 +38,7 @@ Only joining someone else's hub? Skip this page and use the
 | Hub host OS             | Linux with a systemd user manager. `deploy.sh` exits on any other OS.                                                       | Verified (code)                                                                                               |
 | Lingering               | Run `loginctl enable-linger <user>` once. Without it user services stop at logout and do not start at boot.                 | Needed by systemd; the runbook never says so                                                                  |
 | Front door              | Tailscale (the default), or your own reverse proxy with a public DNS name. See [Choose a front door](#choose-a-front-door). | Tailscale verified; proxy verified end to end on a fresh runner (see [Not verified here](#not-verified-here)) |
-| Tools on the hub        | Node.js 22.16+, npm, jq, curl, flock, patch, Go 1.26.5+ with toolchain downloads, git, and `gh` only if you list consumers  | Verified (code)                                                                                               |
+| Tools on the hub        | Node.js 22.16+, npm, jq, curl, flock, sha256sum, tar, git, Go only for source builds, and `gh` only if you list consumers   | Verified (code)                                                                                               |
 | Binaries                | Beads v1.4.0 `bd` and Dolt v2.7.5 `dolt` at `~/services/beads-hub/bin/`. Deploy checks both versions exactly.               | Verified (code)                                                                                               |
 | A checkout of this repo | On `main`, with its `origin` URL equal to `BEADS_RELEASE_ORIGIN`.                                                           | Verified (code)                                                                                               |
 | Memory                  | The units are capped at 1152 MiB together in `hub/units/beads-hub.slice`. See below.                                        | Cap verified; host floor not measured                                                                         |
@@ -24,15 +47,27 @@ Only joining someone else's hub? Skip this page and use the
 **Memory.** The three core services share `MemoryMax=1152M` in
 `beads-hub.slice`: Dolt 768M, core 256M, gateway 128M. Those are ceilings, not
 measured use. Nobody has measured the minimum host RAM. Release preparation
-(`npm ci`, the gateway tests and a Go build of the core) runs in your deploy
-shell, not in the slice, so size the host for that peak too. A host with less
-than 2 GiB is untested here.
+(`npm ci`, the gateway tests and core installation) runs in your deploy shell,
+not in the slice, so size the host for that peak too. A host with less than 2
+GiB is untested here.
 
 **arm64.** The client installer supports arm64 and x86-64 on macOS and glibc
 Linux, with pinned checksums for each. For the hub, the runbook names Linux
-amd64 `bd` and `dolt` downloads. The core is built from source, so it should not
-care about architecture. Nobody has run a hub on arm64 here. Treat it as
-unverified.
+amd64 `bd` and `dolt` downloads. On arm64 the core still builds from source.
+Nobody has run a hub on arm64 here. Treat it as unverified.
+
+**Patched HTTP core.** On Linux x86-64, a checkout with
+`hub/core-linux-amd64.pin` installs the prebuilt core without Go. Deploy
+downloads the raw binary from GitHub Releases, verifies its SHA-256 against that
+reviewed file before execution and checks for `bd version 1.4.0 (hub)`. Keep the
+stock `bin/bd` from step 1 for maintenance. A failed download, stale pin or
+checksum mismatch stops deployment. Never replace the pin with a digest from a
+failed download.
+
+Checkouts without the pin and other architectures build from pinned source with
+the same memory patch. For this path install Go 1.26.5+ with toolchain downloads
+enabled. To choose it explicitly, prefix the deploy command with
+`DIBS_CORE_MODE=source`. See [releasing a core](beads-hub.md#releasing-a-core).
 
 ## Choose a front door
 
@@ -142,9 +177,9 @@ problem with its fix before it changes anything.
    - **Proxy:** point a public DNS name at the host, open 443 and 10000 in its
      firewall, and install Caddy.
    - Install the tools in the table above.
-   - Download the Beads and Dolt release archives named in
-     [Binaries and checksums](#binaries-and-checksums), verify each SHA-256, and
-     put `bd` and `dolt` at `~/services/beads-hub/bin/bd` and
+   - Download the Beads and Dolt release archives and the patched hub core named
+     in [Binaries and checksums](#binaries-and-checksums), verify each SHA-256,
+     and put `bd` and `dolt` at `~/services/beads-hub/bin/bd` and
      `~/services/beads-hub/bin/dolt`.
    - Clone this repository and switch to `main`.
 
@@ -276,9 +311,9 @@ belong to features you can leave unconfigured.
 
 | Host                                                                  | When                                                                                     | Why                                                                                                 | Account?                          | Can it be avoided?                                                                                            |
 | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `github.com`, `release-assets.githubusercontent.com` (release assets) | Hub step 1 (you); every client install (`scripts/install-binary.sh`)                     | Beads and Dolt release archives                                                                     | No                                | Hub: fetch elsewhere, copy the files, check the digests above. Client: no mirror setting.                     |
-| `codeload.github.com`                                                 | Every release preparation (`hub/prepare-core.sh`)                                        | Beads source tarball, checked against a pinned SHA-256                                              | No                                | No setting. An offline hub must serve an identical archive itself (a `curl` shim, per the homelab retest).    |
-| `proxy.golang.org`, `sum.golang.org` (Go toolchain and module proxy)  | Every release preparation, when the core is built                                        | `GOTOOLCHAIN=go1.27.3` downloads that toolchain, then the core's modules                            | No                                | Possibly through your own `GOPROXY` mirror. Untested here.                                                    |
+| `github.com`, `release-assets.githubusercontent.com` (release assets) | Hub step 1, prebuilt core preparation and every client install                           | Beads and Dolt release archives and the patched hub core                                            | No                                | Hub: fetch elsewhere, copy the files, check the digests above. Client: no mirror setting.                     |
+| `codeload.github.com`                                                 | Source builds only (`hub/prepare-core.sh`)                                               | Beads source tarball, checked against a pinned SHA-256                                              | No                                | No setting. An offline hub must serve an identical archive itself (a `curl` shim, per the homelab retest).    |
+| `proxy.golang.org`, `sum.golang.org` (Go toolchain and module proxy)  | Source builds only                                                                       | `GOTOOLCHAIN=go1.27.3` downloads that toolchain, then the core's modules                            | No                                | Possibly through your own `GOPROXY` mirror. Untested here.                                                    |
 | `registry.npmjs.org`                                                  | Every release preparation (`npm ci`)                                                     | Locked gateway dependencies; every `resolved` URL in `hub/package-lock.json` is on this host        | No                                | Possibly through an npm registry mirror. Untested here.                                                       |
 | `api.github.com` (through `gh`)                                       | Deploy, only if `cloud-hook-repos` lists repos; auto-deploy                              | Compares each listed repo's cloud hook with this release's, and auto-deploy opens a PR to update it | Yes: a GitHub login for `gh`      | Yes: leave `cloud-hook-repos` empty and auto-deploy unconfigured. Optional.                                   |
 | `github.com/web-flow.gpg`                                             | Once, when you set up auto-deploy signers                                                | Imports GitHub's commit-signing key (runbook, step 3)                                               | No                                | Yes: auto-deploy is optional; name your own signers instead. Optional.                                        |

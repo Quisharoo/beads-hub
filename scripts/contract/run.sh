@@ -8,24 +8,24 @@
 set -euo pipefail
 core_bin=$1 client_bin=$2 dolt_bin=$3
 here=$(cd "$(dirname "$0")" && pwd)
-dolt_port=28130 core_port=28131 gateway_port=28132
+source "$here/../../hub/local.sh"
+name=ct
 # Core refuses workspaces under macOS /private/var/folders.
 work=$(mktemp -d "$HOME/beads-contract.XXXXXXXX")
-pids=()
-# shellcheck source=stack.sh
-source "$here/stack.sh"
 cleanup() {
   local status=$?
   # The verdict is the checks' status, never the cleanup's (a write race
   # failed a green run).
-  stack_stop "$work"
+  stop_local
   for _ in 1 2 3 4 5; do rm -rf -- "$work" 2>/dev/null && break; sleep 1; done
   exit "$status"
 }
 trap cleanup EXIT
-stack_start "$work" "$core_bin" "$dolt_bin" "$dolt_port" "$core_port" "$gateway_port"
-
-# The native client, as bdh configures it, holding a session lease.
+mkdir -p "$work/config"
+printf '{"require_acceptance": true, "projects": ["repo:*", "personal"]}\n' > "$work/config/policy.json"
+start_local
+core_token=$(< "$work/config/gateway-token")
+machine=$(< "$work/client/token")
 session=$(openssl rand -hex 32)
 # bdh names the actor as the gateway names the lease holder: machine/agent/hash.
 actor=ct/claude/$(printf '%s' "$session" | openssl dgst -sha256 -r | cut -c1-12)
@@ -36,14 +36,9 @@ bd() {
     "$client_bin" "$@"
 }
 bdh_session() {
-  local caller=$1 session_enabled=1
+  local caller=$1
   shift
-  BEADS_DIR=$work/client/.beads BD_BACKUP_ENABLED=0 BD_NO_HOOKS=1 \
-    BEADS_CALLER=claude BEADS_CALLER_SESSION=$caller BEADS_HUB_MACHINE=ct \
-    BEADS_HUB_SESSION_TOKEN=$session_enabled BEADS_HUB_PROJECT=$project BEADS_HUB_TOKEN_FILE=$work/client/token \
-    BEADS_HUB_URL="http://127.0.0.1:$gateway_port" \
-    BEADS_HTTP_TOKEN_COMMAND="127.0.0.1:$gateway_port=cat '$work/client/token' && printf %s \$BEADS_HUB_LEASE" \
-    python3 "$here/../beads-attribution.py" "$client_bin" "$@"
+  BEADS_CALLER=claude BEADS_CALLER_SESSION=$caller "$work/client/bdh" "$@"
 }
 failures=0
 check() {
@@ -101,6 +96,29 @@ refused 'create without a project names the fix' 'exactly one of repo:\*, person
   bd create 'no project' -d probe --acceptance 'closed by the test' -l ops
 id=$(bd create 'work' -d probe --acceptance 'closed by the test' -l ops,repo:contract --json | jq -r .id || true)
 check 'create with acceptance and a project' test -n "$id"
+# Groom appends notes. Keep the claim test's first --notes write independent.
+groom_id=$(bd create 'groom' -d probe --acceptance 'triaged' -l ops,repo:contract --json | jq -er .id)
+check 'create a separate grooming target' test -n "$groom_id"
+bd show "$groom_id" --json | jq '[{before: .[0], changes: {priority: 3, append_notes: "triaged"}}]' > "$work/plan.json"
+check 'groom applies a guarded edit' bdh_session writer groom "$work/plan.json" --apply
+check 'resume verifies without duplicating notes' bdh_session writer groom "$work/plan.json" --apply
+check 'groom preserves project and source' jq -e \
+  '.[0] | .priority == 3 and .notes == "triaged" and .description == "probe" and (.labels | index("repo:contract") != null)' \
+  <<< "$(bd show "$groom_id" --json)"
+# Restart with a missing derived file, keeping the existing database and grants.
+original_project=$project
+stop_local
+rm "$work/config/core-tokens"
+start_local
+check 'same project after restart' test "$project" = "$original_project"
+check 'same gateway credential' test "$core_token" = "$(< "$work/config/gateway-token")"
+check 'same machine credential' test "$machine" = "$(< "$work/client/token")"
+check 'ready still includes the existing task' jq -e --arg id "$id" 'any(.[]; .id == $id)' \
+  <<< "$("$work/client/bdh" ready --json)"
+for port in "$gateway_port" "$core_port"; do
+  status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Bd-Project-Id: $project" "http://127.0.0.1:$port/v0/beads/ready")
+  check "anonymous ready rejected on $port" test "$status" = 401
+done
 check 'wrapper claim' bdh_session holder update "$id" --claim
 refused 'other session cannot unclaim' 'Cannot release' bdh_session other unclaim "$id"
 check 'holder can still heartbeat' bdh_session holder heartbeat "$id"
@@ -173,6 +191,25 @@ refused 'dispatch guard: update add_labels cannot add a dispatch label' 'may not
 refused 'dispatch guard: batchApply update cannot add a dispatch label' 'may not add dispatch' \
   abuse --data '{"items":[{"kind":"update","update":{"target":"'"$target"'","patch":{"labels":["dispatch"]}}}]}' "$g/issues:batchApply"
 mv -f "$work/config/policy.save" "$work/config/policy.json"
+
+# Query core through the gateway without the wrapper's parked-label exclusion.
+# A label alone would still leak open waits to the compact ready view.
+target_ready() {
+  bd ready --limit 0 --json | jq -e --arg id "$target" --argjson expected "$1" \
+    'type == "array" and (any(.[]; .id == $id) == $expected)'
+}
+check 'target is ready before dispatch' target_ready true
+check 'claim before parking' bdh_session holder update "$target" --claim
+claimant=$(bd show "$target" --json | jq -er '.[0].assignee')
+check 'holder atomically parks a wait through the gateway' bdh_session holder update "$target" \
+  --if-status in_progress --if-assignee "$claimant" --status blocked --add-label parked \
+  --assignee "" --metadata '{"verify_pr":"7"}' --append-notes 'waiting for PR'
+check 'parked wait is blocked and unassigned' jq -e \
+  '.[0] | .status == "blocked" and (.assignee // "") == "" and .metadata.verify_pr == "7" and (.labels | index("parked") != null)' \
+  <<< "$(bd show "$target" --json)"
+check 'parked wait is absent from ready' target_ready false
+check 'resume after parking' bd update "$target" --status open --remove-label parked --unset-metadata verify_pr
+check 'resumed work returns to ready' target_ready true
 
 if ((failures)); then
   echo "$failures contract check(s) failed. Logs:" >&2

@@ -61,15 +61,16 @@ dependencies from `hub/package-lock.json`.
    [Dolt v2.7.5](https://github.com/dolthub/dolt/releases/tag/v2.7.5) binaries
    at `~/services/beads-hub/bin/bd` and `~/services/beads-hub/bin/dolt`. Verify
    the upstream checksums. Confirm Node.js 22.16+ (24 LTS recommended), npm, jq,
-   curl, flock, patch, Go 1.26.5+ with toolchain downloads enabled (the core
-   build uses go1.27.3) and the systemd user manager are available. Release
-   preparation installs the locked hub dependencies, runs the gateway tests, and
-   builds the HTTP core from the checksum-pinned Beads v1.4.0 source
-   (`hub/prepare-core.sh`), with one patch, `hub/core-memory-author.patch`. The
-   core units run `current/core/bd` and use the same workspace, host allowlist
-   and gateway token registry; the stock `bin/bd` handles workspace
-   initialization and administrative commands. Before checking the pinned Dolt
-   version, it disables update notices in the hub’s isolated Dolt config under
+   curl, flock, git, tar, sha256sum and the systemd user manager are available.
+   Release preparation installs the locked hub dependencies, runs the gateway
+   tests and installs the patched HTTP core. Linux amd64 releases with a
+   reviewed binary pin need no Go. For unpinned checkouts or an explicit
+   [source build](core-setup.md#what-you-need), install Go 1.26.5+ with
+   toolchain downloads enabled (the build uses go1.27.3). The core units run
+   `current/core/bd` and use the same workspace, host allowlist and gateway
+   token registry; the stock `bin/bd` handles workspace initialization and
+   administrative commands. Before checking the pinned Dolt version, it disables
+   update notices in the hub’s isolated Dolt config under
    `~/.local/state/beads-hub/dolt-config`.
 2. Create `~/.config/beads-hub` mode 0700 on the hub host. Copy the structure of
    [deploy.env.example](../hub/deploy.env.example) to an operator-owned, mode
@@ -283,6 +284,23 @@ body takes more than 10 seconds. The rate limit is 240 requests per client and
 relies on Tailscale Serve/Funnel replacing `X-Forwarded-For` with the source IP,
 so keep direct access to the loopback listener restricted to trusted code on the
 host.
+
+## Releasing a core
+
+1. Keep the source commit, archive checksum, toolchain and build flags in
+   `hub/prepare-core.sh`. The release tag hashes this recipe and
+   `hub/core-memory-author.patch`. When changing either, remove the old
+   `hub/core-linux-amd64.pin` in the same PR. Deploys of this interim revision
+   require Go.
+2. Run **Release hub core** on main. The workflow builds Linux amd64 from
+   scratch, checks the hub version and runs the real gateway contract, including
+   authenticated memory authorship, before creating a GitHub release. The asset
+   must be publicly readable for anonymous installs.
+3. Review the run summary and submit its SHA-256 and URL line as
+   `hub/core-linux-amd64.pin`. The contract job downloads through the deploy
+   installer and compares the bytes to the source build before running the
+   gateway tests. Verify release preparation on Linux amd64 without Go after the
+   pin lands.
 
 ## Upgrading an existing hub
 
@@ -1018,6 +1036,22 @@ webhook. `telegram` and `matrix` can send these notices, using their files from
 unknown or not configured is logged and skipped, and the other targets still
 run.
 
+**Telegram-only bots.** Dibs cannot automatically wake a bot without a webhook.
+The Telegram notice goes to you. A second bot cannot rely on seeing messages
+from the hub's bot. The [proxy profile](#without-tailscale) also keeps
+`/tools/*` private, so an agent key alone cannot claim or close beads through
+that proxy.
+
+For a chat-only workflow, open [ChatGPT or Claude](#chatgpt-and-claude) with an
+OAuth MCP connection to the bead's space and permission to read, claim and close
+work. Copy the bead ID from the notice into the chat and ask:
+
+> Read bead `<id>` and claim it before starting. If the claim fails, stop. Once
+> the acceptance criteria are met, close it with a summary of the result.
+
+For automatic wake-ups, use the `url` target above with a webhook receiver that
+can run [an enrolled agent](quickstart.md) with write access.
+
 Without `handoff-wake.json` the timer logs once per run and sends nothing. Check
 `journalctl --user -u beads-hub-handoff-wake`.
 
@@ -1080,6 +1114,34 @@ elsewhere, such as a checkout of that repository. A key in `watch.json` wins
 over the same key in `ops.json`, and the sync says so on stderr until you remove
 the duplicate. `watch.json` rejects any other key, naming it. Start from
 `ops/watch.json.example`, and keep the real values out of this repository.
+
+## Wake CI sync from GitHub
+
+By default the ten-minute timer still checks CI. To switch just CI to webhooks,
+leave the timer running for PRs, deploy lag, dispatch waits and other sources.
+
+1. Store a dedicated random GitHub webhook secret in
+   `~/.config/beads-hub/workflow-webhook.secret` (mode 0600). Install
+   `hub/units/beads-hub-workflow-webhook.service` in `~/.config/systemd/user/`,
+   run `systemctl --user daemon-reload` and
+   `systemctl --user enable --now beads-hub-workflow-webhook.service`.
+2. Route only HTTPS POST `/workflow-run` through an operator-managed proxy to
+   `127.0.0.1:18139/workflow-run`. Limit bodies to 1 MiB and preserve the raw
+   body and GitHub headers. On the watched repository configure a JSON webhook
+   for Workflow runs with the matching secret.
+3. Check a signed ping (204) and a watched main completion (202). Confirm the
+   scan in `journalctl --user -u beads-hub-workflow-webhook` before setting
+   `"workflow_webhook": true` in `ops.json`. Check that repeated failures share
+   one external reference and the next passing job closes the open, unclaimed
+   bead with its run URL. Claimed work receives evidence for its holder.
+
+The receiver coalesces deliveries and runs `sync.py --ci-only --apply` under the
+timer's lock. Each scan reads the latest completed runs from GitHub. Failures
+retry after a minute. Restart the service after receiver updates or secret
+rotation. Startup also reconciles missed deliveries. The timer heartbeat covers
+only the timer. Redeliver missed events or restart the receiver to catch up. To
+roll back, remove `workflow_webhook` from `ops.json` before disabling the
+receiver and removing the proxy route and repository webhook.
 
 ## When ops-sync itself fails
 

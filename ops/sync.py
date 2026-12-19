@@ -25,6 +25,8 @@ import tempfile
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from dispatch import PARK, PARKED, UNPARK, waiting
+
 HOME = Path.home()
 SENTRY = "https://sentry.io/api/0"
 BETTER = "https://uptime.betterstack.com/api/v6"
@@ -242,10 +244,15 @@ def betterstack(existing):
                           "Better Stack reports the incident resolved.", (incident["id"], details))
 
 
+def workflow_file(workflow, modes):
+    mode = modes.get(workflow)
+    return mode["file"] if mode else workflow + ".yml"
+
+
 def latest_run(workflow):
     mode = WORKFLOW_MODES.get(workflow)
     runs = command("gh", "run", "list", "-R", REPO, "-b", "main", "-w",
-                   mode["file"] if mode else workflow + ".yml",
+                   workflow_file(workflow, WORKFLOW_MODES),
                    "-s", "completed", "-L", "40" if mode else "6", "--json",
                    "databaseId,headSha,conclusion,createdAt,updatedAt,url,attempt,displayTitle,event")
     return next((run for run in runs if run["conclusion"] in FAILURES | {"success"}
@@ -573,7 +580,14 @@ def review_blockers(repo, number, head, base="main", apply=False):
     states = [json.loads(match) for page in comments for comment in page
               if (comment.get("user") or {}).get("login", "").startswith(CODEX)
               for match in re.findall(r"codex-review-state:v1 (\{.*?\}) -->", comment.get("body") or "")]
+    receipts = [prefix for page in comments for comment in page
+                if (comment.get("user") or {}).get("login", "").startswith(CODEX)
+                for prefix in CLEAN_RECEIPT.findall(comment.get("body") or "")]
     review = (states[-1].get("code_review") or {}) if states else {}
+    # A requested re-review answers with a clean receipt and no state marker,
+    # so a clean receipt naming the head is a finished review of the head.
+    if any(head.startswith(prefix) for prefix in receipts):
+        review = {"status": "completed", "commit_sha": head}
     if review.get("status") != "completed":
         return ["Codex review has not finished. The owner can request it manually."]
     reviewed = review.get("commit_sha")
@@ -583,9 +597,7 @@ def review_blockers(repo, number, head, base="main", apply=False):
         before = pr_diff(repo, base, reviewed) if reviewed else None
         if before is None or before != pr_diff(repo, base, head):
             return [STALE_REVIEW]
-    clean = any(reviewed.startswith(prefix) for page in comments for comment in page
-                if (comment.get("user") or {}).get("login", "").startswith(CODEX)
-                for prefix in CLEAN_RECEIPT.findall(comment.get("body") or ""))
+    clean = any(reviewed.startswith(prefix) for prefix in receipts)
     return thread_blockers(repo, number, settled=reviewed if clean else None, apply=apply)
 
 
@@ -950,7 +962,7 @@ def reconcile(item, existing, apply):
                 if (current.get("metadata") or {}) != meta or current.get("external_ref") != bead.get("external_ref"):
                     return
                 bead = current
-        if bead["status"] != "open" or bead.get("assignee"):
+        if not managed(bead) or bead.get("assignee"):
             print(f"{bead['id']}: cleared; leave blocked or held work alone")
             return
         print(f"close {bead['id']}: {ref} ({state})")
@@ -958,11 +970,12 @@ def reconcile(item, existing, apply):
             command("bdh", "close", bead["id"], "--if-revision", str(bead["revision"]), "--reason",
                     safe(f"ops-sync: {state}. {details.split(chr(10), 1)[0]}", 255), "--json")
         return
-    if (bead and meta.get("awaiting_source") and not meta.get("recovery") and state in {"failed", "stuck"}
-            and bead["status"] == "open" and not bead.get("assignee")):
+    if (bead and meta.get("awaiting_source") and state in {"failed", "stuck"}
+            and not waiting(meta, exclude="awaiting_source")
+            and managed(bead) and not bead.get("assignee")):
         if apply:
             command("bdh", "update", bead["id"], "--if-revision", str(bead["revision"]),
-                    "--unset-metadata", "awaiting_source", "--append-notes",
+                    *UNPARK, "--unset-metadata", "awaiting_source", "--append-notes",
                     f"Source still {state}. {details}", "--json")
         return
     if noted and not (monitor and bead["status"] == "closed"):
@@ -1055,27 +1068,31 @@ def source_index(rows):
     return existing, conflicts
 
 
-# Dispatch parks a bead (waiting on a PR, a run, the next source observation or
-# recovery) by metadata while it stays open. The label lets `bdh ready` leave it
-# out. ops-sync alone owns the label, derived from metadata on every run.
-PARK_KEYS = ("pr", "verify_pr", "dispatch_run", "awaiting_source", "recovery")
-PARKED = "parked"
+def managed(row):
+    """Accept legacy open waits and dispatch-owned blocks only."""
+    return (row.get("status") == "open" or
+            (row.get("status") == "blocked" and PARKED in (row.get("labels") or [])))
 
 
 def park_label(row, apply):
-    """Keep the parked label equal to whether the bead's metadata parks it."""
-    if row.get("status") == "closed" or row.get("issue_type") == "gate":
+    """Migrate open waits and restore work after an operator clears metadata."""
+    if not managed(row) or row.get("assignee") or row.get("issue_type") == "gate":
         return
     meta = row.get("metadata") or {}
-    parked = isinstance(meta, dict) and any(meta.get(k) not in (None, "", False) for k in PARK_KEYS)
-    labelled = PARKED in (row.get("labels") or [])
-    if parked == labelled:
+    if not isinstance(meta, dict):
         return
+    parked = waiting(meta)
+    if parked == (row["status"] == "blocked") and parked == (PARKED in (row.get("labels") or [])):
+        return
+    if apply and row.get("revision") in (None, ""):
+        current = command("bdh", "show", row["id"], "--json")[0]
+        if current.get("id") != row["id"] or current.get("revision") in (None, ""):
+            raise ValueError("Missing matching revision for parking")
+        return park_label(current, apply)
     print(f"{'park' if parked else 'unpark'} {row['id']}")
     if apply:
-        # Listings carry no revision. A label write is idempotent and the next
-        # run re-derives it, so a race only delays the label by one run.
-        command("bdh", "update", row["id"], "--add-label" if parked else "--remove-label", PARKED, "--json")
+        command("bdh", "update", row["id"], "--if-revision", str(row["revision"]),
+                *(PARK if parked else UNPARK), "--json")
 
 
 RECOVERY = "dispatch-recovery:"
@@ -1097,13 +1114,13 @@ def close_orphan_recovery(row, by_id, apply):
 
 def resume_wait(row, repos, apply):
     """Close merge-only waits or wake dispatch for verification and repair."""
-    if row.get("status") != "open" or row.get("assignee") not in (None, "") or row.get("issue_type") == "gate":
+    if not managed(row) or row.get("assignee") not in (None, "") or row.get("issue_type") == "gate":
         return
     ident = row.get("id")
     if not isinstance(ident, str) or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", ident):
         return
     meta = row.get("metadata") or {}
-    if not isinstance(meta, dict) or meta.get("recovery") is not None:
+    if not isinstance(meta, dict) or meta.get("recovery") is not None or meta.get("awaiting_source"):
         return
     keys = [k for k in ("dispatch_run", "verify_pr", "pr") if meta.get(k) is not None]
     if len(keys) != 1:
@@ -1167,24 +1184,49 @@ def resume_wait(row, repos, apply):
     print(row["id"], evidence)
     if apply:
         command("bdh", "update", row["id"], "--if-revision", str(row["revision"]),
-                "--unset-metadata", key, *progress, "--set-metadata", "dispatch_owner=supervisor",
+                "--unset-metadata", key, *UNPARK, *progress, "--set-metadata", "dispatch_owner=supervisor",
                 "--add-label", "dispatch", "--append-notes", evidence,
                 parse=False)
+
+
+def collect_sources(sources, existing, conflicts, apply):
+    errors = 0
+    for name, collect in sources:
+        try:
+            records = list(collect())
+            for item in records:
+                if item[0] not in conflicts:
+                    reconcile(item, existing, apply)
+            print(f"{name}: checked {len(records)} actionable or tracked observations")
+        except Exception as error:
+            errors += 1
+            print(f"{name}: {type(error).__name__}: {error}", file=sys.stderr)
+    return errors
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--ci-only", action="store_true", help="reconcile watched main workflows only")
     args = parser.parse_args()
     if not CONFIG.exists():
         print(f"ops-sync is not configured: write {CONFIG} (see ops/ops.json.example)", file=sys.stderr)
-        return 0
+        return int(args.ci_only)
     config = load_config()
     configure(config)
     with Path(os.environ.get("OPS_SYNC_LOCK") or Path(__file__).with_name("sync.lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A webhook may overlap the timer. Read the source index only after the other writer finishes.
+        wait = args.ci_only or config.get("workflow_webhook") is True
+        fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         rows = command("bdh", "list", "--all", "--limit", "0", "--json")
         existing, conflicts = source_index(rows)
+        ci_sources = [(workflow, lambda workflow=workflow: github(workflow, existing))
+                      for workflow in WORKFLOWS]
+        if args.ci_only:
+            # No PR automation or full-sync heartbeat on webhook deliveries.
+            return bool(collect_sources(ci_sources, existing, conflicts, args.apply))
+        if config.get("workflow_webhook") is True:
+            ci_sources = []
         errors = len(conflicts)
         for row in rows:
             try:
@@ -1199,8 +1241,8 @@ def main():
             except Exception as error:
                 errors += 1
                 print(f"Recovery {row['id']}: {error}", file=sys.stderr)
-        # After resume_wait, from a fresh listing of unclosed work, so its writes count.
-        for row in command("bdh", "list", "--limit", "0", "--json"):
+        # After resume_wait, from a fresh listing, so its writes count.
+        for row in command("bdh", "list", "--all", "--limit", "0", "--json"):
             try:
                 park_label(row, args.apply)
             except Exception as error:
@@ -1208,27 +1250,17 @@ def main():
                 print(f"Park label {row['id']}: {error}", file=sys.stderr)
         for key in sorted(conflicts):
             print(f"Multiple active records for {key}, skipping only this condition", file=sys.stderr)
-        for name, collect in [("Host health", lambda: host_health(config.get("host_health"), existing, datetime.now(timezone.utc))),
+        errors += collect_sources([("Host health", lambda: host_health(config.get("host_health"), existing, datetime.now(timezone.utc))),
                               ("Hub deploy", lambda: hub_deploy_lag(existing, datetime.now(timezone.utc))),
                               ("Sentry", lambda: sentry(existing)),
                               ("Better Stack", lambda: betterstack(existing)),
-                              *((workflow, lambda workflow=workflow: github(workflow, existing))
-                                for workflow in WORKFLOWS),
+                              *ci_sources,
                               ("TestFlight", lambda: testflight(existing)),
                               ("Xcode Cloud", lambda: xcode_cloud(existing)),
                               *((f"{repo} PRs", lambda repo=repo: pulls(repo, existing, by_id))
                                 for repo in PR_REPOS),
                               *((f"{repo} late pushes", lambda repo=repo: late_pushes(repo, existing))
-                                for repo in PR_REPOS)]:
-            try:
-                records = list(collect())
-                for item in records:
-                    if item[0] not in conflicts:
-                        reconcile(item, existing, args.apply)
-                print(f"{name}: checked {len(records)} actionable or tracked observations")
-            except Exception as error:
-                errors += 1
-                print(f"{name}: {type(error).__name__}: {error}", file=sys.stderr)
+                                for repo in PR_REPOS)], existing, conflicts, args.apply)
         for repo in REVIEWED_REPOS:
             try:
                 review_status(repo, args.apply)

@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import dispatch
+from fake_commands import Hub
 
 
 class PublicationSubject(unittest.TestCase):
@@ -49,21 +50,17 @@ class Publication(unittest.TestCase):
         home = Path(temp.name)
         self.root = home / "checkout"
         self.origin = home / "origin.git"
-        self.request = home / "request"
         env = dict(
             HOME=str(home),
-            PATH=f"{home}:{os.environ['PATH']}",
+            PATH=os.environ["PATH"],
             GIT_CONFIG_NOSYSTEM="1",
             GIT_ALLOW_PROTOCOL="file",
         )
         environment = patch.dict(os.environ, env, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
-        gh = home / "gh"
-        gh.write_text(
-            '#!/bin/sh\nif [ "$1" = api ]; then echo "[]"; exit 0; fi\nprintf "%s\\n" "$@" > "$HOME/request"\necho https://github.com/org/app/pull/42\n'
-        )
-        gh.chmod(0o755)
+        self.hub = Hub()
+        self.enterContext(self.hub.dispatch(dispatch, real_git=True))
         dispatch.call("git", "init", "-q", "--bare", str(self.origin))
         dispatch.call("git", "init", "-q", str(self.root))
         self.git("config", "user.name", "Test")
@@ -86,13 +83,13 @@ class Publication(unittest.TestCase):
                 self.git("switch", "-q", "--detach", self.sha)
                 (self.root / "example.txt").write_text(label + "\n")
                 dispatch.publish(row, "org/app", self.root, self.sha, self.report)
-                self.assertEqual(self.request.read_text().splitlines()[-3:],
-                                 ["--draft", "--label", dispatch.EXTERNAL_LABEL])
+                self.assertEqual(self.hub.matching("gh", "pr", "create")[-1][1:][-3:],
+                                 ("--draft", "--label", dispatch.EXTERNAL_LABEL))
 
     def test_external_reference_without_source_label_still_opens_draft(self):
         row = dict(self.row, labels=["dispatch"], external_ref="betterstack:monitor:8:recurrence:2")
         dispatch.publish(row, "org/app", self.root, self.sha, self.report)
-        self.assertIn("--draft", self.request.read_text().splitlines())
+        self.assertIn("--draft", self.hub.matching("gh", "pr", "create")[-1][1:])
 
     def test_worker_scratch_does_not_block_publication(self):
         # hub-v5lr: a finished fix stopped on "Unreported changes" from the worker's .build/ scripts.
@@ -108,7 +105,7 @@ class Publication(unittest.TestCase):
     def test_internal_source_opens_ready_pr(self):
         row = dict(self.row, labels=["ci", "github-actions", "dispatch"])
         dispatch.publish(row, "org/app", self.root, self.sha, self.report)
-        self.assertNotIn("--draft", self.request.read_text().splitlines())
+        self.assertNotIn("--draft", self.hub.matching("gh", "pr", "create")[-1][1:])
 
     def test_pushes_commit_and_opens_pr(self):
         number = dispatch.publish(self.row, "org/app", self.root, self.sha, self.report)
@@ -121,9 +118,9 @@ class Publication(unittest.TestCase):
         self.assertEqual(pushed, self.git("rev-parse", "HEAD"))
         self.assertEqual(self.git("show", "HEAD:example.txt"), "new content")
         self.assertEqual(
-            self.request.read_text().splitlines(),
-            ["pr", "create", "-R", "org/app", "--head", branch, "--title", subject,
-             "--body", self.report["summary"]],
+            self.hub.matching("gh", "pr", "create")[-1][1:],
+            ("pr", "create", "-R", "org/app", "--head", branch, "--title", subject,
+             "--body", self.report["summary"]),
         )
 
     def test_rejected_commit_preserves_staged_work_without_publishing(self):
@@ -138,7 +135,7 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.git("show", ":example.txt"), "new content")
         self.assertEqual(self.git("status", "--porcelain"), "A  example.txt")
         self.assertEqual(dispatch.call("git", "for-each-ref", cwd=self.origin), "")
-        self.assertFalse(self.request.exists())
+        self.assertFalse(self.hub.matching("gh", "pr", "create"))
 
 
 class ConflictingRepair(unittest.TestCase):
@@ -150,13 +147,12 @@ class ConflictingRepair(unittest.TestCase):
         home = Path(temp.name)
         self.root = home / "checkout"
         self.origin = home / "origin.git"
-        environment = patch.dict(os.environ, dict(HOME=str(home), PATH=f"{home}:{os.environ['PATH']}",
+        environment = patch.dict(os.environ, dict(HOME=str(home), PATH=os.environ["PATH"],
                                                   GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file"), clear=True)
         environment.start()
         self.addCleanup(environment.stop)
-        gh = home / "gh"
-        gh.write_text('#!/bin/sh\ncase "$2" in view) echo CONFLICTING;; list) echo "[]";; *) echo https://github.com/org/app/pull/42;; esac\n')
-        gh.chmod(0o755)
+        self.hub = Hub(views={"42": "CONFLICTING"})
+        self.enterContext(self.hub.dispatch(dispatch, real_git=True))
         dispatch.call("git", "init", "-q", "--bare", str(self.origin))
         dispatch.call("git", "init", "-q", "-b", "main", str(self.root))
         for key, value in (("user.name", "Test"), ("user.email", "test@example.com")):
@@ -177,9 +173,6 @@ class ConflictingRepair(unittest.TestCase):
         self.git("commit", "-q", "-am", "chore: pr change")
         self.sha = self.git("rev-parse", "HEAD")
         self.row = dict(id="hub-43", title="Fix the helper.")
-        previous = patch.object(dispatch, "previous_publication", return_value=None)
-        previous.start()
-        self.addCleanup(previous.stop)
 
     def git(self, *args):
         return dispatch.call("git", *args, cwd=self.root)

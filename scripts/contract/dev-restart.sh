@@ -11,8 +11,9 @@ export BEADS_DEV_CORE=$1 BEADS_DEV_CLIENT=$2 BEADS_DEV_DOLT=$3 BEADS_DEV_PORT=28
 export BEADS_DEV_DIR
 BEADS_DEV_DIR=$(mktemp -d "$HOME/beads-dev-contract.XXXXXXXX")
 dev=
-# shellcheck source=stack.sh
-source "$here/stack.sh"
+port_free() {
+  ! (echo > "/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
 cleanup() {
   local status=$?
   [[ -n $dev ]] && kill "$dev" 2>/dev/null && wait "$dev" 2>/dev/null

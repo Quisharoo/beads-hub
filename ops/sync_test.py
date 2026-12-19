@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
+from fake_commands import Hub
+
 spec = importlib.util.spec_from_file_location("sync", Path(__file__).with_name("sync.py"))
 sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
@@ -30,26 +32,6 @@ def pr(**changes):
 
 def check(name, conclusion, status="COMPLETED"):
     return {"name": name, "status": status, "conclusion": conclusion}
-
-
-class Hub:
-    """Records bdh writes; answers reads from the beads it holds."""
-
-    def __init__(self, beads=(), prs=(), views=None):
-        self.beads = {bead["id"]: bead for bead in beads}
-        self.prs, self.views, self.writes = list(prs), views or {}, []
-
-    def __call__(self, *args, parse=True):
-        if args[:2] == ("bdh", "show"):
-            return [self.beads[args[2]]]
-        if args[:3] == ("gh", "pr", "list"):
-            return self.prs
-        if args[:3] == ("gh", "pr", "view"):
-            return self.views[args[3]]
-        if args[:2] == ("gh", "api"):
-            return [] if "rules" in args[2] else {"contexts": sorted(REQUIRED)}
-        self.writes.append(args[:3])
-        return {"id": "hub-new"}
 
 
 class HubDeployLag(unittest.TestCase):
@@ -299,22 +281,13 @@ class Pulls(unittest.TestCase):
              "detailsUrl": "https://github.com/o/r/actions/runs/5/job/66"},
             {"context": "codex-review", "state": "FAILURE"}])])
 
-        def command(*args, parse=True):
-            path = args[2] if len(args) > 2 else ""
-            if args[2:3] == ("--allow-escape-sequences",) and args[3].endswith("/jobs/66/logs"):
-                return log
-            if args[2] == "--allow-escape-sequences" and args[3].endswith("/jobs/66/logs"):
-                return log
-            if path == "repos/o/r/check-runs/66/annotations?per_page=50":
-                return [{"annotation_level": "failure", "message": "Process completed with exit code 1."}]
-            if path == "graphql":
-                return {"data": {"repository": {"pullRequest": {"reviewThreads": {
-                    "pageInfo": {"hasNextPage": False}, "nodes": [thread]}}}}}
-            if path.startswith("repos/o/r/rules") or path.endswith("required_status_checks"):
-                return [] if "rules" in path else {"contexts": ["validation", "codex-review"]}
-            return hub(*args, parse=parse)
-
-        sync.command = command
+        hub.required = ("validation", "codex-review")
+        hub.reply("gh", "api", "repos/o/r/actions/jobs/66/logs", value=log)
+        hub.reply("gh", "api", "repos/o/r/check-runs/66/annotations?per_page=50",
+                  value=[{"annotation_level": "failure", "message": "Process completed with exit code 1."}])
+        hub.reply("gh", "api", "graphql", value={"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False}, "nodes": [thread]}}}}})
+        sync.command = hub
         (_, _, state, details, *_), = sync.pulls("o/r", {})
         self.assertEqual(state, "stuck")
         self.assertIn("> validation log 1: [warn] docs/decisions/0001-unattended-landing.md", details)
@@ -338,19 +311,9 @@ class Pulls(unittest.TestCase):
             {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
              "detailsUrl": "https://github.com/o/r/actions/runs/5/job/88"}])])
 
-        def command(*args, parse=True):
-            path = args[2] if len(args) > 2 else ""
-            if args[2:3] == ("--allow-escape-sequences",):
-                job = args[3].rsplit("/jobs/", 1)[1].split("/")[0]
-                self.assertNotEqual(job, "88", "a passing job is not evidence")
-                return logs[job]
-            if path.endswith("/annotations?per_page=50"):
-                return []
-            if path.startswith("repos/o/r/rules") or path.endswith("required_status_checks"):
-                return [] if "rules" in path else {"contexts": ["validation"]}
-            return hub(*args, parse=parse)
-
-        sync.command = command
+        for job, log in logs.items():
+            hub.reply("gh", "api", f"repos/o/r/actions/jobs/{job}/logs", value=log)
+        sync.command = hub
         (_, _, state, details, *_), = sync.pulls("o/r", {})
         self.assertEqual(state, "stuck")
         self.assertIn("> host-checks log 1: \u2716 agent docs name repo paths that exist", details)
@@ -638,6 +601,20 @@ class AutoMerge(unittest.TestCase):
         seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=changed)
         sync.review_status("o/r", False)
         self.assertEqual(writes, [], "a dry run asked")
+
+    def test_a_clean_receipt_for_the_head_finishes_a_requested_re_review(self):
+        # hub-xq6cw: Codex answers ops-sync's request with a receipt and no state
+        # marker, so the state still names the first head. dibs#253 stayed pending.
+        pr = {"number": 7, "headRefOid": "bbbbbbbbbb22", "baseRefName": "main",
+              "author": {"login": sync.AUTO_MERGE_AUTHOR}}
+        changed = {"aaaaaaaaaa11": self.patch("a.js", "+one"), "bbbbbbbbbb22": self.patch("a.js", "+two")}
+        for receipts, state in [(["bbbbbbbbbb"], "success"),     # receipt names the head (10 chars)
+                                (["aaaaaaaaaa"], "pending"),     # only the earlier head was cleared
+                                ([], "pending")]:
+            _, writes, _, _ = self.gh([pr], reviewed="aaaaaaaaaa11", diffs=changed,
+                                      receipts=receipts, asked=("bbbbbbbbbb22",))
+            sync.review_status("o/r", True)
+            self.assertEqual([w["state"] for w in writes if "state" in w], [state], receipts)
 
     def test_only_prs_touching_the_repos_review_paths_wait_for_codex(self):
         # 2026-12-16: onemore says only sensitive changes need Codex, but every PR waited on it.
@@ -1051,24 +1028,40 @@ class Heartbeat(unittest.TestCase):
 
 
 class ParkLabel(unittest.TestCase):
+    def test_recovery_clear_refreshes_before_reopening(self):
+        row = dict(id="hub-1", status="blocked", labels=["parked"], metadata={})
+        for change in (dict(assignee="other"), dict(metadata=dict(recovery="hold")), {}):
+            with self.subTest(change=change), patch.object(sync, "command") as command:
+                command.return_value = [dict(row, revision=17, **change)]
+                sync.park_label(row, True)
+                if change:
+                    command.assert_called_once_with("bdh", "show", "hub-1", "--json")
+                else:
+                    command.assert_called_with("bdh", "update", "hub-1", "--if-revision", "17",
+                                               "--status", "open", "--remove-label", "parked", "--json")
+
     def test_label_follows_park_metadata(self):
         cases = [
-            (dict(metadata=dict(verify_pr="7"), labels=[]), ["--add-label", "parked"]),
-            (dict(metadata=dict(awaiting_source=True), labels=["ops"]), ["--add-label", "parked"]),
-            (dict(metadata={}, labels=["parked"]), ["--remove-label", "parked"]),
-            (dict(metadata=dict(recovery=None), labels=["parked"]), ["--remove-label", "parked"]),
-            (dict(metadata=dict(pr="3"), labels=["parked"]), None),
+            (dict(metadata=dict(verify_pr="7"), labels=[]), ["--status", "blocked", "--add-label", "parked"]),
+            (dict(metadata=dict(awaiting_source=True), labels=["ops"]), ["--status", "blocked", "--add-label", "parked"]),
+            (dict(metadata={}, labels=["parked"]), ["--status", "open", "--remove-label", "parked"]),
+            (dict(metadata=dict(recovery=None), labels=["parked"]), ["--status", "open", "--remove-label", "parked"]),
+            (dict(metadata=dict(pr="3"), labels=["parked"]), ["--status", "blocked", "--add-label", "parked"]),
+            (dict(status="blocked", metadata=dict(pr="3"), labels=["parked"]), None),
+            (dict(status="blocked", metadata={}, labels=["parked"]), ["--status", "open", "--remove-label", "parked"]),
+            (dict(status="blocked", metadata=dict(pr="3"), labels=[]), None),
+            (dict(status="open", assignee="other", metadata=dict(pr="3")), None),
             (dict(metadata={}, labels=[]), None),
             (dict(metadata=dict(pr="3"), labels=[], status="closed"), None),
             (dict(metadata=dict(pr="3"), labels=[], issue_type="gate"), None),
         ]
         for extra, expected in cases:
             with self.subTest(extra=extra), patch.object(sync, "command") as command:
-                sync.park_label(dict(dict(id="hub-1", status="open"), **extra), True)
+                sync.park_label(dict(dict(id="hub-1", status="open", revision=3), **extra), True)
                 if expected is None:
                     command.assert_not_called()
                 else:
-                    command.assert_called_once_with("bdh", "update", "hub-1", *expected, "--json")
+                    command.assert_called_once_with("bdh", "update", "hub-1", "--if-revision", "3", *expected, "--json")
 
     def test_dry_run_writes_nothing(self):
         with patch.object(sync, "command") as command:

@@ -1,3 +1,4 @@
+import io
 import os
 import select
 import subprocess
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 import dispatch as d
 import sync
+from fake_commands import Hub
 
 
 def task(**meta):
@@ -41,6 +43,95 @@ def checked_pr(**changes):
     )
 
 
+class DryRun(unittest.TestCase):
+    def test_worker_timeout_cleans_up_without_recording_attempt(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(d, "LOG", Path(temp)),
+            patch.object(d, "board", return_value=[task()]) as board,
+            patch.object(d, "merged_prs_naming", return_value=[]),
+            patch.object(d, "checkout", return_value=(Path(temp), "abc")) as checkout,
+            patch.object(d, "install_dependencies") as install,
+            patch.object(d, "work", side_effect=subprocess.TimeoutExpired("worker", 1)),
+            patch.object(d, "call") as command,
+        ):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                d.dry_run("hub-43", "org/app", "beads-hub")
+            board.assert_called_once_with("show", "hub-43")
+            self.assertNotEqual(checkout.call_args.args[1], "hub-43")
+            install.assert_called_once()
+            command.assert_called_once_with("git", "worktree", "remove", "--force", temp,
+                                            cwd=d.HOME / "code/app")
+
+    def test_conflicting_pr_runs_worker_without_publishing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            source = home / "code/app"
+            source.mkdir(parents=True)
+            config = home / ".config/beads-hub"
+            config.mkdir(parents=True)
+            worker = """import json, pathlib, sys
+assert 'Resolve every conflict' in sys.stdin.read()
+assert json.loads(pathlib.Path('.build/dispatch.json').read_text())['conflicted'] == ['file']
+assert '<<<<<<<' in pathlib.Path('file').read_text()
+pathlib.Path('file').write_text('resolved')
+print(json.dumps(dict(action='publish', files=['file'], summary='resolved')))
+"""
+            (config / "dispatch.json").write_text(json.dumps(dict(
+                workflow_repo="org/app", max_workers=3, worker=[sys.executable, "-c", worker])))
+            real_call = d.call
+
+            def git(*args):
+                return real_call("git", *args, cwd=source)
+
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "commit.gpgsign", "false")
+            git("remote", "add", "origin", str(source))
+            for content in ("original", "branch", "base"):
+                (source / "file").write_text(content + "\n")
+                git("add", "file")
+                git("commit", "-qm", content)
+                if content == "branch":
+                    head = git("rev-parse", "HEAD")
+                    git("update-ref", "refs/pull/7/head", head)
+                    git("switch", "-qC", "main", "HEAD~")
+
+            def command(*args, cwd=None):
+                if args == ("bdh", "show", "hub-43", "--json"):
+                    return json.dumps([task(repo="org/app", repair_pr=7)])
+                if args[:4] == ("gh", "pr", "view", "7"):
+                    if "--jq" in args:
+                        return "CONFLICTING"
+                    return json.dumps(checked_pr(author=dict(login="org"), headRefName="fix",
+                                                 headRefOid=head, isCrossRepository=False, baseRefName="main"))
+                if args[:3] == ("gh", "pr", "list"):
+                    return "[]"
+                if args[:3] == ("git", "remote", "get-url"):
+                    return "https://github.com/org/app"
+                self.assertEqual(args[0], "git")
+                self.assertNotIn(args[1], ("push", "commit"))
+                return real_call(*args, cwd=cwd)
+
+            with (
+                patch.object(d, "HOME", home),
+                patch.object(d, "LOG", home),
+                patch.object(d, "WORKER", None),
+                patch.object(d, "call", side_effect=command),
+                patch.object(d, "install_dependencies") as install,
+                patch("sys.stdout", new_callable=io.StringIO) as output,
+            ):
+                d.main(["--dry-run", "hub-43"])
+            install.assert_not_called()
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["sha"], head)
+            self.assertEqual(result["merge"]["conflicted"], ["file"])
+            self.assertEqual(result["report"]["action"], "publish")
+            self.assertEqual(len(git("worktree", "list").splitlines()), 1)
+            self.assertEqual(git("status", "--porcelain"), "")
+
+
 class Lifecycle(unittest.TestCase):
     def setUp(self):
         # Flow tests fake git and gh; never let them reach a real npm ci.
@@ -55,36 +146,58 @@ class Lifecycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.repository(row, "org/app", "../wrong")
 
+    def test_park_and_resume(self):
+        for kind in ("verify", "merge", "run"):
+            row = task()
+            hub = Hub([row], views={"7": checked_pr(state="CLOSED")})
+            hub.reply("gh", "run", "view", "7", value=dict(status="completed", conclusion="failure"))
+            with self.subTest(kind=kind), hub.dispatch(d), patch.object(sync, "command", hub):
+                d.board("update", row["id"], "--claim")
+                holder = row["assignee"]
+                d.record_wait(row, "org/app", kind, 7, "waiting")
+                _, update = hub.matching("bdh", "update", row["id"])
+                self.assertEqual(update[update.index("--if-status") + 1], "in_progress")
+                self.assertEqual(update[update.index("--if-assignee") + 1], holder)
+                self.assertEqual(row["status"], "blocked")
+                self.assertFalse(row["assignee"])
+                self.assertIn("parked", row["labels"])
+                self.assertEqual(d.board("ready"), [])
+                sync.resume_wait(row, ["org/app"], True)
+                self.assertNotIn("parked", row["labels"])
+                self.assertEqual(d.board("ready"), [row])
+                self.assertTrue(d.eligible(row))
+
     def test_run_handoff(self):
         for state in ("queued", "in_progress", "completed"):
             for result in ("success", "failure", "cancelled"):
-                with self.subTest(state=state, result=result), patch.object(sync, "command") as cmd:
+                hub = Hub()
+                hub.reply("gh", "run", "view", "123", value=dict(status=state, conclusion=result))
+                with self.subTest(state=state, result=result), patch.object(sync, "command", hub):
                     row = task(**d.wait_metadata("org/app", "run", 123))
                     self.assertFalse(d.eligible(row))
-                    cmd.return_value = dict(status=state, conclusion=result)
                     sync.resume_wait(row, ["org/app"], True)
                     if state == "completed":
-                        self.assertIn(result, str(cmd.call_args))
-                        self.assertIn("--add-label", cmd.call_args.args)
-                        self.assertIn("--if-revision", cmd.call_args.args)
+                        self.assertIn(result, str(hub.calls[-1]))
+                        self.assertIn("--add-label", hub.calls[-1])
+                        self.assertIn("--if-revision", hub.calls[-1])
                     else:
-                        self.assertEqual(cmd.call_count, 1)
+                        self.assertEqual(len(hub.calls), 1)
 
-    @patch.object(sync, "required_checks", return_value={"codex-review"})
-    def test_pr_handoff(self, required):
+    def test_pr_handoff(self):
         for kind, state, resume in [
             ("merge", "MERGED", True),
             ("merge", "OPEN", False),
             ("merge", "CLOSED", True),
             ("verify", "MERGED", True),
         ]:
-            with patch.object(sync, "command") as cmd:
+            hub = Hub(views={"42": checked_pr(state=state)})
+            with patch.object(sync, "command", hub):
                 row = task(**d.wait_metadata("org/app", kind, 42))
                 self.assertFalse(d.eligible(row))
                 self.assertEqual("pr" in row["metadata"], kind == "merge")
-                cmd.return_value = checked_pr(state=state)
                 sync.resume_wait(row, ["org/app"], True)
-                self.assertEqual(cmd.call_count, 2 if resume else 1)
+                self.assertEqual(len(hub.matching("gh", "pr", "view")), 1)
+                self.assertEqual(len(hub.writes), int(resume))
 
     def test_never_launch_pending_or_claimed(self):
         for key in ("pr", "dispatch_run", "verify_pr", "recovery"):
@@ -108,18 +221,16 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue(next_run)
 
     def test_worker_timeout_kills_children_and_releases_lock(self):
-        current = dict(task(), assignee="pro", status="in_progress")
+        hub = Hub([task()])
         # A surviving child keeps the FIFO open even after the shell dies.
         worker = ["sh", "-c", "exec > child.pipe; echo ready; sleep 10 & wait"]
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(d, "LOG", Path(tmp)),
             patch.object(d, "WORKER_TIMEOUT", 1),
-            patch.object(d, "previous_publication", return_value=None),
             patch.object(d, "worker_args", return_value=worker),
             patch.object(d, "checkout", return_value=(Path(tmp), "abc")),
-            patch.object(d, "board", return_value=[current]),
-            patch.object(d, "call", return_value="") as cmd,
+            hub.dispatch(d),
             patch.object(d, "finish") as finish,
         ):
             pipe = Path(tmp) / "child.pipe"
@@ -134,11 +245,11 @@ class Lifecycle(unittest.TestCase):
             finish.assert_not_called()
             self.assertIn(("bdh", "update", "hub-43", "--set-metadata", "dispatch_attempts=1",
                        "--set-metadata", "dispatch_cycles=1"),
-                          [c.args for c in cmd.call_args_list])
-            note, = [c.args[-1] for c in cmd.call_args_list if "--append-notes" in c.args]
+                          hub.calls)
+            note, = [c[-1] for c in hub.calls if "--append-notes" in c]
             self.assertIn("timeout after 1s", note)
             self.assertIn(str(d.LOG / "hub-43.log"), note)
-            cmd.assert_called_with("bdh", "unclaim", "hub-43")
+            self.assertEqual(hub.calls[-1], ("bdh", "unclaim", "hub-43"))
             with d.lock(d.LOG) as acquired:
                 self.assertTrue(acquired)
 
@@ -196,38 +307,45 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
             self.assertFalse((root / d.TASK_DATA).exists())
 
     def test_run_recorded_before_release(self):
-        with patch.object(d, "call", return_value="") as cmd:
+        hub = Hub()
+        hub.reply("gh", "run", "view", "456", value=dict(status="queued"))
+        with hub.dispatch(d):
             d.finish(task(), "org/app", Path("."), "abc", dict(action="run", number=456, summary="started"))
-            args = cmd.call_args.args
+            args = hub.calls[-1]
             self.assertEqual(args[:3], ("bdh", "update", "hub-43"))
             self.assertEqual(json.loads(args[args.index("--metadata") + 1])["dispatch_run"], "456")
 
     def test_scope_violation_creates_one_linked_recovery(self):
-        with patch.object(d, "call") as cmd, patch.object(d, "board", side_effect=[[], [task()]]):
-            for _ in range(2):
+        hub = Hub()
+        with hub.dispatch(d):
+            for existing in ([], [task()]):
+                hub.reply("bdh", "list", value=existing)
                 d.finish(task(), "org/app", Path("."), "abc", dict(action="blocked", summary="sudo refused"))
-            creates = [c.args for c in cmd.call_args_list if c.args[1] == "create"]
+            creates = hub.matching("bdh", "create")
             self.assertEqual(len(creates), 1)
             self.assertIn("discovered-from:hub-43", creates[0])
-            self.assertIn("needs-recovery", cmd.call_args.args)
+            self.assertIn("needs-recovery", hub.calls[-1])
+            self.assertIn("blocked", hub.calls[-1])
 
     def test_recovery_lands_in_the_failed_works_project(self):
         # The hub refuses a bead without a project label once policy.json lists projects.
         for labels, project in ((["dispatch", "repo:onemore"], "repo:onemore"), (["dispatch", "personal"], "personal"),
                                 (["dispatch"], "repo:beads-hub")):
-            with self.subTest(labels=labels), patch.object(d, "call") as cmd, patch.object(d, "board", return_value=[]):
+            hub = Hub()
+            with self.subTest(labels=labels), hub.dispatch(d):
                 d.recover(dict(task(), labels=labels), "stopped")
-                create = next(c.args for c in cmd.call_args_list if c.args[1] == "create")
+                create, = hub.matching("bdh", "create")
                 self.assertEqual(create[create.index("-l") + 1], "ops," + project)
 
     def test_recovery_keeps_urgency_and_puts_a_p1_in_the_inbox(self):
         # 2026-12-15: hub-v5lr's finished P1 fix stranded as a P2 recovery nobody owned for 12h.
         for priority, expected, gated in ((1, "1", True), (2, "2", False), (3, "2", False)):
-            with self.subTest(priority=priority), patch.object(d, "call") as cmd, patch.object(d, "board", return_value=[]):
+            hub = Hub()
+            with self.subTest(priority=priority), hub.dispatch(d):
                 d.recover(dict(task(), priority=priority, title="Paying user locked out"), "Publication stopped")
-                create = next(c.args for c in cmd.call_args_list if c.args[1] == "create")
+                create, = hub.matching("bdh", "create")
                 self.assertEqual(create[create.index("-p") + 1], expected)
-                gates = [c.args for c in cmd.call_args_list if c.args[1:3] == ("gate", "create")]
+                gates = hub.matching("bdh", "gate", "create")
                 self.assertEqual(bool(gates), gated)
         with patch.object(d, "call", return_value=""):
             gate = d.recovery_gate("hub-43", "Paying user locked out", "Publication stopped: ValueError")
@@ -239,82 +357,67 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
 
     def test_lost_metadata_recovers_publication_before_checkout(self):
         branch = "dispatch/hub-43-aaaaaaaaaa"
-        current = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
         for head, title in [(branch, "Renamed"), ("fix/helper", "Fix hub-43"), (None, None)]:
             with self.subTest(head=head):
                 def pr(ref, subject):
                     return dict(number=7, title=subject, head=dict(ref=ref, repo=dict(full_name="org/app")),
                                 user=dict(login="org"), draft=False, labels=[])
 
-                def command(*args, **kwargs):
-                    if args[:2] == ("gh", "api"):
-                        if "/pulls?" in args[-1]:
-                            return json.dumps([[pr("dispatch/hub-43.1-aaaaaaaaaa", "Fix hub-43.1")],
-                                               [pr(head, title)] if head else []])
-                        if "matching-refs" in args[-1]:
-                            return json.dumps([dict(ref="refs/heads/" + branch, object=dict(sha="c"*40))])
-                        self.assertTrue(args[-1].endswith("/git/commits/" + "c"*40))
-                        return json.dumps(dict(parents=[dict(sha="a"*40)], message=d.publication_subject(current)))
-                    if args[:3] == ("gh", "pr", "list"):
-                        self.assertIn(branch, args)
-                        return "[]"
-                    if args[:3] == ("gh", "pr", "create"):
-                        self.assertEqual(args[args.index("--head") + 1], branch)
-                        return "https://github.com/org/app/pull/7"
-                    self.assertEqual(args[0], "bdh")
-
-                with (patch.object(d, "call", side_effect=command) as calls,
-                      patch.object(d, "board", return_value=[current]), patch.object(d, "checkout") as checkout):
+                current = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
+                hub = Hub([current])
+                hub.reply("gh", "api", "repos/org/app/pulls?state=open&per_page=100",
+                          value=[[pr("dispatch/hub-43.1-aaaaaaaaaa", "Fix hub-43.1")],
+                                 [pr(head, title)] if head else []])
+                if head is None:
+                    hub.reply("gh", "api", "repos/org/app/git/matching-refs/heads/dispatch/hub-43-",
+                              value=[dict(ref="refs/heads/" + branch, object=dict(sha="c"*40))])
+                    hub.reply("gh", "api", "repos/org/app/git/commits/" + "c"*40,
+                              value=dict(parents=[dict(sha="a"*40)], message=d.publication_subject(current)))
+                    hub.reply("gh", "pr", "create", value="https://github.com/org/app/pull/7")
+                with hub.dispatch(d), patch.object(d, "checkout") as checkout:
                     d.dispatch(task(), "org/app")
                 checkout.assert_not_called()
-                created = [c for c in calls.call_args_list if c.args[:3] == ("gh", "pr", "create")]
+                created = hub.matching("gh", "pr", "create")
+                if head is None:
+                    self.assertIn(branch, hub.matching("gh", "pr", "list")[0])
+                    self.assertEqual(created[0][created[0].index("--head") + 1], branch)
                 self.assertEqual(len(created), int(head is None))
-                updates = [c.args for c in calls.call_args_list if "--metadata" in c.args]
+                self.assertFalse(hub.matching("bdh", "unclaim"))
+                updates = [c for c in hub.calls if "--metadata" in c]
                 self.assertEqual([json.loads(a[a.index("--metadata")+1])["verify_pr"] for a in updates], ["7"])
 
     def test_publication_appearing_during_work_stops_before_staging(self):
-        with (patch.object(d, "call", return_value="abc") as command,
-              patch.object(d, "previous_publication", return_value=({"number": 7}, None)),
-              self.assertRaisesRegex(ValueError, "Publication appeared")):
+        hub = Hub()
+        hub.reply("git", "rev-parse", value="abc")
+        hub.reply("gh", "api", "repos/org/app/pulls?state=open&per_page=100",
+                  value=[[dict(title="Fix hub-43", head=dict(ref="fix", repo=dict(full_name="org/app")),
+                               user=dict(login="org"))]])
+        with hub.dispatch(d), self.assertRaisesRegex(ValueError, "Publication appeared"):
             d.publish(task(), "org/app", Path("."), "abc", dict(files=["helper.py"]))
-        command.assert_called_once_with("git", "rev-parse", "HEAD", cwd=Path("."))
+        self.assertEqual(hub.matching("git"), [("git", "rev-parse", "HEAD")])
 
     def test_attempt_cap_is_persistent(self):
+        hub = Hub([task(dispatch_attempts=2)])
         with (
-            patch.object(d, "previous_publication", return_value=None),
-            patch.object(d, "call"),
-            patch.object(
-                d,
-                "board",
-                return_value=[dict(task(dispatch_attempts=2), assignee="pro", status="in_progress")],
-            ) as board,
+            hub.dispatch(d),
             patch.object(d, "recover") as recovery,
             patch.object(d, "work") as worker,
         ):
             d.dispatch(task(dispatch_attempts=2), "org/app")
-            self.assertEqual(board.call_args_list[0].args, ("update", "hub-43", "--claim"))
+            self.assertEqual(hub.calls[0], ("bdh", "update", "hub-43", "--claim", "--json"))
             recovery.assert_called_once()
             worker.assert_not_called()
 
     def test_gate_reset_cannot_bypass_cycle_cap(self):
-        held = dict(task(dispatch_cycles=d.CYCLE_LIMIT - 1), assignee="pro", status="in_progress")
-
-        def update(*args):
-            for i, arg in enumerate(args):
-                if arg == "--set-metadata":
-                    key, value = args[i + 1].split("=")
-                    held["metadata"][key] = int(value)
-
+        held = task(dispatch_cycles=d.CYCLE_LIMIT - 1)
+        hub = Hub([held])
+        hub.reply("git", "status", "--porcelain", "--ignored", value="dirty")
         with (
             tempfile.TemporaryDirectory() as temp,
             patch.object(d, "LOG", Path(temp)),
-            patch.object(d, "board", return_value=[held]),
-            patch.object(d, "call", side_effect=update),
-            patch.object(d, "previous_publication", return_value=None),
-            patch.object(d, "merged_prs_naming", return_value=[]),
+            hub.dispatch(d),
             patch.object(d, "checkout", return_value=(Path(temp), "abc")) as checkout,
             patch.object(d, "work", return_value=dict(action="gate", gate={}, summary="Need decision")),
-            patch.object(d, "changes", side_effect=["", "dirty"]),
             patch.object(d, "recover") as recovery,
         ):
             d.dispatch(task(), "org/app")
@@ -326,21 +429,16 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
 
     def test_conflicting_pr_repair_merges_base_and_names_the_conflicts_for_the_worker(self):
         # hub-916yx.4: two of ten stuck-PR runs ended needs:host because the worker cannot run git.
-        held = dict(task(), assignee="pro", status="in_progress")
+        held = task(repo="org/app", repair_pr="7")
+        pr = dict(state="OPEN", author=dict(login="org"), headRefName="fix/helper",
+                  headRefOid="abc", baseRefName="main", isCrossRepository=False)
+        hub = Hub([held], views={"7": pr})
         merge = {"base": "def", "conflicted": ["src/a.js"], "staged": ["src/b.js"]}
-
-        def target(row, repo, **_):
-            row["repair_base"] = "main"
-            return ("7", "fix/helper", "abc")
 
         with (
             tempfile.TemporaryDirectory() as temp,
             patch.object(d, "LOG", Path(temp)),
-            patch.object(d, "board", return_value=[held]),
-            patch.object(d, "call"),
-            patch.object(d, "previous_publication", return_value=None),
-            patch.object(d, "merged_prs_naming", return_value=[]),
-            patch.object(d, "repair_target", side_effect=target),
+            hub.dispatch(d),
             patch.object(d, "checkout", return_value=(Path(temp), "abc")),
             patch.object(d, "merge_base", return_value=merge) as merged,
             patch.object(d, "work", return_value=dict(action="blocked", needs="host", summary="x")) as work,
@@ -359,39 +457,38 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
         aborted.assert_called_once_with(Path(temp))
 
     def test_crash_records_error_and_log_before_unclaim(self):
-        held = dict(task(dispatch_attempts=1), assignee="pro", status="in_progress")
+        hub = Hub([task(dispatch_attempts=1)])
         with (
             tempfile.TemporaryDirectory() as temp,
             patch.object(d, "LOG", Path(temp)),
-            patch.object(d, "board", return_value=[held]),
-            patch.object(d, "call") as call,
-            patch.object(d, "previous_publication", return_value=None),
-            patch.object(d, "merged_prs_naming", return_value=[]),
+            hub.dispatch(d),
             patch.object(d, "checkout", return_value=(Path(temp), "abc")),
             patch.object(d, "work", side_effect=subprocess.CalledProcessError(17, ["worker", "secret"])),
         ):
             with self.assertRaises(subprocess.CalledProcessError):
                 d.dispatch(task(), "org/app")
-            count, failure, release = call.call_args_list
-            self.assertIn("dispatch_cycles=2", count.args)
-            self.assertEqual(failure.args[:4], ("bdh", "update", "hub-43", "--append-notes"))
+            count, failure = hub.matching("bdh", "update", "hub-43")[1:]
+            release = hub.calls[-1]
+            self.assertIn("dispatch_cycles=2", count)
+            self.assertEqual(failure[:4], ("bdh", "update", "hub-43", "--append-notes"))
             log = Path(temp) / "hub-43.log"
-            self.assertIn(str(log), failure.args[-1])
-            self.assertIn("exit 17", failure.args[-1])
-            self.assertNotIn("secret", failure.args[-1])
+            self.assertIn(str(log), failure[-1])
+            self.assertIn("exit 17", failure[-1])
+            self.assertNotIn("secret", failure[-1])
             self.assertIn("exit 17", log.read_text())
-            self.assertEqual(release.args, ("bdh", "unclaim", "hub-43"))
+            self.assertEqual(release, ("bdh", "unclaim", "hub-43"))
 
     def test_merged_pr_naming_the_bead_turns_the_run_into_verification(self):
         # hub-v5lr: its fix merged as onemore#3291, recorded only in notes, and dispatch
         # re-implemented it twice before opening a recovery task.
-        listed = json.dumps([dict(number=3291, title="fix: keep logging offline (hub-43)"),
-                             dict(number=3292, title="fix: follow-up (hub-43.1)"),
-                             dict(number=3293, title="chore: hub-430 cleanup")])
-        with patch.object(d, "call", return_value=listed) as cmd:
+        listed = [dict(number=3291, title="fix: keep logging offline (hub-43)"),
+                  dict(number=3292, title="fix: follow-up (hub-43.1)"),
+                  dict(number=3293, title="chore: hub-430 cleanup")]
+        hub = Hub([task()], prs=listed)
+        hub.reply("git", "status", "--porcelain", "--ignored", value="dirty")
+        with hub.dispatch(d):
             self.assertEqual(d.merged_prs_naming("org/app", "hub-43"), [3291])
-            self.assertIn('"hub-43" in:title', cmd.call_args.args)
-        current = dict(task(), assignee="pro", status="in_progress")
+            self.assertIn('"hub-43" in:title', hub.calls[-1])
         briefs = []
 
         def work(row, repo, root, sha):
@@ -399,12 +496,10 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
             return dict(action="verified", summary="#3291 meets the acceptance criteria on main")
 
         with (
-            patch.object(d, "call", side_effect=lambda *a, **k: listed if a[:3] == ("gh", "pr", "list") else "[]"),
-            patch.object(d, "board", return_value=[current]),
+            hub.dispatch(d),
             patch.object(d, "checkout", return_value=(Path("."), "abc")),
             patch.object(d, "work", side_effect=work),
             patch.object(d, "finish"),
-            patch.object(d, "changes", return_value="dirty"),
             patch.object(d, "LOG", Path(tempfile.mkdtemp())),
             patch.object(d, "install_dependencies") as install,
         ):
@@ -444,10 +539,8 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
             task(),
         ]
 
-        def board(*args):
-            if args[0] == "ready":
-                return rows
-            return [r for r in rows if r["id"] == args[1]]
+        hub = Hub(rows)
+        hub.reply("labels", value=["dispatch"])
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -459,11 +552,10 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
             with (
                 patch.object(d, "HOME", home),
                 patch.object(d, "LOG", home),
-                patch.object(d, "board", side_effect=board),
-                patch.object(d, "call", return_value='["dispatch"]'),
+                hub.dispatch(d),
                 patch.object(d, "dispatch", side_effect=[ValueError(), None, None]) as start,
             ):
-                d.main()
+                d.main([])
                 self.assertEqual([x.args[0]["id"] for x in start.call_args_list], ["urgent", "hub-43", "new"])
 
     def test_main_uses_current_revision(self):
@@ -477,24 +569,17 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
             self.assertIn("123", cmd.call_args.args)
 
     def test_start_then_complete(self):
-        def run(*args, **kwargs):
-            if args[:3] == ("gh", "workflow", "run"):
-                return "https://github.com/org/app/actions/runs/45"
-            return ""
-
-        with patch.object(d, "call", side_effect=run) as cmd:
-            d.finish(
-                task(), "org/app", Path("."), "abc", dict(action="ci", summary="verify on main"), "check.yml"
-            )
-            args = cmd.call_args.args
+        hub = Hub()
+        hub.reply("gh", "workflow", "run", value="https://github.com/org/app/actions/runs/45")
+        hub.reply("gh", "run", "view", "45", value=dict(status="completed", conclusion="success"))
+        with hub.dispatch(d), patch.object(sync, "command", hub):
+            d.finish(task(), "org/app", Path("."), "abc", dict(action="ci", summary="verify on main"), "check.yml")
+            args = hub.calls[-1]
             linked = task(**json.loads(args[args.index("--metadata") + 1]))
-        self.assertFalse(d.eligible(linked))
-        with patch.object(
-            sync, "command", return_value=dict(status="completed", conclusion="success")
-        ) as reconcile:
+            self.assertFalse(d.eligible(linked))
             sync.resume_wait(linked, ["org/app"], True)
-            self.assertIn("dispatch", reconcile.call_args.args)
-            self.assertIn("success", str(reconcile.call_args))
+            self.assertIn("dispatch", hub.calls[-1])
+            self.assertIn("success", str(hub.calls[-1]))
 
     def test_run_latest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -535,6 +620,17 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
         self.assertEqual(out.stdout.strip(), '"ok"', out.stderr)
         self.assertIn("https://github.com/org/app/pull/7", gate["details"])
 
+    def repair_checkout(self):
+        hub = Hub()
+        hub.reply("git", "rev-parse", value="abc")
+        hub.reply("git", "--literal-pathspecs", "add", value="")
+        hub.reply("git", "diff", "--cached", "--name-only", value="helper.py")
+        hub.reply("git", "diff", "--cached", "--check", value="")
+        hub.reply("git", "status", value="M helper.py")
+        hub.reply("git", "commit", value="")
+        hub.reply("git", "push", value="")
+        return hub
+
     def test_external_repair_requires_confirmed_draft_before_push(self):
         target = ("7", "fix/helper", "abc")
         sentry = dict(task(repo="org/app", repair_pr="7"), labels=["dispatch", "sentry"], repair=target)
@@ -549,31 +645,21 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
             row = dict(row)
             with self.subTest(labels=row["labels"], changes=changes), tempfile.TemporaryDirectory() as tmp:
                 views = iter([pr, dict(pr, **changes)])
-                events = []
-
-                def command(*args, **kwargs):
-                    if args[:2] == ("git", "rev-parse"):
-                        return "abc"
-                    if "--name-only" in args:
-                        return "helper.py"
-                    if args[:3] == ("gh", "pr", "view"):
-                        self.assertIn("isDraft", args[-1])
-                        events.append("view")
-                        return json.dumps(next(views))
-                    if args == ("gh", "pr", "ready", "7", "--undo", "-R", "org/app"):
-                        events.append("draft")
-                    if args[:2] == ("git", "push"):
-                        events.append("push")
-                    return ""
-
-                with patch.object(d, "call", side_effect=command):
+                hub = self.repair_checkout()
+                hub.reply("gh", "pr", "view", "7", value=views.__next__)
+                hub.reply("gh", "pr", "ready", "7", "--undo", "-R", "org/app", value="")
+                with hub.dispatch(d):
                     args = row, "org/app", Path(tmp), "abc", dict(files=["helper.py"])
                     if allowed:
                         self.assertEqual(d.publish(*args), "7")
                     else:
                         with self.assertRaises(ValueError):
                             d.publish(*args)
-                self.assertEqual(events, ["view", "draft", "view"] + (["push"] if allowed else []))
+                for view in hub.matching("gh", "pr", "view"):
+                    self.assertIn("isDraft", view[-1])
+                events = [a[2] if a[0] == "gh" else "push" for a in hub.calls
+                          if a[:2] in (("gh", "pr"), ("git", "push"))]
+                self.assertEqual(events, ["view", "ready", "view"] + (["push"] if allowed else []))
 
     def test_repair_existing_branch(self):
         row = dict(task(), external_ref="github:org/app:pr:7")
@@ -585,31 +671,33 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
             baseRefName="main",
             isCrossRepository=False,
         )
-        with patch.object(d, "call", return_value=json.dumps(pr)):
+        with Hub(views={"7": pr}).dispatch(d):
             row["repair"] = d.repair_target(row, "org/app")
         self.assertEqual(row["repair"], ("7", "fix/helper", "abc"))
         for bad in (dict(isCrossRepository=True), dict(headRefName="main"), dict(author=dict(login="other"))):
             with (
-                patch.object(d, "call", return_value=json.dumps(dict(pr, **bad))),
+                Hub(views={"7": dict(pr, **bad)}).dispatch(d),
                 self.assertRaises(ValueError),
             ):
                 d.repair_target(row, "org/app")
-        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "call") as cmd:
-            cmd.side_effect = ["abc", "", "helper.py", "", "M helper.py", "", json.dumps(pr), ""]
+        hub = self.repair_checkout()
+        hub.reply("gh", "pr", "view", "7", value=pr)
+        with tempfile.TemporaryDirectory() as tmp, hub.dispatch(d):
             self.assertEqual(d.publish(row, "org/app", Path(tmp), "abc", dict(files=["helper.py"])), "7")
-            self.assertEqual(cmd.call_args.args, ("git", "push", "--quiet", "origin", "HEAD:refs/heads/fix/helper"))
+            self.assertEqual(hub.calls[-1], ("git", "push", "--quiet", "origin", "HEAD:refs/heads/fix/helper"))
 
-    @patch.object(sync, "required_checks", return_value={"codex-review"})
-    def test_failed_wait_keeps_budget_and_review_failure_wakes_repair(self, required):
+    def test_failed_wait_keeps_budget_and_review_failure_wakes_repair(self):
         for kind, answer in [
             ("run", dict(status="completed", conclusion="failure")),
             ("verify", checked_pr(statusCheckRollup=[dict(context="codex-review", state="FAILURE")])),
         ]:
             meta = d.wait_metadata("org/app", kind, 7)
             self.assertNotIn("dispatch_attempts", meta)
-            with patch.object(sync, "command", return_value=answer) as cmd:
+            hub = Hub(required=("codex-review",))
+            hub.reply("gh", "run" if kind == "run" else "pr", "view", value=answer)
+            with patch.object(sync, "command", hub):
                 sync.resume_wait(task(**meta, dispatch_attempts=2), ["org/app"], True)
-                args = cmd.call_args.args
+                args = hub.calls[-1]
                 self.assertIn("dispatch", args)
                 self.assertNotIn("dispatch_attempts=0", args)
                 if kind == "verify":
@@ -618,12 +706,11 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
     def test_optional_failure_does_not_spend_a_worker(self):
         row = task(**d.wait_metadata("org/app", "verify", 5))
         pr = checked_pr(statusCheckRollup=[dict(name="advisory", conclusion="FAILURE")])
-        with (
-            patch.object(sync, "required_checks", return_value={"validation"}),
-            patch.object(sync, "command", return_value=pr) as cmd,
-        ):
+        hub = Hub(views={"5": pr})
+        with patch.object(sync, "command", hub):
             sync.resume_wait(row, ["org/app"], True)
-            self.assertEqual(cmd.call_count, 1)
+            self.assertEqual(len(hub.matching("gh", "pr", "view")), 1)
+            self.assertFalse(hub.writes)
 
     def test_late_push_uses_main_and_compare_not_merged_branch(self):
         pair = "a" * 40 + "..." + "b" * 40
@@ -684,6 +771,52 @@ class Dependencies(unittest.TestCase):
 
 
 class LogArchive(unittest.TestCase):
+    def test_archive_on_recovery_failure_and_closure(self):
+        local_run = subprocess.run
+
+        def copy(argv, **kwargs):
+            # Exercise the remote shell command locally, including file permissions.
+            return local_run(["sh", "-c", argv[-1]], **kwargs)
+
+        for action in ("blocked", "failure", "verified", "not_reproduced", "merge", "observed"):
+            for failed in (False, True):
+                with (
+                    self.subTest(action=action, failed=failed),
+                    tempfile.TemporaryDirectory() as temp,
+                    patch.object(d, "LOG", Path(temp)),
+                    patch.object(d, "ARCHIVE", dict(host="hel", dir=temp + "/archive")),
+                    patch.object(d, "changes", return_value=""),
+                    patch.object(d, "board", return_value=[]),
+                    patch.object(d, "call") as command,
+                    patch.object(d.subprocess, "run", side_effect=OSError() if failed else copy) as upload,
+                ):
+                    log = d.LOG / "hub-43.log"
+                    log.write_text("worker output\n")
+                    row = dict(task(), issue_type="bug")
+                    if action == "failure":
+                        note = d.failure_note(row["id"], 1, ValueError())
+                    else:
+                        if action == "merge":
+                            d.record_wait(row, "org/app", action, 42, "done")
+                        else:
+                            report = dict(action=action, summary="done")
+                            if action == "observed":
+                                row.update(external_ref="github:org/app:pr:42", labels=["github-pr"])
+                                report["action"] = "verified"
+                            d.finish(row, "org/app", Path(temp), "abc", report)
+                        args = command.call_args.args
+                        closing = action in ("verified", "not_reproduced")
+                        self.assertEqual(args[:3], ("bdh", "close" if closing else "update", row["id"]))
+                        note = args[args.index("--reason" if closing else "--append-notes") + 1]
+                    upload.assert_called_once()
+                    if failed:
+                        self.assertIn(f"{log} (archive copy failed)", note)
+                    else:
+                        archived, = (d.LOG / "archive").glob("*.log")
+                        self.assertIn(f"hel:{archived}", note)
+                        self.assertEqual(archived.read_bytes(), log.read_bytes())
+                        self.assertEqual(archived.stat().st_mode & 0o777, 0o600)
+
     def test_note_names_archived_copy_or_falls_back_to_local(self):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "hub-43.log").write_text("worker output\n")
@@ -711,12 +844,10 @@ class Parallel(unittest.TestCase):
     """max_workers runs beads at once only across repositories (hub-bsxrn)."""
 
     def run_main(self, rows, fake, **config):
-        def board(*args):
-            if args[0] == "ready":
-                return [r for r in rows if r["id"] not in done]
-            return [r for r in rows if r["id"] == args[1]]
-
         done = set()
+        hub = Hub(rows)
+        hub.reply("labels", value=["dispatch"])
+        hub.reply("bdh", "ready", value=lambda: [r for r in rows if r["id"] not in done])
 
         def dispatch(row, *rest):
             fake(row)
@@ -731,11 +862,10 @@ class Parallel(unittest.TestCase):
                 patch.object(d, "HOME", home),
                 patch.object(d, "LOG", home),
                 patch.object(d, "WORKER", None),
-                patch.object(d, "board", side_effect=board),
-                patch.object(d, "call", return_value='["dispatch"]'),
+                hub.dispatch(d),
                 patch.object(d, "dispatch", side_effect=dispatch) as start,
             ):
-                d.main()
+                d.main([])
         return [c.args[0]["id"] for c in start.call_args_list]
 
     @staticmethod
@@ -820,6 +950,36 @@ class WorkerCommand(unittest.TestCase):
 
     def test_default_is_codex(self):
         self.assertEqual(d.worker_command(Path("/r"), Path("/o"))[0][:2], ["codex", "exec"])
+
+    def test_dispatch_profile_excludes_personal_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            repo = home / "repo"
+            for base, name in [(home / ".codex", "personal"), (home / ".agents", "shared"),
+                               (repo / ".agents", "project")]:
+                skill = base / "skills" / name
+                skill.mkdir(parents=True)
+                (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: fixture\n---\nTest\n")
+            with patch.object(d, "HOME", home):
+                args, _ = d.worker_command(repo, home / "report")
+                profile = d.dispatch_profile()
+            for setting in ("mcp_servers={}", "features.apps=false", "features.plugins=false",
+                            "features.remote_plugin=false", "features.skill_mcp_dependency_install=false"):
+                self.assertIn(setting, args)
+            self.assertIn(profile[-1], args)
+            for name in ("personal", "shared"):
+                self.assertIn(f"/{name}/SKILL.md", profile[-1])
+            self.assertNotIn("/project/SKILL.md", profile[-1])
+            if sys.platform == "darwin":
+                # Render locally without starting a worker or using the operator's login.
+                preview = subprocess.run(
+                    ["codex", "debug", "prompt-input", *profile], cwd=repo, check=True,
+                    env=dict(HOME=str(home), CODEX_HOME=str(home / ".codex"), PATH=os.environ["PATH"],
+                             TMPDIR=tmp), capture_output=True, text=True, timeout=15,
+                )
+                self.assertIn("project: fixture", preview.stdout)
+                self.assertNotIn("personal/SKILL.md", preview.stdout)
+                self.assertNotIn("shared/SKILL.md", preview.stdout)
 
     def test_report_file_placeholder(self):
         report, _ = self.run_work(["sh", "-c", 'cat >/dev/null; echo \'{"action":"blocked"}\' > "$1"', "sh",

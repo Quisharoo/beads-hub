@@ -49,6 +49,12 @@ test('outcome comes from hub state and merged PRs, not agent notes', () => {
       { ...bead, status: 'open', notes: 'ops-dispatch stopped after 2 runs' },
       []
     ),
+    'open'
+  );
+  const parked = { ...bead, status: 'blocked', labels: ['parked'] };
+  assert.equal(outcome(parked, []), 'parked');
+  assert.equal(
+    outcome({ ...parked, metadata: { recovery: 'dispatch-recovery:x' } }, []),
     'dropped'
   );
 });
