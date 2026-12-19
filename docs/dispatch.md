@@ -27,6 +27,12 @@ edit and test locally. Its network is disabled. The supervisor handles the
 reported paths, PR, workflow, gate and Beads operations. Only decisions that
 require the owner go to the inbox.
 
+`ops/dispatch.py` selects the inline dispatch profile for each Codex run. It
+ignores user configuration, disables apps, plugins and automatic MCP
+installation, and excludes personal skills from both user skill directories.
+Bundled and repository skills keep their descriptions. No separate profile file
+is needed by the single-script launcher.
+
 Before merging a dispatcher change, run
 `python3 ops/dispatch.py --dry-run <bead>` from the candidate checkout while
 dispatch is idle. This selects one bead directly, bypassing queue eligibility
