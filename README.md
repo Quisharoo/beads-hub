@@ -1,4 +1,6 @@
-# Dibs - a shared to-do list for you and your AI agents.
+# Dibs
+
+A shared to-do list for you and your AI agents.
 
 When one agent calls dibs, the others know it’s taken.
 
