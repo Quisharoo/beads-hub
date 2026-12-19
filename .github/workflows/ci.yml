@@ -83,3 +83,17 @@ jobs:
         run: |
           b=$RUNNER_TEMP/contract-bin
           scripts/contract/dev-restart.sh "$b/core/bd" "$b/bd" "$b/dolt"
+      - name: Compose quickstart survives container replacement
+        run: |
+          set -euo pipefail
+          docker compose up -d
+          docker compose up --wait --wait-timeout 120
+          test "$(docker compose port hub 28132)" = 127.0.0.1:28132
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:28132/v0/beads/issues)" = 401
+          docker inspect "$(docker compose ps -q hub)" | jq -e '.[0].HostConfig.PortBindings | keys == ["28132/tcp"]'
+          id=$(docker compose exec -T hub dibs create "Try Dibs" -d "Check persistence" --json | jq -er .id)
+          docker compose down
+          docker compose up --wait --wait-timeout 120
+          docker compose exec -T hub dibs show "$id" --json |
+            jq -e --arg id "$id" '.[0] | .id == $id and .title == "Try Dibs"'
+          docker compose down

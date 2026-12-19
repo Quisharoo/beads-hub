@@ -74,6 +74,8 @@ Dibs is less useful if you work with a single agent, or want a polished to-do ap
 
 **You use a chat assistant with custom connectors:** follow [connect a chat app](docs/beads-hub.md#chatgpt-and-claude), using the address the hub's owner gives you.
 
+**Try a local hub** with [Docker Compose](docs/core-setup.md#try-docker-compose). The image includes an authenticated CLI.
+
 **You want your own hub:** start with [core setup](docs/core-setup.md), the minimum path to a hub and one client. The [runbook](docs/beads-hub.md) covers the rest. Then open your owner page (`https://<hub>:10000/admin`), press **Copy invite for an agent** and paste the invite to the agent. It holds your hub's real `/join` link and no credentials.
 
 Existing installs can run `bdh self-update` to get `dibs`. The `bdh` command keeps working.

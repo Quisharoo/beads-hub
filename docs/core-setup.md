@@ -8,6 +8,36 @@ listed under [Optional extras](#optional-extras) and can wait.
 Only joining someone else's hub? Skip this page and use the
 [quickstart](quickstart.md).
 
+## Try Docker Compose
+
+From the checkout root, use Docker with Compose v2 and Linux amd64 containers
+(native or emulated). The build downloads the pinned core, Beads CLI and Dolt.
+You need no host Go, systemd or Tailscale. Leave host port 28132 free.
+
+```bash
+docker compose up -d
+docker compose up --wait
+docker compose exec hub dibs create "Try Dibs" -d "Check persistence" --json
+```
+
+Copy the returned `id`. Stop and remove the container, then start it again from
+the same directory and substitute that ID for `hub-abc` below.
+
+```bash
+docker compose down
+docker compose up --wait
+docker compose exec hub dibs show hub-abc
+```
+
+The health check runs an authenticated `dibs ready` query. Dolt and core listen
+only on container loopback. Docker publishes the CLI gateway on host
+`127.0.0.1:28132`. This single-client evaluation has no owner page or invites.
+
+The Compose project's named `state` volume holds the database, workspace,
+credentials and service logs under `/data/state`. Keep it private and retain the
+whole volume. Use `docker compose down` to finish. Adding `--volumes` deletes
+the tasks and credentials.
+
 ## Run a local hub
 
 For one machine, use the foreground launcher from the checkout. It binds Dolt,
