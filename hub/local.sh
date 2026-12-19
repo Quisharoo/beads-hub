@@ -5,7 +5,7 @@
 # Startup prints each step and keeps the current one in STATE/startup. Tool
 # output from setup steps (Git, Dolt and Beads first-run notes) goes to
 # STATE/startup.log and is shown only when a step fails. DIBS_START_TIMEOUT
-# (seconds, default 240) bounds every wait: a step still waiting then fails,
+# (seconds, default 240) bounds each service port wait separately,
 # naming the step and its log.
 set -euo pipefail
 umask 077
@@ -13,7 +13,6 @@ hub=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 dolt_port=28130 core_port=28131 gateway_port=28132
 pids=()
 stage='not started'
-start_deadline=0
 
 # Shown by the placeholder client and the Compose health check.
 set_status() {
@@ -23,7 +22,7 @@ set_status() {
 step() {
   stage=$1
   printf 'Local hub: %s\n' "$1"
-  set_status "starting: $1"
+  set_status "$1"
 }
 
 # fail_step LOG [DETAIL]: name the failing step, show the log's tail, return 1.
@@ -74,7 +73,8 @@ stop_local() {
 wait_port() {
   local pid=$! name=$1 port=$2 log=$3
   pids+=("$pid")
-  while ((SECONDS < start_deadline)); do
+  local deadline=$((SECONDS + ${DIBS_START_TIMEOUT:-240}))
+  while ((SECONDS < deadline)); do
     kill -0 "$pid" 2>/dev/null || { fail_step "$log" "$name exited."; return 1; }
     if (echo > "/dev/tcp/127.0.0.1/$port") 2>/dev/null; then return 0; fi
     sleep 0.5
@@ -91,7 +91,7 @@ placeholder_client() {
   {
     printf '#!/usr/bin/env bash\nstatus=$(cat %q 2>/dev/null || echo "not started")\n' "$work/startup"
     cat <<'STUB'
-echo "The local hub is not ready yet ($status). Wait for 'Local hub ready', then retry." >&2
+echo "The local hub is not ready yet ($status). Wait for the launcher to print the client command, then retry." >&2
 exit 75
 STUB
   } > "$tmp"
@@ -132,8 +132,9 @@ init_workspace() (
 )
 
 start_local() {
+  printf 'Local hub: starting in %s. The first start can take a few minutes on a slow or\n' "$work"
+  printf "emulated machine. Wait for the client command before continuing.\n"
   local port
-  start_deadline=$((SECONDS + ${DIBS_START_TIMEOUT:-240}))
   for port in "$dolt_port" "$core_port" "$gateway_port"; do
     if (echo > "/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
       echo "Loopback port $port already occupied" >&2
@@ -198,8 +199,6 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   name=hub
   trap stop_local EXIT
   trap 'exit 1' INT TERM
-  printf 'Local hub: starting in %s. The first start can take a few minutes on a slow or\n' "$work"
-  printf "emulated machine. Wait for 'Local hub ready' before using the client.\n"
   start_local
   printf 'Local hub ready. In another terminal run: %q ready\n' "$work/client/bdh"
   wait -n || true

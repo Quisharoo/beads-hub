@@ -47,6 +47,11 @@ Apple Silicon). The build downloads the pinned core, Beads CLI and Dolt for your
 architecture; without a core pin for it, the image builds the core itself. You
 need no host Go, systemd or Tailscale. Leave host port 28132 free.
 
+The first `up -d` builds the image before starting the container. On an emulated
+machine this can take several minutes. Watch the build output for layer
+downloads and package installs. Container logs become available after the build.
+If you interrupt it, repeat `docker compose up -d` to reuse completed layers.
+
 ```bash
 docker compose up -d
 docker compose up --wait
@@ -64,11 +69,12 @@ docker compose exec hub dibs show hub-abc
 
 The health check runs an authenticated `dibs ready` query. A first start can
 take a few minutes on a slow or emulated machine; `docker compose logs hub`
-shows each step, and `up --wait` returns once the hub is ready. If startup has
-not finished within 240 seconds (`DIBS_START_TIMEOUT`), the launcher exits,
-naming the step and its log, and `up --wait` fails. Dolt and core listen only on
-container loopback. Docker publishes the CLI gateway on host `127.0.0.1:28132`.
-This single-client evaluation has no owner page or invites.
+shows each step, and `up --wait` returns once the hub is ready. Each service
+gets up to 240 seconds (`DIBS_START_TIMEOUT`) to open its port after launch.
+Workspace creation runs separately. Compose applies its own health check to the
+entire startup. Dolt and core listen only on container loopback. Docker
+publishes the CLI gateway on host `127.0.0.1:28132`. This single-client
+evaluation has no owner page or invites.
 
 Nothing leaves the machine at runtime from this image or the local launcher
 below. Stock bd 1.4.0 sends anonymous usage metrics by default (each command's
@@ -87,39 +93,86 @@ the tasks and credentials.
 For one machine, use the foreground launcher from the checkout. It binds Dolt,
 core and the CLI gateway to loopback ports 28130–28132. No front door or systemd
 setup is needed. Use Bash 4.3+, Node.js 22.16+, npm, Git, Python 3, jq, OpenSSL
-and the pinned binaries below. On Linux amd64 or arm64, the
-`fetch.sh --prebuilt` line below downloads those binaries and checks each
-SHA-256 against this checkout's pins. It needs only curl, sha256sum and tar, not
-Go. Rerun it after an interruption; it keeps files it already verified. If it
-reports a missing or stale `hub/core-linux-<arch>.pin`, run `git pull` and
-retry. To build the core from source instead, install Go 1.26.5+ with toolchain
-downloads enabled and Git, then use `--auto`.
+and the pinned binaries below.
+
+<details>
+<summary>Fresh Debian 12 or 13? Install the prerequisites</summary>
+
+Run these commands in Bash. If you already have Node.js 22.16 or newer and npm,
+keep them. Debian 12's default Node.js 18 is too old.
 
 ```bash
-npm ci --prefix hub --ignore-scripts
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git jq openssl python3 tar xz-utils
+node --version && npm --version
+```
+
+If either command is missing or Node is too old, install Node and npm under your
+home directory. This uses the latest Node 24 release for your CPU and checks the
+archive against the official checksum before unpacking it.
+
+```bash
+(
+  set -eu
+  case "$(dpkg --print-architecture)" in
+    amd64) arch=x64 ;;
+    arm64) arch=arm64 ;;
+    *) echo "Use an amd64 or arm64 machine" >&2; exit 1 ;;
+  esac
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  base=https://nodejs.org/dist/latest-v24.x
+  curl -fsSLO "$base/SHASUMS256.txt"
+  file=$(awk -v suffix="-linux-$arch.tar.xz" 'index($2, suffix) && $2 ~ /[.]tar[.]xz$/ {print $2}' SHASUMS256.txt)
+  curl -fsSLO "$base/${file:?No matching Node archive}"
+  grep -F "  $file" SHASUMS256.txt | sha256sum -c -
+  mkdir -p "$HOME/.local/node24"
+  tar -xJf "$file" --strip-components=1 -C "$HOME/.local/node24"
+)
+export PATH="$HOME/.local/node24/bin:$PATH"
+node --version && npm --version
+```
+
+Repeat the `export PATH="$HOME/.local/node24/bin:$PATH"` command in each new
+terminal where you run the launcher.
+
+</details>
+
+From the checkout root on Linux amd64 or arm64, run the setup script once. It
+installs npm dependencies while `fetch.sh --prebuilt` downloads the binaries and
+checks each SHA-256 against this checkout's pins. The download needs curl,
+sha256sum and tar. Rerun setup after an interruption to reuse verified binaries.
+If it reports a missing or stale `hub/core-linux-<arch>.pin`, run `git pull` and
+retry. To build the core from source instead, install Go 1.26.5+ with toolchain
+downloads enabled and Git, then run `npm ci --prefix hub --ignore-scripts` and
+`bash scripts/contract/fetch.sh "$HOME/dibs-bin" --auto` instead of setup.
+
+```bash
 bin="$HOME/dibs-bin"
-bash scripts/contract/fetch.sh "$bin" --prebuilt
-bash hub/local.sh "$HOME/dibs-state" "$bin/core/bd" "$bin/bd" "$bin/dolt"
+bash scripts/setup-local.sh "$bin" &&
+  bash hub/local.sh "$HOME/dibs-state" "$bin/core/bd" "$bin/bd" "$bin/dolt"
 ```
 
 The launcher prints each startup step. Wait for `Local hub ready`, then in
 another terminal run `"$HOME/dibs-state/client/bdh" ready`; before that, the
 client only reports the current step. Tool notes from the first start go to
-`startup.log` in the state directory and are shown only if a step fails. A step
-still waiting after 240 seconds (`DIBS_START_TIMEOUT`) fails with its log path.
-Ctrl-C also stops the database proxy the core starts, within 5 seconds. This
-client has the standard CLI operations, including task writes, without
-cross-holder release. Keep the whole state directory private (0700). It contains
-the database, project, logs and credentials. Stop with Ctrl-C and repeat the
-launcher command with the same directory to resume. Keep the checkout and
-binaries in place for the generated wrapper.
+`startup.log` in the state directory and are shown only if a step fails. Each
+service has 240 seconds (`DIBS_START_TIMEOUT`) to open its port after launch.
+Workspace creation does not count against this wait. Ctrl-C also stops the
+database proxy the core starts, within 5 seconds. This client has the standard
+CLI operations, including task writes, without cross-holder release. Keep the
+whole state directory private (0700). It contains the database, project, logs
+and credentials. Stop with Ctrl-C and repeat the launcher command with the same
+directory to resume. Keep the checkout and binaries in place for the generated
+wrapper.
 
 ## Two agents on one trial hub
 
-Each agent session claims under its own name, so two sessions on one machine
-compete for tasks just as two machines would. `BEADS_CALLER_SESSION` names the
-session. Set it in each terminal; coding agents such as Claude Code and Codex
-set their own.
+Each agent session has its own holder ID, so two sessions on one machine compete
+for tasks just as two machines would. `BEADS_CALLER_SESSION` names the session.
+Set it in each terminal; coding agents such as Claude Code and Codex set their
+own.
 
 Terminal A creates two tasks and claims the first:
 
@@ -138,15 +191,17 @@ terminal A:
 ```bash
 dibs() { "$HOME/dibs-state/client/bdh" "$@"; }
 export BEADS_CALLER_SESSION=b
-one=<task one ID> two=<task two ID>
+one='paste first ID here' two='paste second ID here'
 dibs update "$one" --claim # fails: 409 already_claimed
 dibs ready                 # lists only task two
 dibs update "$two" --claim # succeeds
 ```
 
-`dibs show "$one"` still names session A as the assignee. With Compose, run each
-command as `docker compose exec -e BEADS_CALLER_SESSION=a hub dibs …` (or `=b`),
-since each `exec` is a new process.
+Run `dibs show "$one"`. The assignee has a generated suffix. Under
+`claimed_via`, check that `holder` matches the assignee and `session` is still
+`a`. With Compose, run each command as
+`docker compose exec -e BEADS_CALLER_SESSION=a hub dibs …` (or `=b`), since each
+`exec` is a new process.
 
 Sessions share their machine's key. On a shared hub, each separately enrolled
 machine has its own key, approved once by the owner, and can be disconnected on
