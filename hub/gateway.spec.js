@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { createAutomationApp } from './automation.js';
 import { assertInlineAllowed } from './csp-fixture.js';
-import { enrollment, listenPrivate } from './enroll.js';
+import { conventionsRoute, enrollment, listenPrivate } from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
 import { styleHash } from './page.js';
 import { createPublicApp } from './public.js';
@@ -77,16 +77,13 @@ async function automation(t, options, header_timeout, fronted) {
     JSON.stringify({
       ci: {
         sha256: createHash('sha256').update(bearer).digest('hex'),
-        tools: ['ready', 'claim', 'comment', 'create']
+        tools: ['ready', 'claim', 'comment', 'create', 'list']
       }
     })
   );
-  const { port, base } = await listen(
-    t,
-    createAutomationApp(gateway, registry, options),
-    header_timeout,
-    fronted
-  );
+  const app = createAutomationApp(gateway, registry, options);
+  conventionsRoute(app, directory, registry);
+  const { port, base } = await listen(t, app, header_timeout, fronted);
   return {
     port,
     base,
@@ -94,6 +91,79 @@ async function automation(t, options, header_timeout, fronted) {
     headers: { ...HEADERS, Authorization: `Bearer ${bearer}` }
   };
 }
+
+test('automation discovers its grants and files a labelled child in one create', async (t) => {
+  const { base, headers, registry } = await automation(t);
+  await writeFile(join(registry, '..', 'conventions.md'), 'Use repo:example');
+  for (const path of ['/tools', '/conventions'])
+    assert.equal((await fetch(base + path)).status, 401);
+  const index = await fetch(base + '/tools', { headers });
+  assert.equal(index.headers.get('cache-control'), 'no-store');
+  const { tools, scopes } = await index.json();
+  assert.deepEqual(scopes, ['list', 'ready', 'create', 'claim', 'comment']);
+  assert.deepEqual(
+    tools.map(/** @param {{name:string}} tool */ (tool) => tool.name),
+    scopes
+  );
+  const schema = tools[2].inputSchema;
+  assert.equal(schema.properties.parent.type, 'string');
+  assert.equal(schema.properties.labels.type, 'array');
+  assert.deepEqual(schema.required, ['title']);
+  assert.equal(
+    await (await fetch(base + '/conventions', { headers })).text(),
+    'Use repo:example'
+  );
+  const result = await fetch(base + '/tools/create', {
+    headers,
+    method: 'POST',
+    body: JSON.stringify({
+      title: 'Child',
+      parent: 'hub-1',
+      labels: ['repo:example']
+    })
+  });
+  const { body, path, method } = await result.json();
+  assert.equal(path, '/issues');
+  assert.equal(method, 'POST');
+  assert.deepEqual(body.dependencies, [
+    { target_id: 'hub-1', type: 'parent-child' }
+  ]);
+  assert.deepEqual(body.labels, ['repo:example']);
+  assert.equal(body.actor, 'ci');
+  assert.equal(body.owner, 'ci');
+  await writeFile(registry, '{}');
+  for (const route of ['/tools', '/conventions'])
+    assert.equal((await fetch(base + route, { headers })).status, 401);
+});
+
+test('automation reports field constraints and accepts opaque list cursors', async (t) => {
+  const { base, headers } = await automation(t);
+  /**
+   * @param {string} name
+   * @param {object} input
+   */
+  const post = (name, input) =>
+    fetch(base + '/tools/' + name, {
+      headers,
+      method: 'POST',
+      body: JSON.stringify(input)
+    });
+  const invalid = await post('list', { status: 'unknown' });
+  assert.equal(invalid.status, 400);
+  const { issues } = await invalid.json();
+  assert.equal(issues[0].field, 'status');
+  assert.ok(issues[0].allowed.includes('blocked'));
+  const child = await post('create', { title: '', parent: '../invalid' });
+  assert.equal(child.status, 400);
+  const { error } = await child.json();
+  assert.match(error, /title/);
+  assert.match(error, /parent/);
+  const cursor = 'a+/=';
+  assert.deepEqual((await (await post('list', { cursor })).json()).params, {
+    limit: 25,
+    cursor
+  });
+});
 
 test('rejects requests without a bearer', async (t) => {
   const { base } = await automation(t);

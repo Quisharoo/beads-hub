@@ -10,6 +10,7 @@ import {
   invokeTool,
   isTool,
   registerTools,
+  toolIndex,
   workTools
 } from './tools.js';
 
@@ -101,52 +102,77 @@ export function createAutomationApp(gateway, file, limits) {
  */
 export function mountTasks(app, file, { name: space, gateway, tools }) {
   const base = space === 'work' ? '' : '/' + space;
-  app.all([base + '/tools/:tool', base + '/mcp'], async (request, response) => {
-    const identity = await spaceIdentity(file, bearerToken(request), space);
-    if (!identity) {
-      response.set('WWW-Authenticate', 'Bearer').status(401).json({
-        error:
-          'Missing or invalid automation bearer. Ask the hub owner for a registered credential.'
-      });
-      return;
-    }
-    const allowed = tools.filter((tool) => identity.tools.includes(tool));
-    if (request.params.tool === undefined)
-      return serveMcp(
-        request,
-        response,
-        (server) => registerTools(server, gateway, identity.actor, allowed),
-        { owner: gateway, key: `${identity.actor}:${allowed.join(',')}` }
-      );
-    if (request.method !== 'POST') return response.sendStatus(405);
-    const name = request.params.tool;
-    if (!isTool(name) || !allowed.includes(name)) {
-      response.status(403).json({
-        error: isTool(name)
-          ? 'Ask the hub owner to grant automation scope ' + name
-          : 'Unsupported automation tool.'
-      });
-      return;
-    }
-    try {
-      const payload = JSON.parse(response.locals.raw_body.toString('utf8'));
-      response.json(await invokeTool(gateway, name, identity.actor, payload));
-    } catch (error) {
-      if (error instanceof z.ZodError || error instanceof SyntaxError) {
-        response.status(400).json({ error: 'invalid arguments' });
+  app.all(
+    [base + '/tools', base + '/tools/:tool', base + '/mcp'],
+    async (request, response) => {
+      const identity = await spaceIdentity(file, bearerToken(request), space);
+      if (!identity) {
+        response.set('WWW-Authenticate', 'Bearer').status(401).json({
+          error:
+            'Missing or invalid automation bearer. Ask the hub owner for a registered credential.'
+        });
         return;
       }
-      if (error instanceof ToolError) {
-        response
-          .status(
-            error.status >= 400 && error.status <= 599 ? error.status : 503
-          )
-          .json({ error: error.message });
+      const allowed = tools.filter((tool) => identity.tools.includes(tool));
+      if (request.path === base + '/tools') {
+        if (request.method !== 'GET')
+          return response.set('Allow', 'GET').sendStatus(405);
+        return response
+          .set('Cache-Control', 'no-store')
+          .json({ scopes: allowed, tools: toolIndex(allowed) });
+      }
+      if (request.params.tool === undefined)
+        return serveMcp(
+          request,
+          response,
+          (server) => registerTools(server, gateway, identity.actor, allowed),
+          { owner: gateway, key: `${identity.actor}:${allowed.join(',')}` }
+        );
+      if (request.method !== 'POST') return response.sendStatus(405);
+      const name = request.params.tool;
+      if (!isTool(name) || !allowed.includes(name)) {
+        response.status(403).json({
+          error: isTool(name)
+            ? 'Ask the hub owner to grant automation scope ' + name
+            : 'Unsupported automation tool.'
+        });
         return;
       }
-      response.status(503).json({ error: 'Beads is unavailable' });
+      try {
+        const payload = JSON.parse(response.locals.raw_body.toString('utf8'));
+        response.json(await invokeTool(gateway, name, identity.actor, payload));
+      } catch (error) {
+        if (error instanceof z.ZodError) {
+          const issues = error.issues.map((issue) => ({
+            field:
+              issue.code === 'unrecognized_keys'
+                ? issue.keys.join(', ')
+                : issue.path.join('.') || 'body',
+            reason: issue.message,
+            ...(issue.code === 'invalid_value' ? { allowed: issue.values } : {})
+          }));
+          response.status(400).json({
+            error: issues.map((i) => i.field + ': ' + i.reason).join('; '),
+            issues
+          });
+          return;
+        }
+        if (error instanceof SyntaxError) {
+          response.status(400).json({ error: 'Expected a JSON request body.' });
+          return;
+        }
+        if (error instanceof ToolError) {
+          response
+            .status(
+              error.status >= 400 && error.status <= 599 ? error.status : 503
+            )
+            .json({ error: error.message });
+          return;
+        }
+        response.status(503).json({ error: 'Beads is unavailable' });
+      }
     }
-  });
+  );
 }
 
 /**

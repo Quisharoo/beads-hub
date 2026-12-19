@@ -77,7 +77,7 @@ async function main() {
       cliSpaces,
       config === undefined ? undefined : installerPin(JSON.parse(config))
     );
-    conventionsRoute(app, directory);
+    conventionsRoute(app, directory, join(directory, 'automation.json'));
     // Funnel (or the proxy profile) fronts 18135 and 18132. Only the proxy
     // profile, which needs owner-key approval, fronts 18133 too: on a
     // Tailscale hub the tailnet reaches it, and machines are told apart by

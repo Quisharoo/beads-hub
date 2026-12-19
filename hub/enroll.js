@@ -228,7 +228,7 @@ export function identityRoute(
       return res
         .status(401)
         .send(
-          'Invalid CLI credential. Rerun the installer or ask the owner to restore access.'
+          'Invalid credential. Check your bearer or ask the owner to restore access.'
         );
     // Machines report their client so the admin page can list those behind.
     await recordClient(directory, client.actor, req.query.client).catch(
@@ -272,17 +272,22 @@ export function identityRoute(
  *
  * @param {Express} app
  * @param {string} directory
+ * @param {string} [automationFile] - Only on the private automation listener.
  */
-export function conventionsRoute(app, directory) {
+export function conventionsRoute(app, directory, automationFile) {
   app.get('/conventions', async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    if (
-      !(await authenticate(join(directory, 'cli.json'), bearerToken(req), true))
-    )
+    const token = bearerToken(req);
+    const client = await authenticate(join(directory, 'cli.json'), token, true);
+    const automation =
+      !client && automationFile
+        ? await authenticate(automationFile, token)
+        : undefined;
+    if (!client && !automation?.tools.some((name) => workTools.includes(name)))
       return res
         .status(401)
         .send(
-          'Invalid CLI credential. Rerun the installer or ask the owner to restore access.'
+          'Invalid credential. Check your bearer or ask the owner to restore access.'
         );
     const text = await readFile(
       join(directory, 'conventions.md'),
