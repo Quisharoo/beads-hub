@@ -231,6 +231,13 @@ refused 'dispatch guard: batchApply update cannot add a dispatch label' 'may not
   abuse --data '{"items":[{"kind":"update","update":{"target":"'"$target"'","patch":{"labels":["dispatch"]}}}]}' "$g/issues:batchApply"
 mv -f "$work/config/policy.save" "$work/config/policy.json"
 
+# Query core through the gateway without the wrapper's parked-label exclusion.
+# A label alone would still leak open waits to the compact ready view.
+target_ready() {
+  bd ready --limit 0 --json | jq -e --arg id "$target" --argjson expected "$1" \
+    'type == "array" and (any(.[]; .id == $id) == $expected)'
+}
+check 'target is ready before dispatch' target_ready true
 check 'claim before parking' bdh_session holder update "$target" --claim
 claimant=$(bd show "$target" --json | jq -er '.[0].assignee')
 check 'holder atomically parks a wait through the gateway' bdh_session holder update "$target" \
@@ -239,7 +246,9 @@ check 'holder atomically parks a wait through the gateway' bdh_session holder up
 check 'parked wait is blocked and unassigned' jq -e \
   '.[0] | .status == "blocked" and (.assignee // "") == "" and .metadata.verify_pr == "7" and (.labels | index("parked") != null)' \
   <<< "$(bd show "$target" --json)"
+check 'parked wait is absent from ready' target_ready false
 check 'resume after parking' bd update "$target" --status open --remove-label parked --unset-metadata verify_pr
+check 'resumed work returns to ready' target_ready true
 
 if ((failures)); then
   echo "$failures contract check(s) failed. Logs:" >&2
