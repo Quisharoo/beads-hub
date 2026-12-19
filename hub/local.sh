@@ -82,6 +82,18 @@ wait_port() {
   fail_step "$log" "$name did not open port $port within DIBS_START_TIMEOUT=${DIBS_START_TIMEOUT:-240}s."
 }
 
+# The configured client exists before the core and gateway are listening.
+# Keep the same startup response through the authenticated probe.
+client_header() {
+  printf '#!/usr/bin/env bash\nset -eu\nstatus=$(cat %q 2>/dev/null || echo "not started")\n' "$work/startup"
+  cat <<'STUB'
+if [[ $status != ready && ${DIBS_LOCAL_PROBE:-} != 1 ]]; then
+  echo "The local hub is not ready yet ($status). Wait for the launcher to print the client command, then retry." >&2
+  exit 75
+fi
+STUB
+}
+
 # Until the real client exists, bdh says the hub is still starting instead of
 # "No such file or directory".
 placeholder_client() {
@@ -96,13 +108,7 @@ placeholder_client() {
   [[ ! -e $work/client/bdh ]] || return 0
   local tmp
   tmp=$(mktemp "$work/client/.bdh.XXXXXXXX")
-  {
-    printf '#!/usr/bin/env bash\nstatus=$(cat %q 2>/dev/null || echo "not started")\n' "$work/startup"
-    cat <<'STUB'
-echo "The local hub is not ready yet ($status). Wait for the launcher to print the client command, then retry." >&2
-exit 75
-STUB
-  } > "$tmp"
+  { client_header; echo 'exit 75'; } > "$tmp"
   chmod 700 "$tmp"
   mv "$tmp" "$work/client/bdh"
 }
@@ -114,7 +120,7 @@ configure_client() {
     cd "$work/client"
     stage=$(mktemp .bdh.XXXXXXXX)
     {
-      printf '#!/usr/bin/env bash\nset -eu\n'
+      client_header
       printf 'export BEADS_DIR=%q BEADS_HUB_MACHINE=%q BEADS_HUB_PROJECT=%q\n' "$work/client/.beads" "$name" "$project"
       printf 'export BEADS_HUB_URL=http://127.0.0.1:%s BEADS_HUB_TOKEN_FILE=%q\n' "$gateway_port" "$work/client/token"
       cat <<'WRAPPER'
@@ -187,7 +193,7 @@ start_local() {
   wait_port gateway "$gateway_port" "$work/gateway.log"
 
   step 'checking an authenticated ready query'
-  quiet "$work/client/bdh" ready --limit 1
+  DIBS_LOCAL_PROBE=1 quiet "$work/client/bdh" ready --limit 1
   set_status ready
 }
 
