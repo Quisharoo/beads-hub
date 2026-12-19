@@ -92,7 +92,7 @@ check_release_conflicts() {
     fi
     utc=$(date -u +%H%M)
     if (( 10#$utc >= 10#$start && 10#$utc < 10#$end )); then
-      echo 'Beads Hub release refused during the configured sync window (UTC).' >&2
+      echo 'Dibs release refused during the configured sync window (UTC).' >&2
       return 75
     fi
   done
@@ -104,16 +104,16 @@ check_release_conflicts() {
     else
       lock_status=$?
       if (( lock_status == 75 )); then
-        echo 'Beads Hub release refused: conflicting deploy is running.' >&2
+        echo 'Dibs release refused: conflicting deploy is running.' >&2
       else
-        echo 'Beads Hub release refused: lock probe failed.' >&2
+        echo 'Dibs release refused: lock probe failed.' >&2
       fi
       return "$lock_status"
     fi
   fi
 
   if [[ -n ${BEADS_SYNC_UNIT:-} ]] && systemctl --user is-active --quiet "$BEADS_SYNC_UNIT"; then
-    echo 'Beads Hub release refused: conflicting sync is active.' >&2
+    echo 'Dibs release refused: conflicting sync is active.' >&2
     return 75
   fi
 }
@@ -229,7 +229,7 @@ preflight || exit 2
 install -d -m 700 "$root/releases" "$state/dolt" "$state/workspace" "$state/oauth" "$dolt_root" "$units"
 exec 9>"$root/deploy.lock"
 flock -n 9 || {
-  echo "Beads Hub release refused: another deploy holds $root/deploy.lock; the next run retries." >&2
+  echo "Dibs release refused: another deploy holds $root/deploy.lock; the next run retries." >&2
   exit 75
 }
 umask 077
@@ -587,4 +587,4 @@ if [[ $mode == deploy || -f $release/hub/prune-releases.sh ]]; then
   bash "$release/hub/prune-releases.sh" "$root" 10 "$sha" ${prior:+"$prior"} ||
     echo 'Could not prune old releases; disk use will grow.' >&2
 fi
-printf 'Beads Hub release %s active\n' "$sha"
+printf 'Dibs release %s active\n' "$sha"

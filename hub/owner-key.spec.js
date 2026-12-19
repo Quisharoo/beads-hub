@@ -295,7 +295,7 @@ test('a Tailscale hub keeps its Tailscale wording', async (t) => {
     assert(installer.includes(TAILSCALE_LINE));
   assert(output.includes(TAILSCALE_LINE.replace('$host', host)));
   assert.deepEqual(page, {
-    open: 'Keep this tab open. On the owner’s phone, turn on Tailscale and open the Beads Hub alert or the private admin bookmark.',
+    open: 'Keep this tab open. On the owner’s phone, turn on Tailscale and open the Dibs alert or the private admin bookmark.',
     here: 'If this is the owner’s Tailscale device'
   });
 });

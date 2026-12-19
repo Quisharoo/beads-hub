@@ -179,7 +179,7 @@ test('the owner page copies an agent invite that grants nothing by itself', asyn
     .replaceAll('&amp;', '&');
   assert.equal(invite, agentInvite(host));
   assert.ok(invite.includes('https://hub.owner.test/join'));
-  assert.ok(invite.includes('`bdh ready --limit 1`'));
+  assert.ok(invite.includes('`dibs ready --limit 1`'));
   assert.match(invite, /approve/);
   // No secret material: no key, digest, token, approval link or owner login.
   assert.doesNotMatch(invite, /[a-f0-9]{12,}/i);

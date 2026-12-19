@@ -48,6 +48,13 @@ class Lifecycle(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_hub_rename_preserves_open_tasks(self):
+        row = dict(task(), labels=["repo:beads-hub"])
+        self.assertEqual(d.repository(row, "org/app"), "org/beads-hub")
+        self.assertEqual(d.repository(row, "org/app", "dibs"), "org/dibs")
+        with self.assertRaises(ValueError):
+            d.repository(row, "org/app", "../wrong")
+
     def test_run_handoff(self):
         for state in ("queued", "in_progress", "completed"):
             for result in ("success", "failure", "cancelled"):

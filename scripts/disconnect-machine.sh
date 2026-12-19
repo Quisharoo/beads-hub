@@ -22,3 +22,12 @@ jq -e --arg name "$1" 'del(.[$name])' "$config/cli.json" > "$stage"
 mv -f -- "$stage" "$config/cli.json"
 HUB
 rm -f -- "$config/$name.gateway.token"
+# A hub operator can revoke a different machine. Keep their local client.
+bin="$HOME/.local/bin"
+if [[ -f $bin/bdh && ! -L $bin/bdh ]] &&
+   grep -Fxq "export BEADS_HUB_MACHINE=$name" "$bin/bdh"; then
+  if [[ $(readlink "$bin/dibs" || :) == bdh ]]; then
+    rm -f -- "$bin/dibs"
+  fi
+  rm -f -- "$bin/bdh"
+fi

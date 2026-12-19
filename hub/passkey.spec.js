@@ -260,7 +260,8 @@ async function hub(t) {
   async function register(passkey) {
     const options = await post('/admin/passkey/challenge', {}, keySession);
     assert.equal(options.status, 200, options.body);
-    const { challenge } = JSON.parse(options.body);
+    const { challenge, rp } = JSON.parse(options.body);
+    assert.deepEqual(rp, { id: host, name: 'Dibs' });
     return post(
       '/admin/passkey/register',
       attest(passkey, challenge),

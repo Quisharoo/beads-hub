@@ -23,7 +23,7 @@ export async function serveMcp(request, response, register) {
     });
     return;
   }
-  const server = new McpServer({ name: 'Beads Hub', version: '1.0.0' });
+  const server = new McpServer({ name: 'Dibs', version: '1.0.0' });
   register(server);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

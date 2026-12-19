@@ -243,7 +243,7 @@ printf '%s\n' "$invite"
 grep -qF 'Copy invite for an agent' <<< "$(admin)" || fail '/admin has no copy action'
 link=$(grep -oE 'https://[^ ]+/join' <<< "$invite")
 [[ $link == "https://$host/join" ]] || fail "the invite names $link, not https://$host/join"
-grep -qF 'bdh ready --limit 1' <<< "$invite" || fail 'the invite does not list one ready task'
+grep -qF 'dibs ready --limit 1' <<< "$invite" || fail 'the invite does not list one ready task'
 grep -qE '[0-9a-f]{12,}' <<< "$invite" && fail 'the invite carries hex that may be a key or digest'
 grep -qF "$key" <<< "$invite" && fail 'the invite carries the owner key'
 pass 'the owner page invite names this hub and carries no secret'
@@ -279,29 +279,29 @@ pass 'the owner approves the machine after matching its code'
 run install
 export PATH=$HOME/.local/bin:$PATH
 [[ $(stat -c %a "$config/ca.pem") == 600 ]] || fail 'ca.pem is not 0600'
-health=$(bdh health)
+health=$(dibs health)
 echo "$health"
-grep -q 'connected=true' <<< "$health" && grep -q 'read=ok' <<< "$health" || fail 'bdh health'
-pass 'bdh health over the private CA'
+grep -q 'connected=true' <<< "$health" && grep -q 'read=ok' <<< "$health" || fail 'dibs health'
+pass 'dibs health over the private CA'
 
 step 'Step 8: work and a human gate'
 project=$work/project
 git init -q "$project"
 cd "$project"
-bdh setup >/dev/null
-id=$(bdh create --silent 'Proxy front door check' --acceptance 'The owner answered its gate')
-ready=$(bdh ready --limit 1)
+dibs setup >/dev/null
+id=$(dibs create --silent 'Proxy front door check' --acceptance 'The owner answered its gate')
+ready=$(dibs ready --limit 1)
 echo "$ready"
-grep -qF "$id" <<< "$ready" || fail 'bdh ready --limit 1 does not list the new task'
+grep -qF "$id" <<< "$ready" || fail 'dibs ready --limit 1 does not list the new task'
 pass 'the invited machine lists one ready task'
-gate=$(bdh gate create --type=human --blocks "$id" --json --reason \
+gate=$(dibs gate create --type=human --blocks "$id" --json --reason \
   '{"kind":"task","what":"Confirm the proxy front door works","when_where":"Any browser, one minute","steps":["Open the admin page"],"done_when":"The gate is closed"}' |
   jq -r '.id // .gate.id // empty')
 [[ -n $gate ]] || fail 'no gate id'
 grep -qF "<b>$gate</b>" <<< "$(admin)" || fail 'the owner page does not list the gate'
 pass 'the owner sees the human gate on /admin'
-bdh gate resolve "$gate" --reason 'Answered by the front door check'
+dibs gate resolve "$gate" --reason 'Answered by the front door check'
 if grep -qF "<b>$gate</b>" <<< "$(admin)"; then fail 'the answered gate is still listed'; fi
-bdh close "$id" --reason 'Front door check passed'
+dibs close "$id" --reason 'Front door check passed'
 pass 'gate answered and task closed'
 printf '\nProxy front door: all checks passed.\n'
