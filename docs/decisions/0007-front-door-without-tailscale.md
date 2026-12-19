@@ -131,3 +131,7 @@ passkey on `/admin/login`.
   installer, `bdh` and `bd`, scoped to hub traffic.
 - 2026-12-19 (hub-o71od) Passkey sign-in for owner-key hubs; the owner key stays
   as recovery and is required to add or remove a passkey.
+- 2026-12-19 (hub-a9xbb) Checked end to end on a fresh runner with Caddy's
+  internal CA (`Front door` workflow). Caddy sends `X-Forwarded-Host` as
+  `<host>:10000` and replaces client `X-Forwarded-Host` and `X-Forwarded-For`,
+  as assumed above.
