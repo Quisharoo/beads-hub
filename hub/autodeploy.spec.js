@@ -141,6 +141,12 @@ exit "\${FAKE_STATUS:-0}"`
     '#!/bin/sh\necho "bdh $*" >> "$CALLS"\n[ "$1" = create ] && echo hub-new\n[ "$1" = show ] && echo \'[{"status":"open","revision":"123"}]\' \nexit 0\n',
     { mode: 0o755 }
   );
+  // The public listener is enabled only when a test says so.
+  writeFileSync(
+    join(dir, 'systemctl'),
+    '#!/bin/sh\n[ "$FAKE_PUBLIC" = enabled ]\n',
+    { mode: 0o755 }
+  );
   const calls = join(dir, 'calls');
   /** @param {Record<string,string>} [extra] */
   const run = (extra = {}) =>
@@ -152,6 +158,7 @@ exit "\${FAKE_STATUS:-0}"`
         BEADS_HUB_ROOT: join(dir, 'root'),
         BEADS_HUB_BDH: join(dir, 'bdh'),
         BEADS_DEPLOY_GNUPGHOME: trusted,
+        BEADS_HUB_SYSTEMCTL: join(dir, 'systemctl'),
         CALLS: calls,
         ...extra
       }
@@ -175,6 +182,16 @@ test(
     writeFileSync(join(dir, 'root/deployed'), sha + '\n');
     assert.equal(run().status, 0);
     assert.equal(log(), '', 'redeployed an unchanged main');
+  }
+);
+
+test(
+  "keeps the operator's public listener across unattended deploys (hub-cwt1x)",
+  { skip: !GPG && 'needs gpg' },
+  (t) => {
+    const { sha, run, log } = fixture(t);
+    assert.equal(run({ FAKE_PUBLIC: 'enabled' }).status, 0);
+    assert.equal(log(), `deploy deploy ${sha} --enable-public\n`);
   }
 );
 
