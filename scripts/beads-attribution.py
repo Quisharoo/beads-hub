@@ -344,9 +344,9 @@ def unclaim(bead, want_json, binary=None, force=False, reason=None):
         response = json.loads(result.stdout)
         if response.get("changed") is not True:
             detail = response.get("detail")
-            if response.get("changed") is False:
-                # A normal unclaim names our own session. A different holder
-                # fails core's comparison without triggering the gateway's 403.
+            if not force or response.get("changed") is False:
+                # Ordinary unclaim compares our own session at core. A refusal
+                # can be an error envelope without a changed field.
                 detail = "Only the holder or a coordinator can release this claim. " + (
                     detail or "Check the current holder."
                 )

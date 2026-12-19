@@ -755,13 +755,14 @@ import io, os
 from contextlib import redirect_stderr
 from subprocess import CompletedProcess
 from unittest.mock import patch
-reply = CompletedProcess([], 0, json.dumps({"changed": False, "detail": "claim moved"}))
-with patch.dict(os.environ, BEADS_ACTOR="desk/shell/abc", BEADS_HUB_TOKEN_FILE=sys.argv[1],
-                BEADS_HUB_LEASE=".shell.x", BEADS_HUB_PROJECT="p", BEADS_HUB_URL="https://hub"), \\
-     patch("subprocess.run", return_value=reply), redirect_stderr(io.StringIO()) as err:
-    assert m["unclaim"]("hub-aki", False) == 1
-    assert "Only the holder or a coordinator can release" in err.getvalue()
-    assert "claim moved" in err.getvalue()
+for body in ({"changed": False, "detail": "claim moved"}, {"detail": "claim moved"}):
+    reply = CompletedProcess([], 0, json.dumps(body))
+    with patch.dict(os.environ, BEADS_ACTOR="desk/shell/abc", BEADS_HUB_TOKEN_FILE=sys.argv[1],
+                    BEADS_HUB_LEASE=".shell.x", BEADS_HUB_PROJECT="p", BEADS_HUB_URL="https://hub"), \\
+         patch("subprocess.run", return_value=reply), redirect_stderr(io.StringIO()) as err:
+        assert m["unclaim"]("hub-aki", False) == 1
+        assert "Only the holder or a coordinator can release" in err.getvalue()
+        assert "claim moved" in err.getvalue()
 `);
 });
 
