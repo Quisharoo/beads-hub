@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
+from fake_commands import Hub
+
 spec = importlib.util.spec_from_file_location("sync", Path(__file__).with_name("sync.py"))
 sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
@@ -30,26 +32,6 @@ def pr(**changes):
 
 def check(name, conclusion, status="COMPLETED"):
     return {"name": name, "status": status, "conclusion": conclusion}
-
-
-class Hub:
-    """Records bdh writes; answers reads from the beads it holds."""
-
-    def __init__(self, beads=(), prs=(), views=None):
-        self.beads = {bead["id"]: bead for bead in beads}
-        self.prs, self.views, self.writes = list(prs), views or {}, []
-
-    def __call__(self, *args, parse=True):
-        if args[:2] == ("bdh", "show"):
-            return [self.beads[args[2]]]
-        if args[:3] == ("gh", "pr", "list"):
-            return self.prs
-        if args[:3] == ("gh", "pr", "view"):
-            return self.views[args[3]]
-        if args[:2] == ("gh", "api"):
-            return [] if "rules" in args[2] else {"contexts": sorted(REQUIRED)}
-        self.writes.append(args[:3])
-        return {"id": "hub-new"}
 
 
 class HubDeployLag(unittest.TestCase):
@@ -299,22 +281,13 @@ class Pulls(unittest.TestCase):
              "detailsUrl": "https://github.com/o/r/actions/runs/5/job/66"},
             {"context": "codex-review", "state": "FAILURE"}])])
 
-        def command(*args, parse=True):
-            path = args[2] if len(args) > 2 else ""
-            if args[2:3] == ("--allow-escape-sequences",) and args[3].endswith("/jobs/66/logs"):
-                return log
-            if args[2] == "--allow-escape-sequences" and args[3].endswith("/jobs/66/logs"):
-                return log
-            if path == "repos/o/r/check-runs/66/annotations?per_page=50":
-                return [{"annotation_level": "failure", "message": "Process completed with exit code 1."}]
-            if path == "graphql":
-                return {"data": {"repository": {"pullRequest": {"reviewThreads": {
-                    "pageInfo": {"hasNextPage": False}, "nodes": [thread]}}}}}
-            if path.startswith("repos/o/r/rules") or path.endswith("required_status_checks"):
-                return [] if "rules" in path else {"contexts": ["validation", "codex-review"]}
-            return hub(*args, parse=parse)
-
-        sync.command = command
+        hub.required = ("validation", "codex-review")
+        hub.reply("gh", "api", "repos/o/r/actions/jobs/66/logs", value=log)
+        hub.reply("gh", "api", "repos/o/r/check-runs/66/annotations?per_page=50",
+                  value=[{"annotation_level": "failure", "message": "Process completed with exit code 1."}])
+        hub.reply("gh", "api", "graphql", value={"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False}, "nodes": [thread]}}}}})
+        sync.command = hub
         (_, _, state, details, *_), = sync.pulls("o/r", {})
         self.assertEqual(state, "stuck")
         self.assertIn("> validation log 1: [warn] docs/decisions/0001-unattended-landing.md", details)
@@ -338,19 +311,9 @@ class Pulls(unittest.TestCase):
             {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
              "detailsUrl": "https://github.com/o/r/actions/runs/5/job/88"}])])
 
-        def command(*args, parse=True):
-            path = args[2] if len(args) > 2 else ""
-            if args[2:3] == ("--allow-escape-sequences",):
-                job = args[3].rsplit("/jobs/", 1)[1].split("/")[0]
-                self.assertNotEqual(job, "88", "a passing job is not evidence")
-                return logs[job]
-            if path.endswith("/annotations?per_page=50"):
-                return []
-            if path.startswith("repos/o/r/rules") or path.endswith("required_status_checks"):
-                return [] if "rules" in path else {"contexts": ["validation"]}
-            return hub(*args, parse=parse)
-
-        sync.command = command
+        for job, log in logs.items():
+            hub.reply("gh", "api", f"repos/o/r/actions/jobs/{job}/logs", value=log)
+        sync.command = hub
         (_, _, state, details, *_), = sync.pulls("o/r", {})
         self.assertEqual(state, "stuck")
         self.assertIn("> host-checks log 1: \u2716 agent docs name repo paths that exist", details)
