@@ -65,18 +65,8 @@ land_hook() {
     [[ -n $number ]] || continue
     blob=$("$gh" api "repos/$consumer/contents/$hook_path?ref=$head" -q .sha) || return 1
     [[ $blob == "$expected" ]] || continue
-    # GitHub can leave auto-merge armed indefinitely. Recheck the exact
-    # hook-only head and let branch protection enforce the merge as usual.
+    # ops-sync owns recovery if GitHub leaves auto-merge armed.
     echo "Waiting for cloud hook PR $consumer#$number."
-    local pr
-    pr=$("$gh" pr view "$number" -R "$consumer" \
-      --json headRefOid,baseRefName,isDraft,mergeStateStatus,changedFiles,files) || return 1
-    jq -e --arg head "$head" --arg path "$hook_path" '
-      .headRefOid == $head and .baseRefName == "main" and .isDraft == false
-      and .mergeStateStatus == "CLEAN" and .changedFiles == 1 and .files[0].path == $path
-    ' <<< "$pr" >/dev/null || return 0
-    "$gh" pr checks "$number" -R "$consumer" --required || return 0
-    "$gh" pr merge "$number" -R "$consumer" --squash --match-head-commit "$head" || return 1
     return 0
   done <<< "$open"
   [[ $("$gh" pr list -R "$consumer" --head "$branch" --state all --json number -q length) == 0 ]] || return 0

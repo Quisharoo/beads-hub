@@ -440,6 +440,26 @@ class AutoMerge(unittest.TestCase):
         self.assertEqual(enabled, [7])
         self.assertEqual(hub.writes, [("gh", "pr", "merge")])
 
+    def test_armed_squash_recovery_requires_a_clean_checked_head_on_main(self):
+        ready = pr(autoMergeRequest={"mergeMethod": "SQUASH"}, baseRefName="main",
+                   mergeStateStatus="CLEAN", headRefOid="checked")
+        held = [dict(ready, number=n, **change) for n, change in enumerate((
+            {"isDraft": True}, {"mergeStateStatus": "BLOCKED"}, {"baseRefName": "other"},
+            {"autoMergeRequest": {"mergeMethod": "REBASE"}}, {"headRefOid": ""},
+            {"reviewDecision": "CHANGES_REQUESTED"}, {"statusCheckRollup": []},
+            {"statusCheckRollup": [check("validation", "FAILURE")]},
+            {"statusCheckRollup": [check("validation", None, "IN_PROGRESS")]},
+        ), start=10)]
+        with patch.object(sync, "REVIEWED_REPOS", ()), patch.object(sync, "command", Hub(prs=held + [ready])), \
+                patch.object(sync.subprocess, "run") as run:
+            sync.auto_merge("o/r", False)
+            run.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 0)
+            sync.auto_merge("o/r", True)
+            run.assert_called_once_with(
+                ["gh", "pr", "merge", "7", "-R", "o/r", "--squash", "--match-head-commit", "checked"],
+                capture_output=True, text=True, timeout=55)
+
     def test_a_pr_already_clean_is_merged_since_github_will_not_arm_it(self):
         # onemore#3362 and #3363 went green while ops-sync was failing and were then refused forever.
         calls = []

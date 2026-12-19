@@ -406,8 +406,6 @@ case "$1 $2" in
       if [[ -e $GH_STATE/created ]]; then echo '${JSON.stringify([current])}'
       else echo '${JSON.stringify(open)}'; fi
     elif [[ -e $GH_STATE/created ]]; then echo 1; else echo 0; fi ;;
-  "pr view") echo "$PR" ;;
-  "pr checks") exit "$CHECKS" ;;
   "pr create") touch "$GH_STATE/created"; echo https://github.com/org/app/pull/20 ;;
   "api repos/org/app/git/ref/heads/main") echo basesha ;;
   "api repos/org/app/contents/.claude/hooks/beads-cloud.py?ref=current") echo "new hook" | git hash-object --stdin ;;
@@ -443,40 +441,10 @@ esac
       new RegExp(`gh pr merge -R org/app ${branch} --auto --squash`)
     );
     assert.doesNotMatch(calls, /bdh create/);
-    const clean = {
-      headRefOid: current.headRefOid,
-      baseRefName: 'main',
-      isDraft: false,
-      mergeStateStatus: 'CLEAN',
-      changedFiles: 1,
-      files: [{ path: '.claude/hooks/beads-cloud.py' }]
-    };
-    for (const { change, checks } of [
-      { change: { isDraft: true }, checks: '0' },
-      { change: { mergeStateStatus: 'BLOCKED' }, checks: '0' },
-      { change: { changedFiles: 2 }, checks: '0' },
-      { change: { headRefOid: 'moved' }, checks: '0' },
-      { change: {}, checks: '8' },
-      { change: {}, checks: '1' }
-    ]) {
-      const retry = run({
-        ...extra,
-        PR: JSON.stringify({ ...clean, ...change }),
-        CHECKS: checks
-      });
-      assert.equal(retry.status, 0, retry.stderr);
-      assert.match(retry.stdout, /org\/app#20/);
-      assert.doesNotMatch(log(), /pr (create|merge)/);
-    }
-    // Auto-merge is still armed. Land the checked head on this very run.
-    const ready = run({ ...extra, PR: JSON.stringify(clean), CHECKS: '0' });
-    assert.equal(ready.status, 0, ready.stderr);
-    const again = log();
-    assert.match(again, /gh pr checks 20 -R org\/app --required/);
-    assert.deepEqual(again.match(/gh pr merge .*/g), [
-      'gh pr merge 20 -R org/app --squash --match-head-commit current'
-    ]);
-    assert.doesNotMatch(again, /pr create/);
+    const retry = run(extra);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.match(retry.stdout, /org\/app#20/);
+    assert.doesNotMatch(log(), /pr (create|merge|checks|view)/);
   }
 );
 

@@ -338,6 +338,11 @@ def check_results(pr, required=None):
             if (name := check.get("name") or check.get("context")) and (required is None or name in required)}
 
 
+def required_checks_pass(pr, required):
+    results = check_results(pr, required)
+    return bool(required) and all(results.get(name) in {"SUCCESS", "SKIPPED", "NEUTRAL"} for name in required)
+
+
 def stuck_reasons(pr, required, now):
     """Why an open PR cannot merge without someone acting, or [] while it is healthy or in motion."""
     if pr["isDraft"]:
@@ -439,9 +444,7 @@ def pulls(repo, existing):
                        + stuck_evidence(repo, pr, failed, required))
             yield observation(ref, title, "stuck", pr["url"], details, done, reasons)
         elif (ref in tracked and pr["mergeable"] == "MERGEABLE" and not pr["isDraft"]
-              and pr["reviewDecision"] != "CHANGES_REQUESTED" and required
-              and all(check_results(pr, required).get(name) in {"SUCCESS", "SKIPPED", "NEUTRAL"}
-                      for name in required)):
+              and pr["reviewDecision"] != "CHANGES_REQUESTED" and required_checks_pass(pr, required)):
             yield observation(ref, title, "unstuck", pr["url"], "Nothing blocks the PR now.", done)
     for ref in tracked - {prefix + str(pr["number"]) for pr in prs}:
         pr = command("gh", "pr", "view", ref.rsplit(":", 1)[-1], "-R", repo, "--json", "state,url,title")
@@ -690,10 +693,22 @@ def auto_merge(repo, apply):
         raise RuntimeError(f"{repo} is in reviewed_repos but {REVIEW_CHECK} is not a required check on main; "
                            f"refusing to arm auto-merge. Add {REVIEW_CHECK} to its required checks.")
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "--author", AUTO_MERGE_AUTHOR,
-                  "-L", "200", "--json", "number,isDraft,autoMergeRequest")
+                  "-L", "200", "--json", "number,isDraft,autoMergeRequest,baseRefName,headRefOid,"
+                  "mergeStateStatus,reviewDecision,statusCheckRollup")
     enabled = []
     for pr in prs:
-        if pr["isDraft"] or pr.get("autoMergeRequest"):
+        if pr["isDraft"]:
+            continue
+        request = pr.get("autoMergeRequest")
+        if request:
+            # GitHub can leave a clean PR armed indefinitely. Only finish the
+            # requested squash on the exact head checked against main's rules.
+            if (request.get("mergeMethod") == "SQUASH" and pr.get("baseRefName") == "main"
+                    and pr.get("mergeStateStatus") == "CLEAN" and pr.get("headRefOid")
+                    and pr["reviewDecision"] != "CHANGES_REQUESTED" and required_checks_pass(pr, required)):
+                error = arm(repo, pr["number"], pr["headRefOid"]) if apply else None
+                outcome = f"merge refused: {error}" if error else ("merged" if apply else "would merge")
+                print(f"{repo}#{pr['number']}: armed PR {outcome}")
             continue
         # One PR that cannot be armed (closed meanwhile, conflicts) must not stop the rest.
         error = arm(repo, pr["number"]) if apply else None
@@ -705,16 +720,19 @@ def auto_merge(repo, apply):
     return enabled
 
 
-def arm(repo, number):
-    """Enable squash auto-merge; return gh's reason when it refuses (its errors carry no secrets)."""
-    result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo, "--auto", "--squash"],
-                            capture_output=True, text=True, timeout=55)
-    if result.returncode and "clean status" in result.stderr:
-        # GitHub refuses to arm a PR whose required checks already pass, so one that went
-        # green while ops-sync was down would wait forever. Merge it now: branch protection
-        # still enforces the same required checks (no --admin).
-        result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo, "--squash"],
-                                capture_output=True, text=True, timeout=55)
+def arm(repo, number, clean_head=None):
+    """Arm auto-merge or finish an already clean squash under branch protection."""
+    args = ["gh", "pr", "merge", str(number), "-R", repo]
+    def merge(*options):
+        return subprocess.run([*args, *options], capture_output=True, text=True, timeout=55)
+
+    if clean_head:
+        result = merge("--squash", "--match-head-commit", clean_head)
+    else:
+        result = merge("--auto", "--squash")
+        # GitHub refuses to arm a PR whose required checks already pass.
+        if result.returncode and "clean status" in result.stderr:
+            result = merge("--squash")
     if result.returncode:
         lines = [line for line in result.stderr.splitlines() if line.strip()]
         return safe(lines[-1] if lines else f"gh exited {result.returncode}")
