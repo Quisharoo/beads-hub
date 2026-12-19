@@ -56,6 +56,12 @@ const routes = Object.entries({
 
 export const cliTools = routes.map((route) => route.operation);
 
+// Not a route: a grant that lets a machine release another holder's claim by
+// naming that holder (core's expected_assignee compare-and-set), for abandoned
+// claims. The owner adds it with hub/grant-release.sh. Core records who
+// released the claim, and a claim that has since moved is left alone.
+export const RELEASE_ANY = 'issues.release.any';
+
 // A space grants the same tool names as its MCP and HTTP routes. Each names
 // the CLI operations a native client needs for it; any grant adds the reads
 // every command makes first. Events and memory writes stay work-only.
@@ -120,20 +126,28 @@ export function spaceScopes(granted, available) {
  * @param {string} operation
  * @param {string} [releaseHolder] - Authenticated holder for the top-level release only.
  * @param {string} [machine] - The authenticated machine, also accepted as an assignee or sender.
+ * @param {boolean} [releaseAny] - The top-level release may name any holder (RELEASE_ANY).
  */
 function checkIdentity(
   value,
   actor,
   operation,
   releaseHolder,
-  machine = actor
+  machine = actor,
+  releaseAny = false
 ) {
   if (!value || typeof value !== 'object') return;
   for (const [key, field] of Object.entries(value)) {
-    // A conditional release can name only the session making the request.
-    // Forward the condition so core checks it atomically against the current claim.
-    if (releaseHolder && key === 'expected_assignee' && field === releaseHolder)
-      continue;
+    // A conditional release names the session making the request, or, with
+    // the RELEASE_ANY grant, the holder of an abandoned claim. Forward the
+    // condition so core checks it atomically against the current claim.
+    if (releaseHolder && key === 'expected_assignee') {
+      if (field === releaseHolder) continue;
+      if (typeof field === 'string' && field.trim()) {
+        if (releaseAny) continue;
+        throw new Error('release grant');
+      }
+    }
     const name = key.toUpperCase();
     // Native clients populate owner from Git and session from the environment.
     // Replace both with authenticated attribution even in batch envelopes.
@@ -407,14 +421,23 @@ function mountGateway(app, directory, send, options) {
           holder,
           operation,
           operation === 'issues.release' ? holder : undefined,
-          actor
+          actor,
+          tools.includes(RELEASE_ANY)
         );
         const reason = policy && refusal(policy, operation, input, actor);
         if (reason) return refuse(res, 400, 'invalid_argument', reason);
         if (operation === 'issues.addComment') input.author = holder;
         else if (operation !== 'memories.remember') input.actor = holder;
         body = JSON.stringify(input);
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && error.message === 'release grant')
+          return refuse(
+            res,
+            403,
+            'permission_denied',
+            "Releasing another holder's claim needs the owner's grant. Ask the hub owner to run: hub/grant-release.sh " +
+              actor
+          );
         return refuse(
           res,
           400,

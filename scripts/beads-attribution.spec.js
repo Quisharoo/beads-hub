@@ -680,3 +680,104 @@ del env["BEADS_CALLER_SESSION"]
 assert "session" not in m["identity"]("desk",env,None,"codex")[1]
 `);
 });
+
+test('a busy holder loses a claim it stopped naming; naming the bead keeps it (hub-ieeym)', () => {
+  python(`
+import os, tempfile, time
+from contextlib import ExitStack
+from subprocess import CompletedProcess
+from unittest.mock import patch
+heartbeat = m["heartbeat"]
+P = m["Process"]
+# hub-aki, 2026-12-19: the holding Codex thread moved on to other work, so its
+# tree stayed busy and the claim renewed for days after its PR merged.
+for named, kept in ((False, False), (True, True)):
+    now = [0]
+    beats = []
+    with tempfile.NamedTemporaryFile() as lock, ExitStack() as stack:
+        def snapshot(*args):
+            return {10: P(10, 1, "start", "S", "codex", "%.2f" % (1.5 * now[0] / 60))}
+        def advance(seconds):
+            now[0] += seconds
+            if named:
+                os.utime(lock.name)  # a bdh command naming the bead
+            if now[0] > 1200:
+                raise StopIteration
+        def renew(*args, **kwargs):
+            beats.append(now[0])
+            return CompletedProcess(args, 0)
+        stack.enter_context(patch.dict(os.environ, BEADS_HUB_IDLE_SECONDS="600",
+                                       BEADS_HUB_ISSUE_IDLE_SECONDS="300"))
+        stack.enter_context(patch.dict(heartbeat.__globals__, processes=snapshot))
+        stack.enter_context(patch("time.monotonic", side_effect=lambda: now[0]))
+        stack.enter_context(patch("time.time", side_effect=lambda: 1e9 + now[0]))
+        stack.enter_context(patch("time.sleep", side_effect=advance))
+        stack.enter_context(patch("subprocess.run", side_effect=renew))
+        real_utime = os.utime
+        # Stamp the lock in the patched clock, as a real touch would be.
+        stack.enter_context(patch("os.utime", side_effect=lambda f, *a, **k: real_utime(f, (1e9 + now[0],) * 2)))
+        try:
+            heartbeat("fake", lock.fileno(), 10, "start", "test")
+            stopped = True
+        except StopIteration:
+            stopped = False
+    assert stopped != kept, (named, beats)
+    assert kept or beats[-1] < 360, (named, beats)
+`);
+});
+
+test('a bdh command naming a held bead marks its claim worked on, without creating locks', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bdh-touch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  python(
+    `
+import os
+from pathlib import Path
+os.environ.update(BEADS_DIR=${JSON.stringify(dir)}, BEADS_ACTOR="test/codex/abc")
+lock = m["heartbeat_lock"]
+(Path(os.environ["BEADS_DIR"]) / "heartbeats").mkdir()
+held = lock("hub-aki")
+held.touch()
+os.utime(held, (1, 1))
+m["touch_named_claims"](["hub-aki", "--append-notes", "x"])
+assert held.stat().st_mtime > 1
+m["touch_named_claims"](["hub-other", "a,hub-x9"])
+assert sorted(p.name for p in held.parent.iterdir()) == [held.name]
+`
+  );
+});
+
+test('unclaim --force names the current holder, needs a reason, and leaves other commands native', () => {
+  python(`
+import json, os
+from subprocess import CompletedProcess
+from unittest.mock import patch
+parse = m["unclaim_arguments"]
+assert parse(["hub-aki"]) == ("hub-aki", False, False, None)
+assert parse(["hub-aki", "--force", "--reason", "idle 4 days", "--json"]) == ("hub-aki", True, True, "idle 4 days")
+assert parse(["hub-aki", "--reason=gone", "--force"]) == ("hub-aki", False, True, "gone")
+assert parse(["hub-aki", "hub-b"]) is None
+unclaim = m["unclaim"]
+assert unclaim("hub-aki", False, "bd", True, " ") == 2
+calls = []
+def run(args, **kwargs):
+    calls.append(args)
+    if args[0] == "curl":
+        sent = json.loads(args[args.index("--data") + 1])
+        assert sent == {"expected_assignee": "pro/codex/671beb9b69f9"}, sent
+        return CompletedProcess(args, 0, json.dumps({"changed": True, "issue": {"id": "hub-aki"}}))
+    return CompletedProcess(args, 0)
+show = json.dumps([{"id": "hub-aki", "status": "in_progress", "assignee": "pro/codex/671beb9b69f9"}])
+with patch.dict(os.environ, BEADS_ACTOR="vm/claude/abc", BEADS_DIR="/nonexistent",
+                BEADS_HUB_TOKEN_FILE=sys.argv[1], BEADS_HUB_LEASE=".claude.x", BEADS_HUB_PROJECT="p",
+                BEADS_HUB_URL="https://hub"), \\
+     patch("subprocess.run", side_effect=run), \\
+     patch("subprocess.check_output", return_value=show):
+    assert unclaim("hub-aki", False, "bd", True, "holder idle since Dec 17") == 0
+note = calls[-1]
+assert note[:3] == ["bd", "update", "hub-aki"] and "--append-notes" in note, note
+assert "pro/codex/671beb9b69f9" in note[-1] and "holder idle since Dec 17" in note[-1], note
+with patch("subprocess.check_output", return_value=json.dumps([{"status": "open"}])):
+    assert unclaim("hub-aki", False, "bd", True, "x") == 1
+`);
+});

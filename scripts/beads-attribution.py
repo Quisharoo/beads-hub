@@ -21,6 +21,10 @@ REX_LABELS = ("REX_BLOCK_LABEL", "REX_PANE_LABEL", "REX_AGENT_LABEL",
 SHELLS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu"}
 HEARTBEAT_SECONDS = 60
 LIVENESS_SECONDS = 3
+# A claim also lapses when its holder has not named the bead in a bdh command
+# for this long, even while the holder stays busy with other work (hub-ieeym).
+ISSUE_IDLE_SECONDS = 12 * 60 * 60
+BEAD_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*-[a-zA-Z0-9._-]+")
 
 
 @dataclass(frozen=True)
@@ -192,6 +196,10 @@ def heartbeat(binary, inherited_lock, pid, started, bead):
     # Idle agent trees still tick: about 1 CPU second per 2 hours on an idle
     # Claude Code session, against 20 or more while working (hub-eaas7).
     budget = float(os.environ.get("BEADS_HUB_IDLE_CPU_SECONDS", 5))
+    issue_idle = int(os.environ.get("BEADS_HUB_ISSUE_IDLE_SECONDS", ISSUE_IDLE_SECONDS))
+    # The lock file's mtime is the holder's last bdh command naming this bead.
+    # Start (or, after a rule change, restart) the window now.
+    touch(inherited_lock)
     next_beat = last_change = time.monotonic()
     previous = None
     used = 0.0
@@ -224,6 +232,13 @@ def heartbeat(binary, inherited_lock, pid, started, bead):
                 last_change = now
             if now - last_change >= idle_seconds:
                 return
+            # A busy session that moved on to other work still uses CPU, so
+            # the claim also needs the holder to keep naming the bead.
+            try:
+                if time.time() - os.fstat(inherited_lock).st_mtime >= issue_idle:
+                    return
+            except OSError:
+                return
         if now >= next_beat:
             next_beat += HEARTBEAT_SECONDS
             try:
@@ -247,9 +262,73 @@ def heartbeat_lock(bead):
     return Path(os.environ["BEADS_DIR"]) / "heartbeats" / key
 
 
-def unclaim(bead, want_json):
+def touch(lock):
+    """Mark a held claim as worked on now: a lock path or its descriptor.
+    Never creates a lock."""
+    try:
+        os.utime(lock)
+    except (OSError, NotImplementedError, TypeError):
+        pass
+
+
+def touch_named_claims(args):
+    """Any bdh command naming a bead this session holds keeps its claim live:
+    show, notes, comments, close, or `bdh heartbeat <id>`."""
+    if not os.environ.get("BEADS_DIR"):
+        return
+    for arg in args:
+        for word in arg.split(","):
+            if BEAD_ID.fullmatch(word):
+                touch(heartbeat_lock(word))
+
+
+UNCLAIM_USAGE = 'Usage: bdh unclaim <id> [--json] | bdh unclaim <id> --force --reason "<why>" [--json]'
+
+
+def unclaim_arguments(args):
+    """(bead, want_json, force, reason) for the hub's unclaim, or None to
+    leave the command to the native client."""
+    ids, want_json, force, reason = [], False, False, None
+    words = iter(args)
+    for arg in words:
+        if arg == "--json":
+            want_json = True
+        elif arg == "--force":
+            force = True
+        elif arg in ("--reason", "-r"):
+            reason = next(words, None)
+        elif arg.startswith("--reason="):
+            reason = arg.partition("=")[2]
+        else:
+            ids.append(arg)
+    if len(ids) != 1 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", ids[0]):
+        return None
+    return ids[0], want_json, force, reason
+
+
+def current_holder(binary, bead):
+    rows = json.loads(subprocess.check_output([binary, "show", bead, "--json"], timeout=20))
+    row = rows[0]
+    if row.get("status") != "in_progress" or not row.get("assignee"):
+        raise ValueError(f"{bead} is {row.get('status')} with no claim to release")
+    return row["assignee"]
+
+
+def unclaim(bead, want_json, binary=None, force=False, reason=None):
     # bd 1.4.0 calls UnclaimIssue on HTTP. Use core's atomic release instead.
     env = os.environ
+    expected = env.get("BEADS_ACTOR")
+    if force:
+        # Releasing another holder's claim names that holder, so core refuses
+        # it if the claim moved, and the bead's notes say who released it, why.
+        if not (reason or "").strip():
+            print(f"Say why the claim is abandoned. {UNCLAIM_USAGE}", file=sys.stderr)
+            return 2
+        try:
+            expected = current_holder(binary, bead)
+        except (OSError, KeyError, ValueError, IndexError, subprocess.SubprocessError) as error:
+            print(f"Cannot release {bead}: {error}", file=sys.stderr)
+            return 1
     try:
         token = Path(env["BEADS_HUB_TOKEN_FILE"]).read_text().strip()
         headers = f"Authorization: Bearer {token}{env['BEADS_HUB_LEASE']}\n"
@@ -259,7 +338,7 @@ def unclaim(bead, want_json):
             "curl", "-qsS", *(["--cacert", ca] if ca else []), "--max-time", "20", "-H", "@-",
             "-H", f"Bd-Project-Id: {env['BEADS_HUB_PROJECT']}",
             "-H", "Content-Type: application/json",
-            "--data", json.dumps({"expected_assignee": env["BEADS_ACTOR"]}),
+            "--data", json.dumps({"expected_assignee": expected}),
             f"{env['BEADS_HUB_URL']}/v0/beads/issues/{bead}:release",
         ], input=headers, text=True, stdout=subprocess.PIPE, check=True)
         response = json.loads(result.stdout)
@@ -270,6 +349,17 @@ def unclaim(bead, want_json):
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
         print(f"Cannot verify release of {bead}: {error}", file=sys.stderr)
         return 1
+    if force and expected != env.get("BEADS_ACTOR"):
+        # The holder's worker on its own machine stops at its next renewal,
+        # when core refuses the heartbeat and the bead is no longer its claim.
+        note = f"Released {expected}'s claim ({env.get('BEADS_ACTOR')}): {reason.strip()}"
+        noted = subprocess.run([binary, "update", row["id"], "--append-notes", note],
+                               stdout=subprocess.DEVNULL, timeout=20)
+        if noted.returncode:
+            print(f"Released, but could not record why in the notes: {note}", file=sys.stderr)
+        if not want_json:
+            print(f"✓ Released {row['id']} from {expected}")
+            return 0
     # The detached worker observes its unlinked descriptor at the next liveness
     # check. A new claim can lock a fresh inode immediately.
     try:
@@ -509,10 +599,12 @@ def main(machine, binary, args):
         if not closing_prior_claim(args, actor, pins):
             actor = f"{machine}/{tool}/{digest(nonce)}"
     os.environ["BEADS_ACTOR"] = actor
+    touch_named_claims(args[1:])
     if args and args[0] == "unclaim" and os.environ.get("BEADS_HUB_SESSION_TOKEN"):
-        ids = [arg for arg in args[1:] if arg != "--json"]
-        if len(ids) == 1 and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", ids[0]):
-            return unclaim(ids[0], "--json" in args)
+        parsed = unclaim_arguments(args[1:])
+        if parsed:
+            bead, want_json, force, reason = parsed
+            return unclaim(bead, want_json, binary, force, reason)
     args = shortcut(args)
     if args and args[0] == "wait":
         if any(arg in ("-h", "--help") for arg in args):

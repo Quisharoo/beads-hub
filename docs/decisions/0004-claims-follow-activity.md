@@ -1,7 +1,8 @@
 # 0004 Claims follow activity, for any agent
 
 Status: Accepted 2026-12-14 (hub-jsx3.14, hub-segw.13, hub-segw.25,
-beads-hub#59, #79); CPU budget and worker upgrade 2026-12-15 (hub-eaas7)
+beads-hub#59, #79); CPU budget and worker upgrade 2026-12-15 (hub-eaas7);
+per-bead activity and owner release 2026-12-19 (hub-ieeym)
 
 ## Decision
 
@@ -15,9 +16,17 @@ beads-hub#59, #79); CPU budget and worker upgrade 2026-12-15 (hub-eaas7)
   child appearing or disappearing is not activity by itself (hub-k039v). Work
   between samples can go unseen, and other sessions sharing a server process can
   keep a claim alive.
+- The worker also stops when no `bdh` command from the claiming session has
+  named the bead for `BEADS_HUB_ISSUE_IDLE_SECONDS` (default 12 hours). Each
+  such command stamps the claim's local lock file. This follows bd's own model,
+  where a holder heartbeats the issue it is working on.
 - A running worker re-executes when its installed script changes, so new rules
-  reach existing claims. Its idle window restarts.
-- An agent can release its own claim with `bdh unclaim`.
+  reach existing claims. Both idle windows restart.
+- An agent can release its own claim with `bdh unclaim`. A machine the owner
+  granted with `hub/grant-release.sh` can release another holder's claim with
+  `bdh unclaim <id> --force --reason "<why>"`. It sends core's
+  `expected_assignee` compare-and-set naming the current holder, never `force`,
+  so a claim that moved is left alone. The reason goes in the bead's notes.
 
 ## Why
 
@@ -34,6 +43,12 @@ beads-hub#59, #79); CPU budget and worker upgrade 2026-12-15 (hub-eaas7)
   (hub-k039v). On 2026-12-17 one used 0.01 CPU seconds a minute for 4.5 hours
   but started short-lived git children, and its 31-hour-old worker still renewed
   hub-b8rpq.
+
+- A session that moves on to other work keeps using CPU, so the CPU rule kept
+  its old claims. On 2026-12-19 hub-aki had been held for four days by a Codex
+  thread running unrelated automation, after its PR merged. Every route to
+  release it was refused (hub-dh5zn), so the owner's reassignment could not take
+  effect.
 
 ## Revisit if
 

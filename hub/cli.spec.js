@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { mountCli } from './cli.js';
+import { RELEASE_ANY, mountCli } from './cli.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
 
 test('native CLI gateway enforces registry, route, actor, project and lease boundaries', async (t) => {
@@ -319,16 +319,21 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
     expected_assignee: holder
   });
   const other = token + '.shell.' + randomBytes(32).toString('hex');
+  // Naming another holder needs the owner's release grant, and says so.
+  for (const credential of [other, token]) {
+    const refused = await release(credential, { expected_assignee: holder });
+    assert.equal(refused.status, 403);
+    assert.match(
+      (await refused.json()).detail,
+      /hub\/grant-release\.sh desk/,
+      'A foreign release must name the fix: cli.js checkIdentity refuses expected_assignee for another holder without RELEASE_ANY'
+    );
+  }
   assert.equal(
-    (await release(other, { expected_assignee: holder })).status,
-    400
-  );
-  assert.equal(
-    (await release(token, { expected_assignee: holder })).status,
-    400
+    (await release(lease, { expected_assignee: 'desk' })).status,
+    403
   );
   for (const body of [
-    { expected_assignee: 'desk' },
     { expected_assignee: '' },
     { expected_assignee: null },
     { expected_assignee: holder, Expected_Assignee: 'desk' },
@@ -390,4 +395,62 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
   await rm(join(directory, 'policy.json'));
   await writeFile(file, '{}');
   assert.equal((await call('issues', 'POST', lease)).status, 401);
+});
+
+test('the release grant lets the owner release an abandoned claim by naming its holder', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'cli-'));
+  const token = randomBytes(32).toString('hex');
+  const sha256 = createHash('sha256').update(token).digest('hex');
+  const tools = ['issues.release', RELEASE_ANY];
+  await writeFile(
+    join(directory, 'cli.json'),
+    JSON.stringify({ owner: { sha256, tools } })
+  );
+  await writeFile(join(directory, 'gateway-token'), 'internal');
+  const app = createGatewayApp();
+  /** @type {unknown[]} */
+  const sent = [];
+  mountCli(app, directory, 'workspace', async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ changed: true });
+  });
+  const server = createGatewayServer(app).listen(0, LOOPBACK);
+  t.after(async () => {
+    server.close();
+    server.closeAllConnections();
+    await rm(directory, { force: true, recursive: true });
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr === 'object');
+  const lease = token + '.claude.' + randomBytes(32).toString('hex');
+  /** @param {object} body */
+  const release = (body) =>
+    fetch(
+      'http://' + LOOPBACK + ':' + addr.port + '/v0/beads/issues/job-1:release',
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + lease },
+        body: JSON.stringify(body)
+      }
+    );
+  const granted = await release({ expected_assignee: 'pro/codex/abc' });
+  assert.equal(granted.status, 200);
+  // Core gets the holder as a compare-and-set and the owner's session as actor.
+  const [forwarded] =
+    /** @type {{expected_assignee: string, actor: string}[]} */ (sent);
+  assert.equal(forwarded.expected_assignee, 'pro/codex/abc');
+  assert.match(forwarded.actor, /^owner\/claude\/[a-f0-9]{12}$/);
+  assert.deepEqual(Object.keys(forwarded).sort(), [
+    'actor',
+    'expected_assignee'
+  ]);
+  // The grant never unlocks force, which skips the compare-and-set.
+  for (const body of [
+    { force: true },
+    { expected_assignee: 'pro/codex/abc', force: true },
+    { expected_assignee: '' }
+  ])
+    assert.equal((await release(body)).status, 400);
+  assert.equal(sent.length, 1);
 });
