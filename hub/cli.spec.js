@@ -45,6 +45,7 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
   );
   await writeFile(join(directory, 'gateway-token'), 'internal');
   const app = createGatewayApp();
+  const policies = ['policy.unknown'];
   let hits = 0;
   mountCli(app, directory, 'workspace', async (url, init) => {
     hits++;
@@ -61,6 +62,7 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
         capabilities: [
           ...tools.slice(1),
           'project.enforce',
+          ...policies,
           'issues.close',
           'issues.create.gates',
           'issues.close.gates',
@@ -232,6 +234,15 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
   assert.deepEqual(context.capabilities, [
     ...tools.slice(1, -2),
     'project.enforce',
+    'issues.create.gates'
+  ]);
+  // bd skips its dependency scan only when the core advertises enforcement.
+  policies.push('policy.external_dependencies');
+  const enforcing = await (await call('context', 'GET')).json();
+  assert.deepEqual(enforcing.capabilities, [
+    ...tools.slice(1, -2),
+    'project.enforce',
+    'policy.external_dependencies',
     'issues.create.gates'
   ]);
   assert.equal(
