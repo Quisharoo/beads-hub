@@ -15,6 +15,7 @@ defer_limit=${BEADS_DEPLOY_DEFER_ALERT_SECONDS:-3600}
 # Labels route a failed deploy to whoever watches them; set in deploy.env.
 labels=${BEADS_DEPLOY_FAILURE_LABELS:-ops}
 
+sync_script=$(cd "$(dirname "$0")" && pwd)/../ops/sync.py
 cd "$repo"
 git fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main
 sha=$(git rev-parse refs/remotes/origin/main)
@@ -47,7 +48,6 @@ hook_path=.claude/hooks/beads-cloud.py
 # auto-merge, so a client change never waits on a hand-made companion PR.
 land_hook() {
   local consumer=$1 branch="beads-hub/cloud-hook-${sha:0:12}" base old url number
-  [[ $("$gh" pr list -R "$consumer" --head "$branch" --state all --json number -q length) == 0 ]] || return 0
   local expected open head blob
   expected=$(git hash-object --no-filters "$verify/expected-hook") || return 1
   base=$("$gh" api "repos/$consumer/git/ref/heads/main" -q .object.sha) || return 1
@@ -65,8 +65,13 @@ land_hook() {
   while read -r number head; do
     [[ -n $number ]] || continue
     blob=$("$gh" api "repos/$consumer/contents/$hook_path?ref=$head" -q .sha) || return 1
-    [[ $blob != "$expected" ]] || return 0
+    [[ $blob == "$expected" ]] || continue
+    # Run ops-sync recovery on this tick, even between its scheduled runs.
+    echo "Waiting for cloud hook PR $consumer#$number."
+    python3 "$sync_script" --apply --finish-hook "$consumer" "$number" "$head" || return 1
+    return 0
   done <<< "$open"
+  [[ $("$gh" pr list -R "$consumer" --head "$branch" --state all --json number -q length) == 0 ]] || return 0
   "$gh" api -X POST "repos/$consumer/git/refs" -f "ref=refs/heads/$branch" -f "sha=$base" >/dev/null || return 1
   "$gh" api -X PUT "repos/$consumer/contents/$hook_path" -f "branch=$branch" ${old:+-f "sha=$old"} \
     -f "message=chore(beads): refresh cloud hook for beads-hub ${sha:0:12}" \
@@ -169,7 +174,7 @@ case $status in
   75)
     if [[ -s $verify/stale-hooks && -s $verify/expected-hook ]]; then
       while IFS= read -r consumer; do
-        land_hook "$consumer" || echo "Could not open the hook PR in $consumer; the next run retries."
+        land_hook "$consumer" || echo "Could not reconcile the hook PR in $consumer; the next run retries."
       done < "$verify/stale-hooks"
     fi
     # Braces, so 2>/dev/null also covers the redirect when no marker exists yet.

@@ -436,6 +436,44 @@ class AutoMerge(unittest.TestCase):
         self.assertEqual(enabled, [7])
         self.assertEqual(hub.writes, [("gh", "pr", "merge")])
 
+    def test_armed_squash_recovery_requires_a_clean_checked_head_on_main(self):
+        ready = pr(autoMergeRequest={"mergeMethod": "SQUASH"}, baseRefName="main",
+                   mergeStateStatus="CLEAN", headRefOid="checked", state="OPEN",
+                   isCrossRepository=False, files=[{"path": ".claude/hooks/beads-cloud.py"}])
+        hub = Hub(prs=[ready], views={"7": ready})
+        with patch.object(sync, "REVIEWED_REPOS", ()), patch.object(sync, "command", hub), \
+                patch.object(sync, "CONFIG", Path(__file__).with_name("ops.json.example")), \
+                patch.object(sync.subprocess, "run") as run:
+            # --finish-hook runs before configure() and must enforce its own loaded hub policy.
+            with patch.object(sync, "load_config", return_value={"hub_repository": "O/R"}):
+                with self.assertRaisesRegex(RuntimeError, "up to date"):
+                    sync.finish_hook("o/r", "7", "checked", True)
+                run.assert_not_called()
+            # Scheduled sync must leave unrelated armed PRs alone.
+            sync.auto_merge("o/r", True)
+            sync.finish_hook("o/r", "7", "checked", False)
+            for change in (
+                {"isDraft": True}, {"mergeStateStatus": "BLOCKED"}, {"baseRefName": "other"},
+                {"autoMergeRequest": {"mergeMethod": "REBASE"}}, {"headRefOid": "pushed"},
+                {"state": "CLOSED"}, {"isCrossRepository": True}, {"files": [{"path": "other"}]},
+                {"files": ready["files"] + [{"path": "other"}]}, {"reviewDecision": "REVIEW_REQUIRED"},
+                {"reviewDecision": "CHANGES_REQUESTED"}, {"statusCheckRollup": []},
+                {"statusCheckRollup": [check("validation", "FAILURE")]},
+                {"statusCheckRollup": [check("validation", None, "IN_PROGRESS")]},
+            ):
+                with self.subTest(change=change):
+                    hub.views["7"] = dict(ready, **change)
+                    sync.finish_hook("o/r", "7", "checked", True)
+                    run.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 0)
+            for request in (ready["autoMergeRequest"], None):
+                hub.views["7"] = dict(ready, autoMergeRequest=request)
+                run.reset_mock()
+                sync.finish_hook("o/r", "7", "checked", True)
+                run.assert_called_once_with(
+                    ["gh", "pr", "merge", "7", "-R", "o/r", "--squash", "--match-head-commit", "checked"],
+                    capture_output=True, text=True, timeout=55)
+
     def test_a_pr_already_clean_is_merged_since_github_will_not_arm_it(self):
         # onemore#3362 and #3363 went green while ops-sync was failing and were then refused forever.
         calls = []

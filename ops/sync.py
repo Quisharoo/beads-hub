@@ -58,11 +58,15 @@ def load_config(config_path=None):
     return {**config, **overlay}
 
 
+def hub_repository(config):
+    return config.get("hub_repository", "Quisharoo/" + HUB_REPO)
+
+
 def configure(config):
     """Set the watched repos, projects and workflows from ops.json."""
     global HEARTBEAT_URL, APP_REPO, BETTERSTACK_REPOS, XCODE_CLOUD, REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
     global HUB_REPOSITORY
-    HUB_REPOSITORY = config.get("hub_repository", "Quisharoo/" + HUB_REPO)
+    HUB_REPOSITORY = hub_repository(config)
     REPO = config["workflow_repo"]
     WORKFLOWS = tuple(config["workflows"])
     # Workflows that share one file and differ by run title (e.g. Coach eval modes).
@@ -327,14 +331,14 @@ def github(workflow, existing):
                           "the cause is assessed and the matching job passes on main.", run_updated=run["updatedAt"])
 
 
-def required_checks(repo, *, require_strict=False):
-    rules = command("gh", "api", f"repos/{repo}/rules/branches/main")
+def required_checks(repo, gh="gh", *, require_strict=False):
+    rules = command(gh, "api", f"repos/{repo}/rules/branches/main")
     names = {check["context"] for rule in rules if rule["type"] == "required_status_checks"
              for check in rule["parameters"]["required_status_checks"]}
     strict = any(rule["parameters"].get("strict_required_status_checks_policy") is True
                  for rule in rules if rule["type"] == "required_status_checks")
     try:
-        classic = command("gh", "api", f"repos/{repo}/branches/main/protection/required_status_checks")
+        classic = command(gh, "api", f"repos/{repo}/branches/main/protection/required_status_checks")
         names.update(classic["contexts"])
         strict = strict or classic.get("strict") is True
     except RuntimeError:
@@ -349,6 +353,11 @@ def check_results(pr, required=None):
     return {name: (check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
             for check in pr["statusCheckRollup"]
             if (name := check.get("name") or check.get("context")) and (required is None or name in required)}
+
+
+def required_checks_pass(pr, required):
+    results = check_results(pr, required)
+    return bool(required) and all(results.get(name) in {"SUCCESS", "SKIPPED", "NEUTRAL"} for name in required)
 
 
 def stuck_reasons(pr, required, now):
@@ -485,9 +494,7 @@ def pulls(repo, existing, by_id=None):
                        + stuck_evidence(repo, pr, failed, required))
             yield observation(ref, title, "stuck", pr["url"], details, done, reasons)
         elif (ref in tracked and pr["mergeable"] == "MERGEABLE" and not pr["isDraft"]
-              and pr["reviewDecision"] != "CHANGES_REQUESTED" and required
-              and all(check_results(pr, required).get(name) in {"SUCCESS", "SKIPPED", "NEUTRAL"}
-                      for name in required)):
+              and pr["reviewDecision"] != "CHANGES_REQUESTED" and required_checks_pass(pr, required)):
             yield observation(ref, title, "unstuck", pr["url"], "Nothing blocks the PR now.", done)
     listed = {base + str(pr["number"]) for pr in prs for base in (prefix, claims)}
     for ref in (tracked | watching) - listed:
@@ -769,19 +776,46 @@ def review_status(repo, apply):
                     "-f", f"target_url=https://github.com/{repo}/pull/{number}")
 
 
-def auto_merge(repo, apply):
-    """Enable squash auto-merge on the owner's ready PRs. GitHub merges once the
-    required checks pass, Codex's review included in reviewed_repos."""
+def landing_checks(repo, reviewed, hub_repo, gh="gh"):
     # docs/decisions/0001: unattended landing only behind required checks.
     # Only GitHub can enforce freshness atomically when another PR lands after arming.
-    hub = repo.casefold() == HUB_REPOSITORY.casefold()
-    required = required_checks(repo, require_strict=hub)
+    hub = repo.casefold() == hub_repo.casefold()
+    required = required_checks(repo, gh=gh, require_strict=hub)
     if not required:
         raise RuntimeError(f"{repo} has no required checks on main; refusing to arm auto-merge. "
                            "Add a required check (org standard), or remove the repo from pr_repos.")
-    if repo in REVIEWED_REPOS and REVIEW_CHECK not in required:
+    if repo in reviewed and REVIEW_CHECK not in required:
         raise RuntimeError(f"{repo} is in reviewed_repos but {REVIEW_CHECK} is not a required check on main; "
                            f"refusing to arm auto-merge. Add {REVIEW_CHECK} to its required checks.")
+    return required, hub
+
+
+def finish_hook(repo, number, head, apply):
+    """Autodeploy found its generated PR with the expected blob. Check that same head."""
+    gh = os.environ.get("BEADS_HUB_GH", "gh")
+    pr = command(gh, "pr", "view", number, "-R", repo, "--json",
+                 "state,isDraft,isCrossRepository,autoMergeRequest,baseRefName,headRefOid,"
+                 "mergeStateStatus,reviewDecision,statusCheckRollup,files")
+    # GitHub can also refuse to arm a PR that went green before --auto.
+    request = pr["autoMergeRequest"]
+    if not (pr["state"] == "OPEN" and not pr["isDraft"] and not pr["isCrossRepository"]
+            and (request is None or request.get("mergeMethod") == "SQUASH") and pr["baseRefName"] == "main"
+            and pr["mergeStateStatus"] == "CLEAN" and head and pr["headRefOid"] == head
+            and pr["reviewDecision"] in ("", None, "APPROVED")
+            and [file["path"] for file in pr["files"]] == [".claude/hooks/beads-cloud.py"]):
+        return
+    config = load_config() if CONFIG.exists() else {}
+    required, _ = landing_checks(repo, config.get("reviewed_repos", ()), hub_repository(config), gh)
+    if required_checks_pass(pr, required):
+        error = arm(repo, number, head, gh) if apply else None
+        outcome = f"merge refused: {error}" if error else ("merged" if apply else "would merge")
+        print(f"{repo}#{number}: hook PR {outcome}")
+
+
+def auto_merge(repo, apply):
+    """Enable squash auto-merge on the owner's ready PRs. GitHub merges once the
+    required checks pass, Codex's review included in reviewed_repos."""
+    _, hub = landing_checks(repo, REVIEWED_REPOS, HUB_REPOSITORY)
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "--author", AUTO_MERGE_AUTHOR,
                   "-L", "200", "--json", "number,isDraft,autoMergeRequest,baseRefName,headRefOid,mergeStateStatus")
     enabled = []
@@ -812,16 +846,19 @@ def auto_merge(repo, apply):
     return enabled
 
 
-def arm(repo, number):
-    """Enable squash auto-merge; return gh's reason when it refuses (its errors carry no secrets)."""
-    result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo, "--auto", "--squash"],
-                            capture_output=True, text=True, timeout=55)
-    if result.returncode and "clean status" in result.stderr:
-        # GitHub refuses to arm a PR whose required checks already pass, so one that went
-        # green while ops-sync was down would wait forever. Merge it now: branch protection
-        # still enforces the same required checks (no --admin).
-        result = subprocess.run(["gh", "pr", "merge", str(number), "-R", repo, "--squash"],
-                                capture_output=True, text=True, timeout=55)
+def arm(repo, number, clean_head=None, gh="gh"):
+    """Arm auto-merge or finish an already clean squash under branch protection."""
+    args = [gh, "pr", "merge", str(number), "-R", repo]
+    def merge(*options):
+        return subprocess.run([*args, *options], capture_output=True, text=True, timeout=55)
+
+    if clean_head:
+        result = merge("--squash", "--match-head-commit", clean_head)
+    else:
+        result = merge("--auto", "--squash")
+        # GitHub refuses to arm a PR whose required checks already pass.
+        if result.returncode and "clean status" in result.stderr:
+            result = merge("--squash")
     if result.returncode:
         lines = [line for line in result.stderr.splitlines() if line.strip()]
         return safe(lines[-1] if lines else f"gh exited {result.returncode}")
@@ -1268,8 +1305,11 @@ def collect_sources(sources, existing, conflicts, apply):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--finish-hook", nargs=3, metavar=("REPO", "NUMBER", "HEAD"))
     parser.add_argument("--ci-only", action="store_true", help="reconcile watched main workflows only")
     args = parser.parse_args()
+    if args.finish_hook:
+        return finish_hook(*args.finish_hook, args.apply)
     if not CONFIG.exists():
         print(f"ops-sync is not configured: write {CONFIG} (see ops/ops.json.example)", file=sys.stderr)
         return int(args.ci_only)
