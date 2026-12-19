@@ -118,3 +118,15 @@ jobs:
           docker compose exec -T hub dibs show "$id" --json |
             jq -e --arg id "$id" '.[0] | .id == $id and .title == "Try Dibs"'
           docker compose down
+      # hub-0fyi.21: a first start slower than the old health budget (about
+      # 105s) must pass the first `up --wait`, with no retry.
+      - name: Compose first start survives slow initialization
+        run: |
+          set -euo pipefail
+          docker compose down --volumes
+          slow=(-f compose.yaml -f scripts/contract/compose-slow-start.yaml)
+          docker compose "${slow[@]}" up -d
+          docker compose "${slow[@]}" up --wait --wait-timeout 330
+          docker compose "${slow[@]}" logs hub | grep -q 'Local hub ready. In another terminal'
+          docker compose "${slow[@]}" exec -T hub dibs ready --limit 1
+          docker compose "${slow[@]}" down --volumes
