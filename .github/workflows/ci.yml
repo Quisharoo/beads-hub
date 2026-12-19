@@ -120,7 +120,7 @@ jobs:
             jq -e --arg id "$id" '.[0] | .id == $id and .title == "Try Dibs"'
           docker compose down
       # hub-0fyi.21: a first start slower than the old health budget (about
-      # 105s) must pass the first `up --wait`, with no retry.
+      # 90s in CI) must pass the first `up --wait`, with no retry.
       - name: Compose first start survives slow initialization
         run: |
           set -euo pipefail
