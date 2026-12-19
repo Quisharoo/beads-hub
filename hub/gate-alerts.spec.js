@@ -43,6 +43,7 @@ test('the missing-config line names a channel file that channels.json leaves out
   const directory = await mkdtemp(join(tmpdir(), 'gates-telegram-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await writeFile(join(directory, 'telegram.env'), 'TELEGRAM_BOT_TOKEN=x\n');
+  /** @type {string[]} */
   const errors = [];
   const original = console.error;
   console.error = (/** @type {string} */ line) => errors.push(line);
