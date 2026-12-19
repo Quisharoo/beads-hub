@@ -791,6 +791,7 @@ Channels:
 | ---------- | -------------------------------- | ----------------------------------------------- |
 | `github`   | `inbox-app.env`, `inbox-app.pem` | Closing or commenting on the inbox issue        |
 | `telegram` | `telegram.env`                   | A button press, or a reply to the hub's message |
+| `matrix`   | `matrix.env`                     | A reply or thread reply to the hub's message    |
 
 ### Telegram
 
@@ -815,6 +816,34 @@ of these" button that declines. A task arrives with Done and Not done. Reply to
 the message to answer in your own words. Presses and replies from anyone not in
 `TELEGRAM_APPROVERS` never answer. The hub polls `getUpdates` on the gate-alerts
 timer, so it needs no public address.
+
+### Matrix
+
+1. Create a Matrix account for the hub alone and get its access token (for
+   example from your client's settings, or a `/login` call). Its own messages
+   never answer a gate.
+2. Create an unencrypted room, invite the hub account and every approver, and
+   accept the invite as the hub. The hub uses the plain Client-Server API, so it
+   cannot read end-to-end encrypted rooms.
+3. Write `~/.config/beads-hub/matrix.env` (mode 600):
+
+   ```sh
+   MATRIX_HOMESERVER=https://<homeserver>
+   MATRIX_ACCESS_TOKEN=<hub account access token>
+   MATRIX_ROOM_ID=!<room id>:<server>
+   # Required. Only these accounts can answer.
+   MATRIX_APPROVERS=@<user>:<server>,@<user>:<server>
+   ```
+
+4. Put `matrix` first in `channels.json`, followed by any channel that still has
+   open asks.
+
+Each decision arrives with its options numbered, recommended first, and a last
+"None of these" option that declines. A task offers 1 Done and 2 Not done. Reply
+to the message, or in its thread, with a number to pick, or in your own words.
+Replies from anyone not in `MATRIX_APPROVERS` never answer. The hub pages
+through the room's new messages on the gate-alerts timer, so it needs no public
+address.
 
 To add another channel, implement `DecisionChannel` in `hub/inbox.js`, register
 it in `hub/channels.js` and pass `channelContract` from `hub/inbox-contract.js`.
@@ -844,7 +873,7 @@ bead's id and title, and you start the agent:
 
 The message is plain text with no buttons. Replying to it answers nothing, and
 it never resolves a gate. It resends and retries on the same schedule as a
-webhook. Only `telegram` can send these notices, using `telegram.env` from
+webhook. `telegram` and `matrix` can send these notices, using their files from
 [Choose decision channels](#choose-decision-channels). A target whose channel is
 unknown or not configured is logged and skipped, and the other targets still
 run.
