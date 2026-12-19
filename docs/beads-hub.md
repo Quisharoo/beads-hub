@@ -682,6 +682,25 @@ Revisit if: agents pick a project label at random to get past the refusal, or
 work that spans projects keeps being refused. Then link one bead per project
 rather than allowing several labels.
 
+Human gates follow Principle 5 by default: a `decision` or `task` reason (see
+[conventions.md.example](../hub/conventions.md.example)). A refusal shows the
+rule, what failed, and a corrected example built from the caller's valid fields.
+Set `"human_gate": false` to accept any reason, or replace the format:
+
+```json
+{
+  "human_gate": {
+    "rule": "Ask the owner one plain question.",
+    "schema": { "type": "object", "required": ["ask"] },
+    "examples": [{ "ask": "Renew the subscription?" }]
+  }
+}
+```
+
+`schema` is a JSON Schema; every example must pass it, or the policy is invalid.
+The inbox renders only Principle 5 gates as cards; others show their raw text.
+Custom spaces check gates against Principle 5.
+
 ## Optional household board
 
 The tailnet gateway serves a second Beads database on a separate authenticated
