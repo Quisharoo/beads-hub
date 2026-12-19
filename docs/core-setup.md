@@ -10,8 +10,15 @@ Only joining someone else's hub? Skip this page and use the
 
 ## Try it on one machine
 
-A local trial needs no invitation, domain or public server. Pick
-[Docker Compose](#try-docker-compose) or, without Docker,
+A local trial needs no invitation, domain or public server. Get the code first
+(on a bare Debian or Ubuntu, `sudo apt-get install -y git` before cloning):
+
+```bash
+git clone https://github.com/Quisharoo/dibs.git
+cd dibs
+```
+
+Then pick [Docker Compose](#try-docker-compose) or, without Docker,
 [the local launcher](#run-a-local-hub).
 
 Know its limits before you start:

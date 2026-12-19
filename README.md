@@ -8,12 +8,12 @@ Dibs is a self-hosted personal project built on [Beads](https://github.com/gasto
 
 **I use chat.** Ask whoever runs your hub for the Dibs connector link and access to a space. Add **Dibs** once in each compatible app. [Connect a chat app](docs/chat.md) takes you through approval and a first shared list. If nobody runs a hub for you, there's no hosted account to sign up for here.
 
-**I use a terminal.** Pick the path that fits.
+**I use a terminal.** New here? Start with the local trial: no invite, server or account needed.
 
 | Goal                      | Start here                                                                               |
 | ------------------------- | ---------------------------------------------------------------------------------------- |
-| Join an existing hub      | [Quickstart](docs/quickstart.md) with the owner's invite                                 |
 | Try claims on one machine | [Local trial](docs/core-setup.md#try-it-on-one-machine) with Docker or Linux and Node.js |
+| Join an existing hub      | [Quickstart](docs/quickstart.md) with the owner's invite                                 |
 | Run a shared hub          | [Core setup](docs/core-setup.md) on an always-on Linux machine. Allow a few hours.       |
 
 The local trial keeps its own data. It supports [two agents on one machine](docs/core-setup.md#two-agents-on-one-trial-hub). A shared hub adds remote connections, owner approval and invitations.
