@@ -711,7 +711,16 @@ export function openStore(dbPath, options = {}) {
           : String(input.await_type);
       const priority = typeof input.priority === 'number' ? input.priority : 2;
       const status = String(input.status ?? 'open');
-      const owner = String(input.owner ?? actor);
+      // Attribution comes from authentication, never from the request.
+      const owner = actor;
+      const machine = actor.split('/')[0];
+      if (
+        input.assignee &&
+        input.assignee !== actor &&
+        input.assignee !== machine
+      ) {
+        throw new ToolError('Assignee must be the authenticated actor.', 403);
+      }
       const metadataJson =
         input.metadata === undefined || input.metadata === null
           ? null
@@ -1607,13 +1616,34 @@ export function openStore(dbPath, options = {}) {
         const at = String(item.created_at ?? isoNow());
         const updatedAt = String(item.updated_at ?? at);
         const status = String(item.status ?? 'open');
+        // Update in place: a delete-and-insert would cascade away other
+        // issues' dependencies on this one.
         db.prepare(
-          `INSERT OR REPLACE INTO issues (
+          `INSERT INTO issues (
             space_id, id, title, description, notes, acceptance_criteria,
             status, issue_type, await_type, priority, assignee, owner,
             lease_expires_at, revision, external_ref, metadata_json,
             close_reason, created_at, updated_at, closed_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(space_id, id) DO UPDATE SET
+            title = excluded.title,
+            description = excluded.description,
+            notes = excluded.notes,
+            acceptance_criteria = excluded.acceptance_criteria,
+            status = excluded.status,
+            issue_type = excluded.issue_type,
+            await_type = excluded.await_type,
+            priority = excluded.priority,
+            assignee = excluded.assignee,
+            owner = excluded.owner,
+            lease_expires_at = NULL,
+            revision = issues.revision + 1,
+            external_ref = excluded.external_ref,
+            metadata_json = excluded.metadata_json,
+            close_reason = excluded.close_reason,
+            created_at = excluded.created_at,
+            updated_at = excluded.updated_at,
+            closed_at = excluded.closed_at`
         ).run(
           spaceId,
           id,
@@ -1699,16 +1729,15 @@ export function openStore(dbPath, options = {}) {
     tools = workTools,
     grants = {}
   }) {
-    const existing = db
-      .prepare('SELECT token_sha256 FROM identities WHERE actor = ?')
-      .get(actor);
-    const prev = existing ? String(existing.token_sha256) : null;
     const at = isoNow();
     db.prepare(
       `INSERT INTO identities (actor, token_sha256, previous_sha256, tools_json, grants_json, created_at, revoked_at)
        VALUES (?, ?, ?, ?, ?, ?, NULL)
        ON CONFLICT(actor) DO UPDATE SET
-         previous_sha256 = CASE WHEN identities.token_sha256 != excluded.token_sha256 THEN identities.token_sha256 ELSE identities.previous_sha256 END,
+         previous_sha256 = CASE
+           WHEN identities.revoked_at IS NOT NULL THEN NULL
+           WHEN identities.token_sha256 != excluded.token_sha256 THEN identities.token_sha256
+           ELSE identities.previous_sha256 END,
          token_sha256 = excluded.token_sha256,
          tools_json = excluded.tools_json,
          grants_json = excluded.grants_json,
@@ -1716,7 +1745,7 @@ export function openStore(dbPath, options = {}) {
     ).run(
       actor,
       tokenSha256.toLowerCase(),
-      prev,
+      null,
       JSON.stringify(tools),
       JSON.stringify(grants),
       at
@@ -1783,7 +1812,9 @@ export function openStore(dbPath, options = {}) {
   /** @param {string} actor */
   function revokeIdentity(actor) {
     const info = db
-      .prepare('UPDATE identities SET revoked_at = ? WHERE actor = ?')
+      .prepare(
+        'UPDATE identities SET revoked_at = ?, previous_sha256 = NULL WHERE actor = ?'
+      )
       .run(isoNow(), actor);
     return info.changes > 0;
   }

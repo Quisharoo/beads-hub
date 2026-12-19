@@ -226,3 +226,39 @@ test('write policy, human gate validation, O(1) identity auth, export/import, an
     { a: true, b: 42, c: ['x', 'y'] }
   );
 });
+
+test('revoked tokens stay dead after re-enrollment; creates use authenticated attribution; re-import keeps dependents', (t) => {
+  const store = openStore(':memory:');
+  t.after(() => store.close());
+
+  const stolen = 's'.repeat(64);
+  const fresh = 'f'.repeat(64);
+  store.upsertIdentity({ actor: 'laptop', tokenSha256: hashToken(stolen) });
+  store.revokeIdentity('laptop');
+  store.upsertIdentity({ actor: 'laptop', tokenSha256: hashToken(fresh) });
+  assert.equal(store.authenticateToken(stolen, true), undefined);
+  assert.equal(store.authenticateToken(fresh, true)?.actor, 'laptop');
+
+  const mine = store.createIssue(
+    'work',
+    { title: 'Mine', owner: 'someone-else' },
+    'laptop'
+  );
+  assert.equal(mine.owner, 'laptop');
+  assert.throws(
+    () =>
+      store.createIssue(
+        'work',
+        { title: 'Forged', assignee: 'someone-else', status: 'in_progress' },
+        'laptop'
+      ),
+    { status: 403 }
+  );
+
+  const a = store.createIssue('work', { title: 'A' }, 'laptop');
+  const b = store.createIssue('work', { title: 'B' }, 'laptop');
+  store.addDependency('work', b.id, a.id, 'blocks');
+  store.importIssues('work', [{ id: a.id, title: 'A again' }]);
+  const ready = store.readyIssues('work').items.map((i) => i.id);
+  assert.ok(!ready.includes(b.id), 'B stays blocked by A');
+});
