@@ -42,6 +42,12 @@ def checked_pr(**changes):
 
 
 class Lifecycle(unittest.TestCase):
+    def setUp(self):
+        # Flow tests fake git and gh; never let them reach a real npm ci.
+        patcher = patch.object(d, "install_dependencies")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_run_handoff(self):
         for state in ("queued", "in_progress", "completed"):
             for result in ("success", "failure", "cancelled"):
@@ -291,8 +297,12 @@ class Lifecycle(unittest.TestCase):
             patch.object(d, "merge_base", return_value=merge) as merged,
             patch.object(d, "work", return_value=dict(action="blocked", needs="host", summary="x")) as work,
             patch.object(d, "abort_merge") as aborted,
+            patch.object(d, "install_dependencies") as install,
         ):
             d.dispatch(task(), "org/app")
+            # A PR head's npm config must not run outside the sandbox.
+            install.assert_not_called()
+            self.assertIn("Skipped npm ci", (Path(temp) / "hub-43.log").read_text())
         merged.assert_called_once_with("org/app", "hub-43", Path(temp), "7", "main")
         row = work.call_args.args[0]
         self.assertEqual(row["merge"], merge)
@@ -347,8 +357,10 @@ class Lifecycle(unittest.TestCase):
             patch.object(d, "finish"),
             patch.object(d, "changes", return_value="dirty"),
             patch.object(d, "LOG", Path(tempfile.mkdtemp())),
+            patch.object(d, "install_dependencies") as install,
         ):
             d.dispatch(task(), "org/app")
+        self.assertEqual(install.call_args.args[0], Path("."))
         self.assertEqual(len(briefs), 1)
         self.assertIn("Merged PR #3291 in org/app names this bead", briefs[0],
                       "Tell the worker about a merged PR that names the bead, so it verifies instead of redoing it (hub-dvwqs).")
