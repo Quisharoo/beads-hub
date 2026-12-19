@@ -417,7 +417,7 @@ class AutoMerge(unittest.TestCase):
             return "Pull request is not mergeable" if number in refuse else None
         sync.arm = arm
         try:
-            with patch.object(sync, "required_checks", lambda repo: {"validation"}):
+            with patch.object(sync, "required_checks", lambda repo, **kwargs: {"validation"}):
                 return sync.auto_merge("o/r", apply), hub
         finally:
             sync.arm = real_arm
@@ -456,7 +456,7 @@ class AutoMerge(unittest.TestCase):
         self.assertEqual((enabled, hub.writes), ([7], []))
 
     def gh(self, prs, review="completed", threads=(), required=("validation", "codex-review"), more=False,
-           posted=(), reviewed="abc", diffs=None, asked=(), scope=None, files=None, receipts=()):
+           posted=(), reviewed="abc", diffs=None, asked=(), scope=None, files=None, receipts=(), strict=False, classic=None):
         """A fake gh: required checks, open PRs, Codex's summary and threads, commit statuses."""
         seen, writes = [], []
         state = '<!-- codex-review-state:v1 {"code_review":{"status":"%s","commit_sha":"%s"}} -->' % (review, reviewed)
@@ -487,9 +487,12 @@ class AutoMerge(unittest.TestCase):
                 self.assertIn("Accept: application/vnd.github.diff", args)
                 return diff
             if path.endswith("rules/branches/main"):
-                return [{"type": "required_status_checks", "parameters": {"required_status_checks":
-                         [{"context": name} for name in required]}}]
+                return [{"type": "required_status_checks", "parameters": {
+                    "strict_required_status_checks_policy": strict,
+                    "required_status_checks": [{"context": name} for name in required]}}]
             if path.endswith("required_status_checks"):
+                if classic is not None:
+                    return classic
                 raise RuntimeError("no classic protection")
             if args[1:3] == ("pr", "list"):
                 return prs
@@ -520,6 +523,34 @@ class AutoMerge(unittest.TestCase):
 
     def tearDown(self):
         sync.command, sync.REVIEWED_REPOS, sync.REVIEW_EXEMPT = self.real, self.reviewed, self.exempt
+
+    @patch.object(sync, "HUB_REPOSITORY", "o/r")
+    def test_loose_checks_cannot_arm_a_green_hub_pr(self):
+        # Without strict protection even a stale PR can appear CLEAN.
+        _, writes, armed, arm = self.gh([pr(baseRefName="main", mergeStateStatus="CLEAN")])
+        with arm, self.assertRaisesRegex(RuntimeError, "up to date"):
+            sync.auto_merge("o/r", True)
+        self.assertEqual((writes, armed), ([], []))
+
+    @patch.object(sync, "HUB_REPOSITORY", "o/r")
+    def test_behind_hub_pr_updates_before_landing(self):
+        stale = pr(baseRefName="main", mergeStateStatus="BEHIND", headRefOid="old")
+        for apply in (False, True):
+            for request in (None, {"mergeMethod": "SQUASH"}):
+                seen, writes, armed, arm = self.gh([dict(stale, autoMergeRequest=request),
+                                                   dict(stale, number=8, isDraft=True)], strict=True)
+                with arm:
+                    self.assertEqual(sync.auto_merge("o/r", apply), [])
+                self.assertEqual(armed, [])
+                self.assertEqual(writes, [{"expected_head_sha": "old"}] if apply else [])
+                if apply:
+                    self.assertIn(("gh", "api", "-X", "PUT", "repos/o/r/pulls/7/update-branch",
+                                   "-f", "expected_head_sha=old"), seen)
+        current = pr(baseRefName="main", mergeStateStatus="CLEAN", headRefOid="new")
+        _, _, armed, arm = self.gh([current], classic={"strict": True, "contexts": ["validation"]})
+        with arm:
+            sync.auto_merge("o/r", True)
+        self.assertEqual(armed, [7])
 
     def test_only_the_owner_account_is_listed(self):
         seen, writes, armed, arm = self.gh([])
