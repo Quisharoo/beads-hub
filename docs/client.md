@@ -67,13 +67,16 @@ owner to run `hub/grant-space.sh <machine> <space>` on the hub. `health`,
 Clients update themselves. Every `dibs` command starts
 `dibs self-update --if-due` in the background, at most hourly, so any agent
 stays current. It reinstalls from the hub whenever the hub's client differs,
-newer or older, so a hub rollback rolls clients back. A failed update keeps the
-installed client and logs to `~/.local/share/beads-hub/client/self-update.log`.
-Set `BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates
-report the client to the hub, whose `/admin` page lists machines behind. Write
-means issue updates. Plain `dibs ready` and `dibs ready --limit 1` show a
-compact list. `dibs ready` leaves out epics and `parked` work, which waits on a
-PR, a run or a source observation; name the label in a filter
+newer or older, so a hub rollback rolls clients back. It runs the downloaded
+installer only if its SHA-256 matches the digest the hub names in the
+authenticated identity check; a mismatch, or a hub that names no digest, is
+refused and nothing runs. A failed or refused update keeps the installed client
+and logs to `~/.local/share/beads-hub/client/self-update.log`. Set
+`BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates report
+the client to the hub, whose `/admin` page lists machines behind. Write means
+issue updates. Plain `dibs ready` and `dibs ready --limit 1` show a compact
+list. `dibs ready` leaves out epics and `parked` work, which waits on a PR, a
+run or a source observation; name the label in a filter
 (`dibs ready --label parked`) to see it. Use `--json` for scripts. Filters,
 claims and JSON output use the native CLI.
 
