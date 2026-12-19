@@ -92,12 +92,15 @@ test('a service that exits fails at once and shows its log', (t) => {
 
 test('the client says the hub is still starting before it is configured', (t) => {
   const f = fixture(t, 'exec sleep 30');
-  start(f, { DIBS_START_TIMEOUT: '1' });
+  const run = start(f, { DIBS_START_TIMEOUT: '1' });
+  assert.match(run.stdout, /Local hub: starting in/);
+  assert.doesNotMatch(run.stdout + run.stderr, /Local hub ready/);
   const client = spawnSync(join(f.state, 'client/bdh'), ['ready'], {
     encoding: 'utf8'
   });
   assert.equal(client.status, 75);
-  assert.match(client.stderr, /not ready yet .*Wait for 'Local hub ready'/);
+  assert.match(client.stderr, /not ready yet .*Wait for the launcher/);
+  assert.doesNotMatch(client.stderr, /Local hub ready|starting: starting/);
 });
 
 test('shutdown stops this instance’s detached database proxy and no other', async (t) => {

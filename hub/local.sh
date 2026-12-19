@@ -22,7 +22,7 @@ set_status() {
 step() {
   stage=$1
   printf 'Local hub: %s\n' "$1"
-  set_status "starting: $1"
+  set_status "$1"
 }
 
 # fail_step LOG [DETAIL]: name the failing step, show the log's tail, return 1.
@@ -91,7 +91,7 @@ placeholder_client() {
   {
     printf '#!/usr/bin/env bash\nstatus=$(cat %q 2>/dev/null || echo "not started")\n' "$work/startup"
     cat <<'STUB'
-echo "The local hub is not ready yet ($status). Wait for 'Local hub ready', then retry." >&2
+echo "The local hub is not ready yet ($status). Wait for the launcher to print the client command, then retry." >&2
 exit 75
 STUB
   } > "$tmp"
@@ -132,6 +132,8 @@ init_workspace() (
 )
 
 start_local() {
+  printf 'Local hub: starting in %s. The first start can take a few minutes on a slow or\n' "$work"
+  printf "emulated machine. Wait for the client command before continuing.\n"
   local port
   for port in "$dolt_port" "$core_port" "$gateway_port"; do
     if (echo > "/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
@@ -197,8 +199,6 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   name=hub
   trap stop_local EXIT
   trap 'exit 1' INT TERM
-  printf 'Local hub: starting in %s. The first start can take a few minutes on a slow or\n' "$work"
-  printf "emulated machine. Wait for 'Local hub ready' before using the client.\n"
   start_local
   printf 'Local hub ready. In another terminal run: %q ready\n' "$work/client/bdh"
   wait -n || true
