@@ -536,7 +536,7 @@ class Lifecycle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(d, "call") as cmd:
             cmd.side_effect = ["abc", "", "helper.py", "", "M helper.py", "", json.dumps(pr), ""]
             self.assertEqual(d.publish(row, "org/app", Path(tmp), "abc", dict(files=["helper.py"])), "7")
-            self.assertEqual(cmd.call_args.args, ("git", "push", "origin", "HEAD:refs/heads/fix/helper"))
+            self.assertEqual(cmd.call_args.args, ("git", "push", "--quiet", "origin", "HEAD:refs/heads/fix/helper"))
 
     @patch.object(sync, "required_checks", return_value={"codex-review"})
     def test_failed_wait_keeps_budget_and_review_failure_wakes_repair(self, required):
