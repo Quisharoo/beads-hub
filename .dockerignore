@@ -1,0 +1,15 @@
+**
+!hub/*.js
+hub/*.spec.js
+!hub/package.json
+!hub/package-lock.json
+!hub/local.sh
+!hub/dolt-root.sh
+!hub/prepare-core.sh
+!hub/core-linux-amd64.pin
+!hub/core-memory-author.patch
+!hub/deploy.sh
+!scripts/contract/fetch.sh
+!scripts/install-binary.sh
+!scripts/beads-attribution.py
+!scripts/beads-read.py

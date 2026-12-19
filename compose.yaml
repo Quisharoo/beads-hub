@@ -1,0 +1,20 @@
+services:
+  hub:
+    platform: linux/amd64
+    build: .
+    init: true
+    environment:
+      DIBS_COMPOSE: '1'
+    ports:
+      - '127.0.0.1:28132:28132'
+    volumes:
+      - state:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'dibs ready --limit 1 >/dev/null']
+      interval: 15s
+      timeout: 10s
+      start_period: 60s
+    stop_grace_period: 30s
+
+volumes:
+  state:

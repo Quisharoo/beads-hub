@@ -2,7 +2,7 @@
 # Fetch the contract test's binaries on Linux x86_64, from the same pins the
 # hub ships: the core that hub/prepare-core.sh builds, the client digest in
 # scripts/install-binary.sh and the Dolt version hub/deploy.sh requires.
-# Usage: fetch.sh <out dir>  -> <out>/core/bd, <out>/bd, <out>/dolt
+# Usage: fetch.sh <out dir> [--prebuilt]  -> <out>/core/bd, <out>/bd, <out>/dolt
 set -euo pipefail
 out=$1
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -10,20 +10,26 @@ mkdir -p "$out"
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 
-if [[ ! -x $out/core/bd ]]; then
-  rm -rf -- "$out/core"
-  DIBS_CORE_MODE=source bash "$repo/hub/prepare-core.sh" "$out" "$stage"
-fi
+if [[ ${2:-} == --prebuilt ]]; then
+  # Clean image build: require the shipped core, without a Go toolchain.
+  test -f "$repo/hub/core-linux-amd64.pin"
+  bash "$repo/hub/prepare-core.sh" "$out" "$stage"
+else
+  if [[ ! -x $out/core/bd ]]; then
+    rm -rf -- "$out/core"
+    DIBS_CORE_MODE=source bash "$repo/hub/prepare-core.sh" "$out" "$stage"
+  fi
 
-# Exercise the shipped asset on every contract run, even on a source cache hit.
-if [[ -f $repo/hub/core-linux-amd64.pin && ${DIBS_CORE_MODE:-auto} != source ]]; then
-  # Only the install prerequisites are visible, even on a runner with Go.
-  mkdir "$stage/installed" "$stage/tools"
-  for tool in bash dirname uname sha256sum curl chmod mkdir install; do
-    ln -s "$(command -v "$tool")" "$stage/tools/$tool"
-  done
-  PATH="$stage/tools" bash "$repo/hub/prepare-core.sh" "$stage/installed" "$stage"
-  cmp "$out/core/bd" "$stage/installed/core/bd"
+  # Exercise the shipped asset on every contract run, even on a source cache hit.
+  if [[ -f $repo/hub/core-linux-amd64.pin && ${DIBS_CORE_MODE:-auto} != source ]]; then
+    # Only the install prerequisites are visible, even on a runner with Go.
+    mkdir "$stage/installed" "$stage/tools"
+    for tool in bash dirname uname sha256sum curl chmod mkdir install; do
+      ln -s "$(command -v "$tool")" "$stage/tools/$tool"
+    done
+    PATH="$stage/tools" bash "$repo/hub/prepare-core.sh" "$stage/installed" "$stage"
+    cmp "$out/core/bd" "$stage/installed/core/bd"
+  fi
 fi
 
 line=$(grep -E '^ *Linux-x86_64\)' "$repo/scripts/install-binary.sh")
