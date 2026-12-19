@@ -151,7 +151,14 @@ log=$verify/deploy.log
 echo "Deploying $sha"
 set +e
 # Exit 75 also covers locks taken before any comparison. Only consume this run's report.
-git show "$sha:hub/deploy.sh" | BEADS_HOOK_REPORT="$verify" bash -s -- deploy "$sha" >"$log" 2>&1
+# deploy.sh turns the standalone public listener off unless told to keep it, so
+# an operator who enabled it keeps it across unattended deploys. A hub that
+# never enabled it stays private.
+deploy_args=(deploy "$sha")
+if "${BEADS_HUB_SYSTEMCTL:-systemctl}" --user is-enabled --quiet beads-hub-public.service 2>/dev/null; then
+  deploy_args+=(--enable-public)
+fi
+git show "$sha:hub/deploy.sh" | BEADS_HOOK_REPORT="$verify" bash -s -- "${deploy_args[@]}" >"$log" 2>&1
 status=$?
 set -e
 cat -- "$log"

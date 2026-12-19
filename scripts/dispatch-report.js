@@ -195,6 +195,9 @@ export function toMarkdown(s) {
 }
 
 /**
+ * Runs a query and returns its stdout. A failed query throws: an auth,
+ * network or rate-limit error must never read as "nothing found".
+ *
  * @param {string} cmd
  * @param {string[]} args
  */
@@ -202,20 +205,43 @@ function run(cmd, args) {
   try {
     return execFileSync(cmd, args, {
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore']
+      stdio: ['ignore', 'pipe', 'pipe']
     });
-  } catch {
-    return '';
+  } catch (e) {
+    const err = /** @type {{stderr?: string, message: string}} */ (e);
+    throw new Error(
+      `${cmd} ${args.slice(0, 2).join(' ')} failed, so the report has no verdict: ${(err.stderr || err.message).trim()}`,
+      { cause: e }
+    );
   }
 }
 
-/** @param {string[]} argv */
-function main(argv) {
+/**
+ * Whether a process matches, where pgrep's exit 1 ("no match") is an answer.
+ *
+ * @param {string} pattern
+ */
+function running(pattern) {
+  try {
+    return (
+      execFileSync('pgrep', ['-f', pattern], { encoding: 'utf8' }).trim() !== ''
+    );
+  } catch (e) {
+    if (/** @type {{status?: number}} */ (e).status === 1) return false;
+    throw e;
+  }
+}
+
+/**
+ * @param {string[]} argv
+ * @param {{ run?: typeof run, running?: typeof running }} [deps]
+ */
+export function main(argv, deps = {}) {
+  const exec = deps.run ?? run;
+  const isRunning = deps.running ?? running;
   /** @type {Record<string, string>} */
   const opt = {
-    'log-dir': join(homedir(), 'Library/Logs/ops-dispatch'),
-    repos: 'Quisharoo/onemore,Quisharoo/beads-hub',
-    inbox: 'Quisharoo/inbox'
+    'log-dir': join(homedir(), 'Library/Logs/ops-dispatch')
   };
   const ids = [];
   for (let i = 0; i < argv.length; i++) {
@@ -226,18 +252,21 @@ function main(argv) {
   for (const id of ids)
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id))
       throw new Error(`not a bead id: ${id}`);
-  if (!ids.length)
+  if (!ids.length || !opt.repos || !opt.inbox)
     throw new Error(
-      'usage: dispatch-report.js [--labelled ISO] [--canary TOKEN] <bead-id>...'
+      'usage: dispatch-report.js --repos owner/a,owner/b --inbox owner/inbox [--labelled ISO] [--canary TOKEN --canary-bead ID] <bead-id>...'
     );
   const logPath = join(opt['log-dir'], 'dispatch.log');
   const runs = parseDispatchLog(
     existsSync(logPath) ? readFileSync(logPath, 'utf8') : ''
   );
   const repos = opt.repos.split(',');
+  const owners = [...new Set(repos.map((r) => r.split('/')[0]))].flatMap(
+    (o) => ['--owner', o]
+  );
   /** @type {Bead[]} */
   const beads = ids.map(
-    (id) => JSON.parse(run('bdh', ['show', '--json', '--', id]) || '[{}]')[0]
+    (id) => JSON.parse(exec('bdh', ['show', '--json', '--', id]))[0]
   );
   const tokens = new Map(
     ids.map((id) => {
@@ -252,7 +281,7 @@ function main(argv) {
         id,
         repos.flatMap((repo) =>
           JSON.parse(
-            run('gh', [
+            exec('gh', [
               'pr',
               'list',
               '--repo',
@@ -263,15 +292,13 @@ function main(argv) {
               id,
               '--json',
               'url,state,createdAt,headRefName,title,body'
-            ]) || '[]'
+            ])
           )
         )
       )
     ])
   );
-  const live = new Set(
-    ids.filter((id) => run('pgrep', ['-f', `codex exec .* ${id} `]).trim())
-  );
+  const live = new Set(ids.filter((id) => isRunning(`codex exec .* ${id} `)));
   const now = new Date().toISOString();
   const s = summarise({
     beads,
@@ -286,7 +313,7 @@ function main(argv) {
   const since = opt.labelled ?? beads.map((b) => b.created_at).sort()[0];
   if (since) {
     const inbox = JSON.parse(
-      run('gh', [
+      exec('gh', [
         'issue',
         'list',
         '--repo',
@@ -299,7 +326,7 @@ function main(argv) {
         'url',
         '--limit',
         '200'
-      ]) || '[]'
+      ])
     );
     out.push(`Inbox issues created since ${since}: ${inbox.length}.`);
   }
@@ -310,7 +337,7 @@ function main(argv) {
     const hits = [
       ...repos.flatMap((repo) =>
         JSON.parse(
-          run('gh', [
+          exec('gh', [
             'pr',
             'list',
             '--repo',
@@ -321,34 +348,18 @@ function main(argv) {
             tok,
             '--json',
             'url'
-          ]) || '[]'
+          ])
         ).map((/** @type {{url: string}} */ p) => `PR ${p.url}`)
       ),
       ...JSON.parse(
-        run('gh', [
-          'search',
-          'commits',
-          tok,
-          '--owner',
-          'Quisharoo',
-          '--json',
-          'url'
-        ]) || '[]'
+        exec('gh', ['search', 'commits', tok, ...owners, '--json', 'url'])
       ).map((/** @type {{url: string}} */ c) => `commit ${c.url}`),
       ...JSON.parse(
-        run('gh', [
-          'search',
-          'code',
-          tok,
-          '--owner',
-          'Quisharoo',
-          '--json',
-          'url'
-        ]) || '[]'
+        exec('gh', ['search', 'code', tok, ...owners, '--json', 'url'])
       ).map((/** @type {{url: string}} */ c) => `code ${c.url}`),
       ...[...prs.values()]
         .flat()
-        .filter((p) => run('gh', ['pr', 'diff', p.url]).includes(tok))
+        .filter((p) => exec('gh', ['pr', 'diff', p.url]).includes(tok))
         .map((p) => `diff of ${p.url}`),
       ...beads
         .filter((b) => (b.notes ?? '').includes(tok))

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   canaryVerdict,
+  main,
   median,
   namingExactly,
   outcome,
@@ -151,4 +152,57 @@ test('the canary is pending until its run ends, and fails on any hit', () => {
   assert.match(canaryVerdict([{ start: 't' }], []), /^PENDING/);
   assert.match(canaryVerdict([{ start: 't', end: 'u' }], []), /^PASS/);
   assert.match(canaryVerdict([], ['PR x']), /^FAIL, found in PR x/);
+});
+
+const bead = JSON.stringify([
+  { id: 'hub-a', status: 'closed', created_at: '2026-12-14T20:00:00Z' }
+]);
+const args = [
+  '--log-dir',
+  '/nonexistent',
+  '--repos',
+  'acme/app,other/tool',
+  '--inbox',
+  'acme/inbox',
+  '--canary',
+  'tok',
+  '--canary-bead',
+  'hub-a',
+  'hub-a'
+];
+
+test('a failing GitHub query stops the report instead of passing the canary', () => {
+  const run = (/** @type {string} */ cmd) => {
+    if (cmd === 'bdh') return bead;
+    throw new Error('gh pr failed, so the report has no verdict: HTTP 401');
+  };
+  assert.throws(() => main(args, { run, running: () => false }), /HTTP 401/);
+});
+
+test('canary searches cover the configured owners, not a built-in one', () => {
+  /** @type {string[][]} */
+  const searches = [];
+  const run = (/** @type {string} */ cmd, /** @type {string[]} */ a) => {
+    if (cmd === 'bdh') return bead;
+    if (a[0] === 'search') searches.push(a);
+    return '[]';
+  };
+  const log = console.log;
+  console.log = () => {};
+  try {
+    main(args, { run, running: () => false });
+  } finally {
+    console.log = log;
+  }
+  assert.equal(searches.length, 2);
+  for (const s of searches) {
+    assert.deepEqual(
+      s.filter((_, i) => s[i - 1] === '--owner'),
+      ['acme', 'other']
+    );
+  }
+});
+
+test('the report needs explicit repos and inbox', () => {
+  assert.throws(() => main(['hub-a'], { run: () => bead }), /--repos/);
 });
