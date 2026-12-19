@@ -779,6 +779,8 @@ class AutoMerge(unittest.TestCase):
         for patches, expected in [
                 ([shifted, second], "success"),
                 ([first, self.patch("b.js", "+changed")], "pending"),
+                ([first, self.patch("b.js", "+tw o")], "pending"),
+                ([first, self.patch("b.js", "+ two")], "pending"),
                 ([first, second, self.patch("c.js", "+three")], "pending"),
                 ([first], "pending"),
                 ([second, first], "pending"),

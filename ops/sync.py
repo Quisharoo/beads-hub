@@ -588,9 +588,10 @@ def patch_series(repo, base, head):
         for commit in commits:
             if len(commit["parents"]) != 1:
                 return None
+            # --verbatim keeps whitespace: in a string or Python indentation it is behaviour.
             diff = command("gh", "api", "-H", "Accept: application/vnd.github.diff",
                            f"repos/{repo}/commits/{commit['sha']}", parse=False)
-            result = subprocess.run(["git", "patch-id", "--stable"], input=diff, text=True,
+            result = subprocess.run(["git", "patch-id", "--verbatim"], input=diff, text=True,
                                     capture_output=True, check=True, timeout=55, cwd="/")
             fields = result.stdout.split()
             if len(fields) != 2:
