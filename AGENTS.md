@@ -2,6 +2,10 @@
 
 - Use `dibs` for shared task tracking. Never run plain `bd setup` in a
   hub-connected repository. Run `dibs setup` to install hub-aware agent hooks.
+- If `dibs` is missing, ask the owner for a join link (`https://<hub>/join`) and
+  follow it. A cloud session also needs the hub's host on its allowlist and a
+  route to it: a public address or `BEADS_HUB_PROXY`. If you cannot connect,
+  tell the owner why before you track work anywhere else.
 
 - To connect a machine, follow [the client guide](docs/client.md). Use
   [the hub runbook](docs/beads-hub.md) for service ownership and operational
