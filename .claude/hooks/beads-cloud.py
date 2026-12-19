@@ -11,7 +11,7 @@ import tempfile
 home = Path.home()
 config = home / ".config/beads-hub"
 binary = home / ".local/bin/bdh"
-digest = "93cdb6cbe58085b681ce46baa44d41cfd0fdc8af1ab5883bc1aefbc7018f2412"
+digest = "200d75e2eac9b7d77a3ff987eb76e1935316b0e351ccc59915a7b5c20f1e9c6a"
 
 
 def pinned_ca():
@@ -66,7 +66,7 @@ def fetch_and_run(host, env, key, trust):
         ["curl", "-qfsS", *trust, "--max-time", "15", f"https://{host}/install/v2"],
         env=download,
     )
-    own = b"46cef99502cab54147173d971978f47296e1e63f907f9768478b4c9cd3854333  beads-agent-setup.js"
+    own = b"b241483d45d47d762056aa548dc9f66db554e7715f91de6b7bd1b9e8e7986d91  beads-agent-setup.js"
     if script.count(own) != 1:
         return
     canonical = script.replace(own, b"0" * 64 + b"  beads-agent-setup.js")
