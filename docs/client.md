@@ -117,9 +117,16 @@ is unchanged. Read attribution with `bdh show ID --json`. A leased claim starts
 one detached heartbeat per bead and actor; the worker refreshes the lease once a
 minute while the nearest agent ancestor is alive and active. Shell claims follow
 the parent shell. Renewals stop when the process tree uses less than 5 CPU
-seconds in two hours. Set `BEADS_HUB_IDLE_SECONDS` or
-`BEADS_HUB_IDLE_CPU_SECONDS` before claiming to change these. Running workers
-pick up an updated client automatically.
+seconds in two hours, or when no `bdh` command from the claiming session has
+named the bead for 12 hours. Any command naming it counts: `bdh show`, a note, a
+comment, a close or `bdh heartbeat <id>`. Set `BEADS_HUB_IDLE_SECONDS`,
+`BEADS_HUB_IDLE_CPU_SECONDS` or `BEADS_HUB_ISSUE_IDLE_SECONDS` before claiming
+to change these. Running workers pick up an updated client automatically.
+
+A machine the owner granted with `hub/grant-release.sh` can release another
+session's abandoned claim: `bdh unclaim <id> --force --reason "<why>"`. It names
+the current holder, so the hub refuses it if the claim has moved, and the reason
+goes in the bead's notes.
 
 ## Verify the installer
 

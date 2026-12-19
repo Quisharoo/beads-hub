@@ -216,6 +216,19 @@ take a shared lock on the release lock and any configured lock file. Check it
 with `systemctl --user list-timers beads-hub-reclaim.timer` and
 `journalctl --user -u beads-hub-reclaim.service`.
 
+To release an abandoned claim without waiting for it to lapse, let a machine you
+work from release other holders' claims, once:
+
+```bash
+~/services/beads-hub/current/hub/grant-release.sh <machine>
+~/services/beads-hub/current/hub/grant-release.sh --revoke <machine>
+```
+
+Then on that machine, `bdh unclaim <id> --force --reason "<why>"`. The release
+names the current holder (core's `expected_assignee`), so it cannot take a claim
+that has since moved, and core records which session released it. `force` itself
+stays refused at the gateway.
+
 ## Optional standalone GitHub OAuth listener
 
 For the installer listener with owner approval, use
