@@ -167,7 +167,9 @@ test('a decision numbers its options, recommended first; a thread reply answers'
   assert.match(gate.content.body, /Beads gate: hub-m1/);
   h.api.thread(owner, gate.event_id, '2');
   await sync();
-  assert.deepEqual(reasons, ['Owner chose: Briar. Ship as Briar.']);
+  assert.deepEqual(reasons, [
+    'Owner chose: Briar. Ship as Briar. (answered by @owner:example.org)'
+  ]);
   assert.ok(!h.isOpen(gate.event_id), 'a note marks it answered');
 });
 

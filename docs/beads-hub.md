@@ -482,8 +482,12 @@ Give clients one link, `https://<your-host>/join`. It serves the
 on `/admin` copies that link with the steps an agent follows: run the install,
 send you the pending line, then list one ready task with `bdh ready --limit 1`.
 The invite holds no key or token, so you still match the code and approve. Links
-expire after ten minutes or on gateway restart. The owner checks the code on a
-signed-in tailnet device before approving the new client. Revoke with
+expire after ten minutes or on gateway restart. Three machines from one network
+can wait for approval at once; a fourth is refused until one is approved or
+expires. To enroll a team from one office, add `"pending_per_network": 10` (1
+to 256) to enroll.json and restart the automation service. The hub-wide cap of
+256 waiting requests stays. The owner checks the code on a signed-in tailnet
+device before approving the new client. Revoke with
 `scripts/disconnect-machine.sh <client-name>`. To disable public CLI access,
 turn off the 443 Funnel, move enroll.json aside and restart the automation
 service. Existing private access remains available.

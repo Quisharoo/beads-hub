@@ -63,18 +63,25 @@ const hostName = z.string().regex(/^[a-z0-9][a-z0-9.-]+$/);
 // leads with the pinned-CA install block. The hub never serves the CA itself:
 // clients get it and its pin out of band (decision 0007).
 const privateCa = z.boolean().optional();
+/**
+ * How many machines from one network may wait for approval at once. The hub
+ * also caps all waiting requests at 256, so this never raises that.
+ */
+const pendingPerNetwork = z.number().int().min(1).max(256).optional();
 const settings = z.union([
   z.object({
     host: hostName,
     owner: z.string().min(1),
     approval: z.literal('tailscale').optional(),
-    private_ca: privateCa
+    private_ca: privateCa,
+    pending_per_network: pendingPerNetwork
   }),
   z.object({
     host: hostName,
     approval: z.literal('owner-key'),
     owner_key_sha256: z.string().regex(/^[a-f0-9]{64}$/),
-    private_ca: privateCa
+    private_ca: privateCa,
+    pending_per_network: pendingPerNetwork
   })
 ]);
 /**
@@ -520,6 +527,7 @@ export function enrollment(
   const parsed = settings.parse(config);
   const { host } = parsed;
   const mode = parsed.approval ?? 'tailscale';
+  const perNetwork = parsed.pending_per_network ?? 3;
   const origin = 'https://' + host + ':10000';
   // A Tailscale hub's /join reaches agents off the tailnet only through the
   // public CLI install; a proxy hub always serves it on 443.
@@ -593,9 +601,11 @@ export function enrollment(
       if (!e.busy && e.expires <= now()) pending.delete(id);
     if (
       [...pending.values()].filter((e) => e.source === request.source).length >=
-      3
+      perNetwork
     )
-      return { reason: 'Too many pending requests from this network.' };
+      return {
+        reason: `Too many pending requests from this network (${perNetwork} may wait at once). Approve or wait out the ones waiting, or ask the hub owner to raise pending_per_network in enroll.json.`
+      };
     if (pending.size >= 256)
       return {
         reason: 'The hub has too many pending requests. Retry in a few minutes.'

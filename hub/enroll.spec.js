@@ -724,13 +724,17 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   });
 });
 
-/** @param {import('node:test').TestContext} t */
-async function queue(t) {
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {object} [extra] - More enroll.json settings.
+ */
+async function queue(t, extra = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'queue-'));
   await writeFile(join(dir, 'cli.json'), '{"Desk":{}}');
   const app = enrollment(createGatewayApp(), dir, 'workspace', {
     host: 'hub.example.test',
-    owner: 'owner'
+    owner: 'owner',
+    ...extra
   });
   const server = createGatewayServer(app).listen(0, LOOPBACK);
   t.after(async () => {
@@ -782,6 +786,38 @@ test('enrollment budgets group networks, preserve retries and refuse when full',
     202,
     'A flood of requests evicted the oldest pending approval: enqueue() must refuse at 256 instead'
   );
+});
+
+test('the per-network pending limit is an enroll.json setting the refusal names', async (t) => {
+  const standard = await queue(t);
+  for (let n = 0; n < 3; n++)
+    assert.equal((await standard.submit(n)).status, 200);
+  const refused = await standard.submit(3);
+  assert.equal(refused.status, 429);
+  assert.match(
+    await refused.text(),
+    /\(3 may wait at once\).*pending_per_network in enroll\.json/,
+    'The per-network refusal must name the setting that raises it (hub-162sj)'
+  );
+
+  const team = await queue(t, { pending_per_network: 5 });
+  for (let n = 0; n < 5; n++)
+    assert.equal((await team.submit(n)).status, 200, `request ${n + 1} of 5`);
+  assert.equal((await team.submit(5)).status, 429);
+
+  const dir = await mkdtemp(join(tmpdir(), 'queue-limit-'));
+  t.after(() => rm(dir, { recursive: true }));
+  for (const bad of [0, 2.5, 257, '9'])
+    assert.throws(
+      () =>
+        enrollment(createGatewayApp(), dir, 'workspace', {
+          host: 'hub.example.test',
+          owner: 'owner',
+          pending_per_network: bad
+        }),
+      /pending_per_network/,
+      `pending_per_network ${JSON.stringify(bad)} must be refused`
+    );
 });
 
 test('enrollment does not reveal which machine names are registered', async (t) => {

@@ -144,7 +144,7 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   assert.deepEqual(resolved, [
     [
       'hub-g1',
-      'Accepted the recommendation (inbox issue closed without a comment).'
+      'Accepted the recommendation (inbox issue closed without a comment). (answered by owner)'
     ]
   ]);
 
@@ -160,7 +160,7 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   await run();
   assert.deepEqual(resolved.at(-1), [
     'hub-g2',
-    'Owner answered: Hold until Monday'
+    'Owner answered: Hold until Monday (answered by Owner)'
   ]);
 
   // Answered in Beads instead: the issue closes itself.
@@ -247,7 +247,10 @@ test('with the inbox set up, each gate becomes one assigned issue and closing it
   );
   Object.assign(issues[7], { state: 'closed', closed_by: 'SECOND' });
   await run();
-  assert.deepEqual(resolved.at(-1), ['hub-g8', 'Owner answered: Wait']);
+  assert.deepEqual(resolved.at(-1), [
+    'hub-g8',
+    'Owner answered: Wait (answered by Second)'
+  ]);
 
   items = [{ ...gate, id: 'hub-g9' }];
   await run();
