@@ -831,8 +831,9 @@ def dispatch(row, default, workflows=None):
             try:
                 try:
                     report = work(row, repo, root, sha)
-                except subprocess.TimeoutExpired as exc:
-                    note = f"Dispatch worker timeout after {exc.timeout}s. See {log_ref(ident)}"
+                except subprocess.TimeoutExpired:
+                    # communicate() reports the deadline left, a hair under the limit; name the limit.
+                    note = f"Dispatch worker timeout after {WORKER_TIMEOUT}s. See {log_ref(ident)}"
                     event(note)
                     call("bdh", "update", ident, "--append-notes", note)
                     return
