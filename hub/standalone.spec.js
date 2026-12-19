@@ -168,6 +168,13 @@ test('2-command flow: standalone hub + interactive dibs join + CLI tasks + MCP +
     body: JSON.stringify({ title: 'Should be refused' })
   });
   assert.equal(capped.status, 403);
+  const wrongProject = await fetch(`${baseUrl}/v0/beads/ready`, {
+    headers: {
+      Authorization: `Bearer ${joined.config.token}`,
+      'Bd-Project-Id': 'not-this-project'
+    }
+  });
+  assert.equal(wrongProject.status, 400);
   const cappedRead = await fetch(`${baseUrl}/archive/v0/beads/issues`, {
     headers: { Authorization: `Bearer ${joined.config.token}` }
   });

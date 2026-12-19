@@ -317,6 +317,21 @@ export function mountSqliteBeadsApi(app, store, resolveAuth) {
       }
     }
 
+    // A client that names another project is pointed at the wrong hub space.
+    const stamps = req.headersDistinct['bd-project-id'];
+    if (
+      stamps &&
+      (stamps.length !== 1 || stamps[0] !== store.getSpace(space).project_id)
+    ) {
+      res.status(400).json({
+        code: 'invalid_argument',
+        detail:
+          'Project mismatch. Check http_target.json expect_project_id against the hub.',
+        status: 400
+      });
+      return;
+    }
+
     try {
       const result = dispatchCoreRequest(
         store,

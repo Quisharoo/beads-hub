@@ -262,3 +262,37 @@ test('revoked tokens stay dead after re-enrollment; creates use authenticated at
   const ready = store.readyIssues('work').items.map((i) => i.id);
   assert.ok(!ready.includes(b.id), 'B stays blocked by A');
 });
+
+test('policy checks use the base machine; updates cannot close', () => {
+  const store = openStore(':memory:');
+  store.updateSpacePolicy('work', {
+    dispatch_actors: ['alice'],
+    dispatch_labels: ['dispatch']
+  });
+  const task = store.createIssue(
+    'work',
+    { title: 'Dispatched', labels: ['dispatch'] },
+    'alice/codex/123456789abc'
+  );
+  assert.equal(task.owner, 'alice/codex/123456789abc');
+  assert.throws(
+    () =>
+      store.createIssue(
+        'work',
+        { title: 'Not allowed', labels: ['dispatch'] },
+        'mallory/codex/123456789abc'
+      ),
+    { status: 400 }
+  );
+  assert.throws(
+    () =>
+      store.updateIssue(
+        'work',
+        task.id,
+        { status: 'closed' },
+        'alice/codex/123456789abc'
+      ),
+    { status: 400 }
+  );
+  store.close();
+});

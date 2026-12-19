@@ -342,6 +342,16 @@ CREATE INDEX IF NOT EXISTS idx_events_space
 `;
 
 /**
+ * Policy allowlists name machines; session suffixes (`alice/codex/<hash>`)
+ * stay on stored attribution but never on policy checks.
+ *
+ * @param {string} actor
+ */
+function machineOf(actor) {
+  return actor.split('/')[0];
+}
+
+/**
  * Native SQLite (WAL) store for Dibs v2.
  *
  * Replaces Dolt, patched `bd serve`, per-space OS processes, and fragmented
@@ -680,7 +690,12 @@ export function openStore(dbPath, options = {}) {
   function createIssue(spaceId, input, actor, opts = {}) {
     const space = requireSpace(spaceId);
     if (!opts.skipPolicy) {
-      const reason = refusal(space.policy, 'issues.create', input, actor);
+      const reason = refusal(
+        space.policy,
+        'issues.create',
+        input,
+        machineOf(actor)
+      );
       if (reason) throw new ToolError(reason, 400);
     }
     if (input.await_type === 'human') {
@@ -713,7 +728,7 @@ export function openStore(dbPath, options = {}) {
       const status = String(input.status ?? 'open');
       // Attribution comes from authentication, never from the request.
       const owner = actor;
-      const machine = actor.split('/')[0];
+      const machine = machineOf(actor);
       if (
         input.assignee &&
         input.assignee !== actor &&
@@ -949,8 +964,17 @@ export function openStore(dbPath, options = {}) {
   function updateIssue(spaceId, id, patch, actor, opts = {}) {
     const space = requireSpace(spaceId);
     if (!opts.skipPolicy) {
-      const reason = refusal(space.policy, 'issues.update', { patch }, actor);
+      const reason = refusal(
+        space.policy,
+        'issues.update',
+        { patch },
+        machineOf(actor)
+      );
       if (reason) throw new ToolError(reason, 400);
+    }
+    // Closing has its own grant and checks; an update cannot stand in for it.
+    if (patch.status === 'closed') {
+      throw new ToolError('Use close to close an issue.', 400);
     }
 
     const updated = tx(() => {
@@ -1497,7 +1521,12 @@ export function openStore(dbPath, options = {}) {
    */
   function rememberMemory(spaceId, key, value, author) {
     const space = requireSpace(spaceId);
-    const reason = refusal(space.policy, 'memories.remember', { key }, author);
+    const reason = refusal(
+      space.policy,
+      'memories.remember',
+      { key },
+      machineOf(author)
+    );
     if (reason) throw new ToolError(reason, 400);
     const at = isoNow();
     const attributed = `**Hub author:** ${author}\n\n${value}`;
