@@ -157,11 +157,15 @@ function tool(description, shape, buildRequest) {
 const TOOLS = Object.freeze({
   list: tool(
     'List issues with an optional status filter.',
-    { status: STATUS.optional(), limit: LIMIT },
-    ({ status, limit }) => ({
+    {
+      status: STATUS.optional(),
+      limit: LIMIT,
+      cursor: z.string().min(1).max(4096).optional()
+    },
+    (params) => ({
       method: 'GET',
       path: '/issues',
-      params: status === undefined ? { limit } : { status, limit }
+      params
     })
   ),
   show: tool(
@@ -185,6 +189,9 @@ const TOOLS = Object.freeze({
   create: tool(
     'Create a Beads issue. Give labels an area and exactly one project, such as ["app", "repo:onemore"], or ["personal"] for the owner\'s own tasks.',
     {
+      parent: ID.describe(
+        'Existing parent issue ID. Creates a parent-child link.'
+      ).optional(),
       title: TITLE,
       description: DESCRIPTION.default(''),
       acceptance_criteria: DESCRIPTION.optional(),
@@ -192,10 +199,17 @@ const TOOLS = Object.freeze({
       priority: PRIORITY.default(2),
       labels: z.array(LABEL).max(20).optional()
     },
-    (input, actor) => ({
+    ({ parent, ...input }, actor) => ({
       method: 'POST',
       path: '/issues',
-      body: { ...input, actor, owner: actor }
+      body: {
+        ...input,
+        actor,
+        owner: actor,
+        ...(parent
+          ? { dependencies: [{ target_id: parent, type: 'parent-child' }] }
+          : {})
+      }
     })
   ),
   update: tool(
@@ -334,6 +348,15 @@ const TOOLS = Object.freeze({
  */
 export function isTool(name) {
   return Object.hasOwn(TOOLS, name);
+}
+
+/** @param {string[]} scopes */
+export function toolIndex(scopes) {
+  return scopes.filter(isTool).map((name) => ({
+    name,
+    description: TOOLS[name].description,
+    inputSchema: z.toJSONSchema(TOOLS[name].schema, { io: 'input' })
+  }));
 }
 
 /**

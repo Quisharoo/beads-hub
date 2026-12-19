@@ -171,9 +171,32 @@ project and uses the machine's gateway token. Claim a specific issue with
 `dibs close <id> --reason "<outcome>"`. Use `npm run hub:status` for the queue
 and PRs. Set `BD_BIN` if your verified CLI is installed under another name. Its
 blocked section shows explicitly blocked issues. Ready work excludes issues with
-active dependencies. Automation sends JSON and its bearer to
-`https://<hub-dns-name>:10443/tools/<tool>` via POST. For example,
-`/tools/ready` accepts `{"limit":5}`. The registry key is its actor.
+active dependencies.
+
+## Automation
+
+Send your bearer in the Authorization header on every request to the private
+hub. Start with `GET /tools` for your granted `scopes` and each available tool's
+name, description and JSON `inputSchema`. MCP clients can also send JSON-RPC
+`tools/list` to `POST /mcp`. Read `GET /conventions` for the hub's project
+labels and filing rules.
+
+Send JSON to `https://<hub-dns-name>:10443/tools/<tool>` via POST. For example,
+`/tools/ready` accepts `{"limit":5}`. Pass a list response's `next_cursor` as
+`cursor` on the next `POST /tools/list`, keeping the same filters.
+
+With the `create` scope, send this to `POST /tools/create` to link a new task to
+an existing parent in one request. Substitute your parent ID and labels. The
+registry key supplies the actor and owner.
+
+```json
+{
+  "title": "Check the import",
+  "parent": "hub-123",
+  "labels": ["app", "repo:example"],
+  "acceptance_criteria": "All sample records import successfully."
+}
+```
 
 ## Helpers
 
