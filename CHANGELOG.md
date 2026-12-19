@@ -25,6 +25,12 @@ what counts as the public interface.
   use space-prefixed tool names. Refresh the tool list. Existing OAuth grants
   retain their original scope. [Connection guide](docs/chat.md).
 
+### Removed
+
+- `ops/coach_otlp_archive.py` and its launchd template. It archived one app's
+  trace store and now lives with that owner's machine config. Installs that ran
+  it should point their launchd job at the new copy.
+
 ## 0.1.0 - 2026-12-19
 
 The first tagged release of the hub as it runs today.
