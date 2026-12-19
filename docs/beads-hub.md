@@ -614,8 +614,9 @@ by the `caddy` user, so read it and its pin with `sudo cat` and `sudo sha256sum`
 on the hub host. The root certificate is public; only Caddy's `root.key` beside
 it is secret. Clients never need the CA in the system store.
 
-Not covered yet: a private CA for cloud containers and `scripts/join.sh`, and
-installer and connector wording that still names Tailscale.
+`scripts/join.sh` and the cloud hook take the same `BEADS_HUB_CA` and
+`BEADS_HUB_CA_SHA256` as the installer. Not covered yet: installer and connector
+wording that still names Tailscale.
 
 ## Conventions
 

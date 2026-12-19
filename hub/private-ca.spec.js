@@ -325,6 +325,78 @@ test('installer and bdh trust a pinned private CA for hub traffic only', async (
   );
 });
 
+test('join.sh trusts BEADS_HUB_CA only when it matches its pin', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'private-ca-join-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const bin = join(directory, 'bin');
+  await mkdir(bin);
+  // Logs each call and the CA it was given; answers as /enroll would.
+  await writeFile(
+    join(bin, 'curl'),
+    `#!/bin/bash
+cat >/dev/null
+printf '%s\\n' "$*" >> "$HOME/curl.log"
+while (($#)); do [[ $1 == --cacert ]] && cat -- "$2" > "$HOME/cacert.seen"; shift; done
+printf 'https://${host}:10000/approve/%s' "$(printf a%.0s {1..32})"
+`,
+    { mode: 0o700 }
+  );
+  const pem =
+    '-----BEGIN CERTIFICATE-----\nZXhhbXBsZQ==\n-----END CERTIFICATE-----\n';
+  const ownerCa = join(directory, 'owner-ca.pem');
+  await writeFile(ownerCa, pem);
+  /** @param {Record<string, string>} extra */
+  const join_ = async (extra) => {
+    await rm(join(directory, 'curl.log'), { force: true });
+    return spawnSync(
+      'bash',
+      ['scripts/join.sh', 'cloud', join(directory, 'key')],
+      {
+        encoding: 'utf8',
+        env: {
+          HOME: directory,
+          PATH: bin + ':' + process.env.PATH,
+          BEADS_HUB_HOST: host,
+          ...extra
+        }
+      }
+    );
+  };
+
+  // Unset: the request uses the system store exactly as before.
+  const plain = await join_({});
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /^Ask the owner to match [a-f0-9]{12} at /);
+  assert.deepEqual(await lines(directory, 'curl.log'), [
+    `-fsS --max-time 15 -H X-Beads-Kind: cloud --data-binary @- https://${host}/enroll`
+  ]);
+
+  // A CA without its pin, or with the wrong one, sends nothing to the hub.
+  for (const [pin, status, message] of /** @type {const} */ ([
+    ['', 2, /Set BEADS_HUB_CA_SHA256/],
+    ['0'.repeat(64), 1, /Nothing was sent to hub\.example\.test/]
+  ])) {
+    const refused = await join_({
+      BEADS_HUB_CA: ownerCa,
+      BEADS_HUB_CA_SHA256: pin
+    });
+    assert.equal(refused.status, status, refused.stderr);
+    assert.match(refused.stderr, message);
+    assert.deepEqual(await lines(directory, 'curl.log'), []);
+  }
+
+  // A matching pin: the checked copy is used for the request, then removed.
+  const pinned = await join_({
+    BEADS_HUB_CA: ownerCa,
+    BEADS_HUB_CA_SHA256: sha256(pem)
+  });
+  assert.equal(pinned.status, 0, pinned.stderr);
+  const [call] = await lines(directory, 'curl.log');
+  assert.match(call, /^-fsS --cacert \S+ --max-time 15 /);
+  assert.equal(await readFile(join(directory, 'cacert.seen'), 'utf8'), pem);
+  await assert.rejects(stat(call.split(' ')[2]), { code: 'ENOENT' });
+});
+
 test('a client reaches a private-CA hub only with the pinned CA', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'private-ca-tls-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -387,6 +459,24 @@ exec ${realCurl} -q --resolve ${host}:${port}:127.0.0.1 "\${args[@]}"
       ...extra
     });
   };
+  // join.sh over real TLS: refused without the CA, enrolled with it.
+  /** @param {Record<string, string>} extra */
+  const joinHub = (extra) =>
+    run(['scripts/join.sh', 'cloud', join(directory, 'join.key')], {
+      HOME: directory,
+      PATH: bin + ':' + process.env.PATH,
+      BEADS_HUB_HOST: host,
+      ...extra
+    });
+  const joinWithout = await joinHub({});
+  assert.notEqual(joinWithout.status, 0, joinWithout.stdout);
+  assert.equal(joinWithout.stdout, '');
+  const joined = await joinHub({ BEADS_HUB_CA: ca, BEADS_HUB_CA_SHA256: pin });
+  assert.equal(joined.status, 0, joined.stderr);
+  assert.match(
+    joined.stdout,
+    new RegExp(`^Ask the owner to match [a-f0-9]{12} at ${link}\\n$`)
+  );
   const without = await install({});
   assert.equal(without.status, 1, without.stdout);
   assert.match(without.stderr, /Cannot reach hub\.example\.test/);
