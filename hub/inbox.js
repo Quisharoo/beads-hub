@@ -2,6 +2,7 @@
 // against the configured approvers and decides what the answer means.
 import { execFile } from 'node:child_process';
 import { readFile, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { parseGate, renderGate } from './human-gate.js';
@@ -135,6 +136,132 @@ export async function resolveWithBdh(
       ? answer
       : 'Owner replied in the decision inbox. See the linked task notes for the full answer.';
   await run('gate', 'resolve', id, '--reason', summary);
+}
+
+/**
+ * Resolve a gate directly against the local core HTTP API without spawning a
+ * loopback `bdh` subprocess or requiring the hub host to enroll itself.
+ *
+ * @param {Object} options
+ * @param {string} [options.directory] - Hub configuration directory holding gateway-token.
+ * @param {string} [options.token] - Direct bearer token (used when directory is omitted).
+ * @param {string} [options.core] - Core base URL.
+ * @param {typeof fetch} [options.send]
+ * @param {string} [options.actor]
+ * @param {string} id
+ * @param {string} reason
+ * @param {string} [receipt] - Link and time of the observed inbox closure.
+ * @param {Outcome} [outcome] - The answer settles the waiting work.
+ */
+export async function resolveWithCore(
+  {
+    directory,
+    token,
+    core = 'http://127.0.0.1:18131',
+    send = fetch,
+    actor = 'inbox'
+  },
+  id,
+  reason,
+  receipt,
+  outcome
+) {
+  const bearer =
+    token ??
+    (directory
+      ? (await readFile(join(directory, 'gateway-token'), 'utf8')).trim()
+      : '');
+  if (!bearer) throw new Error('Missing core gateway token for inbox resolve.');
+
+  /**
+   * @param {string} method
+   * @param {string} path
+   * @param {Object} [body]
+   */
+  async function request(method, path, body) {
+    const reply = await send(core + '/v0/beads' + path, {
+      method,
+      headers: {
+        Authorization: 'Bearer ' + bearer,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!reply.ok) {
+      throw new Error(
+        `Core returned HTTP ${reply.status} for ${method} ${path}`
+      );
+    }
+    return reply.json();
+  }
+
+  const shown = await request(
+    'GET',
+    `/issues/${encodeURIComponent(id)}?include_dependents=true`
+  );
+  const blocked = z
+    .array(z.object({ id: z.string(), dependency_type: z.string() }))
+    .parse((Array.isArray(shown) ? shown[0] : shown)?.dependents ?? [])
+    .filter((d) => d.dependency_type === 'blocks');
+
+  // Read every blocked task before mutating anything so partial updates never happen.
+  /** @type {Map<string, {notes: string, external: boolean}>} */
+  const details = new Map();
+  for (const bead of blocked) {
+    const raw = await request('GET', `/issues/${encodeURIComponent(bead.id)}`);
+    const row = z
+      .object({
+        id: z.string(),
+        notes: z.string().nullish(),
+        metadata: z
+          .object({ inbox_follow_up: z.literal('external').optional() })
+          .nullish()
+      })
+      .parse(Array.isArray(raw) ? raw[0] : raw);
+    details.set(row.id, {
+      notes: row.notes ?? '',
+      external: row.metadata?.inbox_follow_up === 'external'
+    });
+  }
+
+  const reference = receipt ?? 'See the linked decision inbox issue.';
+  let hasExternal = false;
+  for (const bead of blocked) {
+    const info = details.get(bead.id);
+    if (!info) {
+      throw new Error('Missing inbox follow-up task. Retry before resolving.');
+    }
+    if (info.external) hasExternal = true;
+    if (outcome && !info.external) {
+      await request('POST', `/issues/${encodeURIComponent(bead.id)}:close`, {
+        actor,
+        force: true,
+        reason: `${closeWords[outcome.close]} by owner decision ${outcome.link} (gate ${id})`
+      });
+      continue;
+    }
+    const line = `Inbox ${id}: ${info.external ? reference : reason}`;
+    const notes = info.notes ? `${info.notes}\n${line}` : line;
+    await request('PATCH', `/issues/${encodeURIComponent(bead.id)}`, {
+      actor,
+      patch: {
+        ...(info.external ? {} : { add_labels: ['dispatch'] }),
+        notes
+      }
+    });
+  }
+
+  const answer = hasExternal ? reference : reason;
+  const summary =
+    Array.from(answer).length <= 255
+      ? answer
+      : 'Owner replied in the decision inbox. See the linked task notes for the full answer.';
+  await request('POST', `/issues/${encodeURIComponent(id)}:close`, {
+    actor,
+    reason: summary
+  });
 }
 
 /**
