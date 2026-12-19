@@ -211,19 +211,17 @@ step 'Step 7: enroll this host from /join (docs/client.md, Private CA)'
 join=$("${c[@]}" -f "https://$host/join")
 grep -qF "BEADS_HUB_HOST=$host" <<< "$join" || fail '/join does not name the hub'
 installer=$("${c[@]}" -f "https://$host/install")
-set +e
+wrong=0
 BEADS_HUB_CA=$HOME/hub-root.crt BEADS_HUB_CA_SHA256=$(printf '0%.0s' {1..64}) \
-  bash -c "$installer" install --no-wait > "$work/wrong-pin" 2>&1
-wrong=$?
-set -e
+  bash -c "$installer" install --no-wait > "$work/wrong-pin" 2>&1 || wrong=$?
 ((wrong != 0)) && grep -q 'Nothing was sent' "$work/wrong-pin" || fail "the installer took a wrong CA pin ($wrong)"
 pass 'the installer refuses a wrong CA pin'
 block install docs/client.md '## Private CA' sh BEADS_HUB_CA_SHA256
 fill install '<64 hex characters from the owner>' "$pin"
-set +e
-run install > "$work/install.out" 2>&1
-first=$?
-set -e
+# The block's example name is a .lan host; use this hub's.
+fill install hub.example.lan "$host"
+first=0
+run install > "$work/install.out" 2>&1 || first=$?
 cat "$work/install.out"
 ((first == 75)) || fail "the first install exited $first, not 75"
 line=$(grep '^status=pending' "$work/install.out")
