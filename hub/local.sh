@@ -85,6 +85,14 @@ wait_port() {
 # Until the real client exists, bdh says the hub is still starting instead of
 # "No such file or directory".
 placeholder_client() {
+  # Keep the original client path for existing callers and Compose.
+  local alias_path=$work/client/dibs
+  if [[ ! -e $alias_path && ! -L $alias_path ]]; then
+    ln -s bdh "$alias_path" || return 1
+  elif [[ ! -L $alias_path || $(readlink "$alias_path") != bdh ]]; then
+    echo "Unexpected client path: $alias_path" >&2
+    return 1
+  fi
   [[ ! -e $work/client/bdh ]] || return 0
   local tmp
   tmp=$(mktemp "$work/client/.bdh.XXXXXXXX")
@@ -200,7 +208,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   trap stop_local EXIT
   trap 'exit 1' INT TERM
   start_local
-  printf 'Local hub ready. In another terminal run: %q ready\n' "$work/client/bdh"
+  printf 'Local hub ready. In another terminal run: %q ready\n' "$work/client/dibs"
   wait -n || true
   echo "Local hub: a service exited. Logs: $work/*.log" >&2
   exit 1

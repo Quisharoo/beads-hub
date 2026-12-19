@@ -110,6 +110,10 @@ set -eu
 work=$1
 name=hub
 client_bin=$work/native
+placeholder_client
+configure_client
+BEADS_CALLER=claude BEADS_CALLER_SESSION=demo "$work/client/dibs" ready
+placeholder_client
 configure_client
 BEADS_CALLER=claude BEADS_CALLER_SESSION=demo "$work/client/bdh" ready`,
     'test',

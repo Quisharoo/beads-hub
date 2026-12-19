@@ -108,28 +108,12 @@ node --version && npm --version
 ```
 
 If either command is missing or Node is too old, install Node and npm under your
-home directory. This uses the latest Node 24 release for your CPU and checks the
-archive against the official checksum before unpacking it.
+home directory from the checkout root. This uses the latest Node 24 release for
+your CPU and checks the archive against the official checksum before unpacking
+it.
 
 ```bash
-(
-  set -eu
-  case "$(dpkg --print-architecture)" in
-    amd64) arch=x64 ;;
-    arm64) arch=arm64 ;;
-    *) echo "Use an amd64 or arm64 machine" >&2; exit 1 ;;
-  esac
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
-  cd "$tmp"
-  base=https://nodejs.org/dist/latest-v24.x
-  curl -fsSLO "$base/SHASUMS256.txt"
-  file=$(awk -v suffix="-linux-$arch.tar.xz" 'index($2, suffix) && $2 ~ /[.]tar[.]xz$/ {print $2}' SHASUMS256.txt)
-  curl -fsSLO "$base/${file:?No matching Node archive}"
-  grep -F "  $file" SHASUMS256.txt | sha256sum -c -
-  mkdir -p "$HOME/.local/node24"
-  tar -xJf "$file" --strip-components=1 -C "$HOME/.local/node24"
-)
+bash scripts/install-local-node.sh
 export PATH="$HOME/.local/node24/bin:$PATH"
 node --version && npm --version
 ```
@@ -155,17 +139,25 @@ bash scripts/setup-local.sh "$bin" &&
 ```
 
 The launcher prints each startup step. Wait for `Local hub ready`, then in
-another terminal run `"$HOME/dibs-state/client/bdh" ready`; before that, the
-client only reports the current step. Tool notes from the first start go to
-`startup.log` in the state directory and are shown only if a step fails. Each
-service has 240 seconds (`DIBS_START_TIMEOUT`) to open its port after launch.
-Workspace creation does not count against this wait. Ctrl-C also stops the
-database proxy the core starts, within 5 seconds. This client has the standard
-CLI operations, including task writes, without cross-holder release. Keep the
-whole state directory private (0700). It contains the database, project, logs
-and credentials. Stop with Ctrl-C and repeat the launcher command with the same
-directory to resume. Keep the checkout and binaries in place for the generated
-wrapper.
+another terminal choose the [two-agent demo](#two-agents-on-one-trial-hub) or
+create a solo task below. The older `client/bdh` name still works.
+
+```bash
+dibs() { "$HOME/dibs-state/client/dibs" "$@"; }
+dibs create "Try Dibs" -d "My first local task"
+dibs ready
+```
+
+Before startup finishes, the client only reports the current step. Tool notes
+from the first start go to `startup.log` in the state directory and are shown
+only if a step fails. Each service has 240 seconds (`DIBS_START_TIMEOUT`) to
+open its port after launch. Workspace creation does not count against this wait.
+Ctrl-C also stops the database proxy the core starts, within 5 seconds. This
+client has the standard CLI operations, including task writes, without
+cross-holder release. Keep the whole state directory private (0700). It contains
+the database, project, logs and credentials. Stop with Ctrl-C and repeat the
+launcher command with the same directory to resume. Keep the checkout and
+binaries in place for the generated wrapper.
 
 ## Two agents on one trial hub
 
@@ -177,7 +169,7 @@ own.
 Terminal A creates two tasks and claims the first:
 
 ```bash
-dibs() { "$HOME/dibs-state/client/bdh" "$@"; }
+dibs() { "$HOME/dibs-state/client/dibs" "$@"; }
 export BEADS_CALLER_SESSION=a
 one=$(dibs create "Task one" -d demo --acceptance "closed" --silent)
 two=$(dibs create "Task two" -d demo --acceptance "closed" --silent)
@@ -189,7 +181,7 @@ Terminal B tries the same task, then takes the other one. Paste the two IDs from
 terminal A:
 
 ```bash
-dibs() { "$HOME/dibs-state/client/bdh" "$@"; }
+dibs() { "$HOME/dibs-state/client/dibs" "$@"; }
 export BEADS_CALLER_SESSION=b
 one='paste first ID here' two='paste second ID here'
 dibs update "$one" --claim # fails: 409 already_claimed
@@ -199,7 +191,13 @@ dibs update "$two" --claim # succeeds
 
 Run `dibs show "$one"`. The assignee has a generated suffix. Under
 `claimed_via`, check that `holder` matches the assignee and `session` is still
-`a`. With Compose, run each command as
+`a`. For JSON output, the session is under `metadata.claimed_via`:
+
+```bash
+dibs show "$one" --json | jq '.[0] | {session: .metadata.claimed_via.session, holderMatches: (.assignee == .metadata.claimed_via.holder)}'
+```
+
+With Compose, run each command as
 `docker compose exec -e BEADS_CALLER_SESSION=a hub dibs …` (or `=b`), since each
 `exec` is a new process.
 
