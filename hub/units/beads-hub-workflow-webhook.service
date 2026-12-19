@@ -1,0 +1,15 @@
+[Unit]
+Description=Receive GitHub workflow completions for ops-sync
+ConditionPathExists=%h/.config/beads-hub/workflow-webhook.secret
+
+[Service]
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+Environment=OPS_SYNC_LOCK=%h/.local/state/onemore-beads-sync.lock
+ExecStart=/usr/bin/python3 -u %h/services/beads-hub/current/ops/workflow_webhook.py
+Restart=on-failure
+RestartSec=10
+Slice=beads-hub.slice
+UMask=0077
+
+[Install]
+WantedBy=default.target
