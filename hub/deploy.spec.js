@@ -80,8 +80,12 @@ async function fixture(t) {
   await stub('git', 'echo reached-repo-check >&2; exit 42');
   await stub(
     'systemctl',
-    '[[ "$*" == "--user is-active --quiet example-sync.service" ]] || exit 98\n[[ "$TEST_SYNC" == active ]]'
+    '[[ "$*" == "--user show-environment" ]] && exit 0\n[[ "$*" == "--user is-active --quiet example-sync.service" ]] || exit 98\n[[ "$TEST_SYNC" == active ]]'
   );
+  // A host that passes preflight: a lingering non-root user, ports free.
+  await stub('id', '[[ $1 == -un ]] && echo operator || echo 1000');
+  await stub('loginctl', 'echo yes');
+  await stub('ss', ':');
   if (process.platform === 'darwin') {
     await stub('stat', 'exec /usr/bin/stat -f %Lp "$3"');
   }
@@ -114,7 +118,7 @@ esac
    * Runs deploy.sh and resolves when it exits. Rejects, killing the script, if
    * it hangs past HANG_MS or the test is cancelled.
    *
-   * @param {{utc?: string, mode?: string, sha?: string, host?: string, branch?: string, sync?: string, held?: boolean, report?: string, enable_public?: boolean}} [options]
+   * @param {{utc?: string, mode?: string, sha?: string, host?: string, branch?: string, sync?: string, held?: boolean, report?: string, proc?: string, enable_public?: boolean}} [options]
    * @returns {Promise<{status: number | null, signal: NodeJS.Signals | null, stdout: string, stderr: string}>}
    */
   function release({
@@ -126,6 +130,7 @@ esac
     sync = 'inactive',
     held = false,
     report,
+    proc,
     enable_public = false
   } = {}) {
     const args = [SCRIPT, mode, sha];
@@ -143,6 +148,7 @@ esac
       env: {
         HOME: home,
         BEADS_HOOK_REPORT: report,
+        BEADS_PREFLIGHT_PROC: proc,
         BASH_ENV: stubs,
         PATH: process.env.PATH,
         TEST_UTC: utc,
@@ -490,6 +496,7 @@ test('rechecks warehouse sync before activating a prepared release', async (t) =
   await stub(
     'systemctl',
     `
+[[ "$*" == "--user show-environment" ]] && exit 0
 [[ "$*" == "--user is-active --quiet example-sync.service" ]] || exit 98
 [[ -e "$HOME/sync-probed" ]] && exit 0
 touch "$HOME/sync-probed"
@@ -761,4 +768,75 @@ touch "$HOME/initialized"
   await stat(join(home, 'initialized')).catch(() =>
     assert.fail('bd init did not run:\n' + result.stderr)
   );
+});
+
+test('preflight names every host problem at once, before changing anything', async (t) => {
+  // hub-zr7gi, hub-yrnaf: a fresh host failed one problem at a time, late.
+  const { config, root, release, stub } = await preparedRelease(t);
+  const home = join(root, '..', '..');
+  await stub('id', '[[ $1 == -un ]] && echo root || echo 0');
+  await stub(
+    'systemctl',
+    '[[ "$*" == "--user show-environment" ]] && exit 1\n[[ "$*" == "--user is-active --quiet example-sync.service" ]] && exit 3\nexit 98'
+  );
+  await stub('loginctl', 'echo no');
+  // Another user's listener: ss shows no process for it.
+  await stub('ss', "echo 'LISTEN 0 4096 127.0.0.1:18131 0.0.0.0:*'");
+  await unlink(join(config, 'gateway-token'));
+
+  const result = await release();
+
+  assert.equal(result.status, 2, result.stderr);
+  for (const problem of [
+    /Running as root.*Fix: create a dedicated non-root user/,
+    /systemd user bus is unreachable/,
+    /Fix: sudo loginctl enable-linger root/,
+    /gateway-token is missing/,
+    /Port 18131 is held by another program/
+  ]) {
+    assert.match(result.stderr, problem);
+  }
+  assert.match(
+    result.stderr,
+    /Preflight found 5 problem\(s\)\. Nothing was changed\./
+  );
+  for (const untouched of [
+    join(root, 'deploy.lock'),
+    join(home, '.local/state'),
+    join(home, '.config/systemd')
+  ]) {
+    await assert.rejects(stat(untouched), { code: 'ENOENT' }, untouched);
+  }
+});
+
+test('preflight passes ports held by this hub and refuses ones held by others', async (t) => {
+  const { release, stub } = await preparedRelease(t);
+  const proc = await mkdtemp(join(tmpdir(), 'beads-preflight-proc-'));
+  t.after(() => rm(proc, { recursive: true, force: true }));
+  const unit = '0::/user.slice/user-1000.slice/user@1000.service';
+  for (const [pid, cgroup] of [
+    ['111', `${unit}/beads-hub.slice/beads-hub-dolt.service`],
+    ['222', `${unit}/app.slice/other.service`]
+  ]) {
+    await mkdir(join(proc, pid));
+    await writeFile(join(proc, pid, 'cgroup'), cgroup + '\n');
+  }
+  const hub =
+    'LISTEN 0 4096 127.0.0.1:18130 0.0.0.0:* users:(("dolt",pid=111,fd=7))';
+  await stub(
+    'ss',
+    `printf '%s\\n' '${hub}' 'LISTEN 0 511 127.0.0.1:18133 0.0.0.0:* users:(("node",pid=222,fd=20))' 'LISTEN 0 511 [::1]:18135 [::]:*' 'LISTEN 0 511 127.0.0.1:18134 0.0.0.0:*'`
+  );
+
+  const refused = await release({ proc });
+
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /Port 18133 is held by another program/);
+  assert.match(refused.stderr, /Port 18135 is held by another program/);
+  assert.doesNotMatch(refused.stderr, /Port 1813[04]/);
+
+  // A redeploy: the live hub holds its own ports, and preflight lets it on.
+  await stub('ss', `printf '%s\\n' '${hub}'`);
+  const redeploy = await release({ proc });
+  assert.doesNotMatch(redeploy.stderr, /Preflight/);
 });

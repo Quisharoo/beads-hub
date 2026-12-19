@@ -12,7 +12,8 @@
 // The first token comes from one filtered /sync, taken before the first post.
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { request } from 'node:https';
+import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 
 const userId = /^@[^:\s]+:\S+$/;
@@ -23,6 +24,8 @@ const userId = /^@[^:\s]+:\S+$/;
  * MATRIX_ACCESS_TOKEN: the hub's own account; its events never answer.
  * MATRIX_ROOM_ID: an unencrypted room the bot and approvers have joined.
  * MATRIX_APPROVERS: comma-separated Matrix user ids allowed to answer.
+ * MATRIX_CA_FILE: optional absolute path to a PEM CA that signs the
+ * homeserver's certificate. Trusted for this homeserver's requests only.
  *
  * @param {string} directory
  */
@@ -49,14 +52,26 @@ export async function matrixConfig(directory) {
       MATRIX_APPROVERS: z
         .string()
         .transform((s) => s.split(',').map((id) => id.trim()))
-        .pipe(z.array(z.string().regex(userId)).min(1))
+        .pipe(z.array(z.string().regex(userId)).min(1)),
+      MATRIX_CA_FILE: z
+        .string()
+        .refine(isAbsolute, 'MATRIX_CA_FILE must be an absolute path')
+        .optional()
     })
     .parse(values);
+  /** @type {string|undefined} */
+  let ca;
+  if (parsed.MATRIX_CA_FILE) {
+    ca = await readFile(parsed.MATRIX_CA_FILE, 'utf8');
+    if (!ca.includes('-----BEGIN CERTIFICATE-----'))
+      throw new Error('MATRIX_CA_FILE holds no PEM certificate');
+  }
   return {
     homeserver: parsed.MATRIX_HOMESERVER.replace(/\/+$/, ''),
     token: parsed.MATRIX_ACCESS_TOKEN,
     room: parsed.MATRIX_ROOM_ID,
-    approvers: new Set(parsed.MATRIX_APPROVERS)
+    approvers: new Set(parsed.MATRIX_APPROVERS),
+    ...(ca === undefined ? {} : { ca })
   };
 }
 
@@ -175,12 +190,55 @@ const ownText = (body) =>
     .trim();
 
 /**
+ * A fetch for one homeserver on a private CA. Only `ca` is trusted, only for
+ * these requests: the process trust store and every other channel are
+ * unchanged, and verification stays on. Redirects are not followed.
+ *
+ * @param {string} ca - PEM.
+ * @returns {typeof fetch}
+ */
+export function fetchTrusting(ca) {
+  return (url, init = {}) =>
+    new Promise((resolve, reject) => {
+      const target = new URL(String(url));
+      if (target.protocol !== 'https:')
+        return reject(new Error('Matrix homeserver must use https'));
+      const outgoing = request(
+        target,
+        {
+          method: init.method ?? 'GET',
+          headers: Object.fromEntries(new Headers(init.headers)),
+          ca,
+          signal: init.signal ?? undefined
+        },
+        (response) => {
+          /** @type {Buffer[]} */
+          const chunks = [];
+          response.on('data', (chunk) => chunks.push(chunk));
+          response.on('error', reject);
+          response.on('end', () => {
+            const status = response.statusCode ?? 500;
+            const empty = [204, 205, 304].includes(status);
+            resolve(
+              new Response(empty ? null : Buffer.concat(chunks), { status })
+            );
+          });
+        }
+      );
+      outgoing.on('error', reject);
+      outgoing.end(typeof init.body === 'string' ? init.body : undefined);
+    });
+}
+
+/**
  * @param {NonNullable<Awaited<ReturnType<typeof matrixConfig>>>} config
  * @param {string} stateDir
- * @param {typeof fetch} [send]
+ * @param {typeof fetch} [fetcher]
  * @returns {import('./inbox.js').DecisionChannel}
  */
-export function matrixChannel(config, stateDir, send = fetch) {
+export function matrixChannel(config, stateDir, fetcher = fetch) {
+  // A private CA replaces the default fetch for this homeserver only.
+  const send = config.ca ? fetchTrusting(config.ca) : fetcher;
   const file = join(stateDir, 'state.json');
   const room = encodeURIComponent(config.room);
   /**
