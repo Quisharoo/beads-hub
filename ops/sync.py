@@ -539,7 +539,7 @@ def review_blockers(repo, number, head, base="main", apply=False):
               for match in re.findall(r"codex-review-state:v1 (\{.*?\}) -->", comment.get("body") or "")]
     review = (states[-1].get("code_review") or {}) if states else {}
     if review.get("status") != "completed":
-        return ["Codex review has not finished; it runs on open, or comment '@codex review'"]
+        return ["Codex review has not finished. The owner can request it manually."]
     reviewed = review.get("commit_sha")
     if reviewed != head:
         # A clear review of an earlier commit says nothing about a change pushed
@@ -575,7 +575,7 @@ def thread_blockers(repo, number, settled=None, apply=False):
 
 
 REVIEW_CHECK = "codex-review"
-STALE_REVIEW = "Codex reviewed an earlier diff; ops-sync asked it to review the head"
+STALE_REVIEW = "Codex reviewed an earlier diff. Waiting for review of this head."
 # Marks ops-sync's own review request, so each head is asked about once.
 REVIEW_REQUEST = "<!-- ops-sync:review-request {sha} -->"
 
@@ -652,10 +652,13 @@ def review_status(repo, apply):
                         else thread_blockers(repo, pr["number"]))
             clear = ("Codex review finished with no open threads" if required
                      else f"#{pr['number']}: changes no path listed in {REVIEW_SCOPE}")
-            if blockers == [STALE_REVIEW] and apply:
-                request_review(repo, pr["number"], sha)
-            pending = blockers and (blockers[0] == STALE_REVIEW
-                                    or blockers[0].startswith("Codex review has not finished"))
+            stale = blockers == [STALE_REVIEW]
+            if stale:
+                if not author or author.casefold() != AUTO_MERGE_AUTHOR.casefold():
+                    blockers = [STALE_REVIEW + " Owner action required."]
+                elif apply:
+                    request_review(repo, pr["number"], sha)
+            pending = stale or (blockers and blockers[0].startswith("Codex review has not finished"))
             verdict = (("pending" if pending else "failure") if blockers else "success",
                        f"#{pr['number']}: {blockers[0]}" if blockers else clear)
         verdicts.setdefault(sha, []).append((pr["number"], verdict))
