@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { githubChannel, inboxConfig } from './inbox-github.js';
+import { matrixChannel, matrixConfig } from './inbox-matrix.js';
 import { telegramChannel, telegramConfig } from './inbox-telegram.js';
 
 /**
@@ -26,6 +27,10 @@ export const decisionChannels = {
   telegram: async ({ directory, stateDir, send }) => {
     const config = await telegramConfig(directory);
     return config && telegramChannel(config, stateDir, send);
+  },
+  matrix: async ({ directory, stateDir, send }) => {
+    const config = await matrixConfig(directory);
+    return config && matrixChannel(config, stateDir, send);
   }
 };
 
