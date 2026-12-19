@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import { authenticate } from './automation.js';
+import { readTokenFile } from './cache.js';
 import { bearerToken } from './http.js';
 import { loadPolicy, refusal } from './policy.js';
 
@@ -451,7 +451,7 @@ function mountGateway(app, directory, send, options) {
       }
     }
     try {
-      const token = (await readFile(options.token, 'utf8')).trim();
+      const token = await readTokenFile(options.token);
       if (!token) throw new Error();
       const streaming = operation === 'events.watch';
       const controller = new AbortController();
