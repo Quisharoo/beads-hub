@@ -21,6 +21,33 @@ their repositories in `pr_repos` (ops.json or watch.json). The workflow
 repository is the default for older merge links. Disable the previous client
 merge timer when switching over. Keep its saved configuration for rollback.
 
+## Launchd heartbeats
+
+Install the current `ops/run-latest.sh` as `~/.local/bin/beads-run-latest` on
+each scheduler. Create a separate Better Stack heartbeat for each installed job.
+Assign the on-call escalation policy to each heartbeat and monitor, including
+ops-sync. Check the recipient and fallback in that policy. Dispatch starts every
+ten minutes and the Coach archive runs daily at 06:17 local time. Allow grace
+for a full batch (up to twelve hour-long workers) or archive transfer.
+
+Store only the installed jobs in `~/.config/beads-hub/launchd-heartbeats.json`
+(mode 0600). Replace these placeholders with the private ping URLs.
+
+```json
+{
+  "ops/dispatch.py": "https://example.invalid/dispatch",
+  "ops/coach_otlp_archive.py": "https://example.invalid/archive"
+}
+```
+
+Without the file, the launcher runs unmonitored. Check that each clean run
+updates its own heartbeat. Fetch failures, failed jobs and dispatch batches with
+worker timeouts or caught errors miss the ping. Delivery errors go to the job's
+stderr without triggering a retry. Verify a missed ping reaches the on-call
+policy and a subsequent clean run resolves the incident.
+
+## Dispatch lifecycle
+
 The supervisor holds a process lock, claims the current revision, fetches the
 remote default branch and uses a separate worktree for each task. The worker can
 edit and test locally. Its network is disabled. The supervisor handles the

@@ -238,7 +238,7 @@ class Lifecycle(unittest.TestCase):
             with os.fdopen(os.open(pipe, os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0) as reader:
                 with d.lock(d.LOG) as acquired:
                     self.assertTrue(acquired)
-                    d.dispatch(task(), "org/app")
+                    self.assertIs(d.dispatch(task(), "org/app"), False)
                 self.assertEqual(reader.read(6), b"ready\n")
                 self.assertTrue(select.select([reader], [], [], 1)[0], "worker child survived timeout")
                 self.assertEqual(reader.read(), b"")
@@ -555,7 +555,11 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
                 hub.dispatch(d),
                 patch.object(d, "dispatch", side_effect=[ValueError(), None, None]) as start,
             ):
-                d.main([])
+                self.assertEqual(d.main([]), 1)
+                hub.beads.clear()
+                self.assertEqual(d.main([]), 0)
+                with d.lock(home):
+                    self.assertEqual(d.main([]), 1)
                 self.assertEqual([x.args[0]["id"] for x in start.call_args_list], ["urgent", "hub-43", "new"])
 
     def test_main_uses_current_revision(self):
@@ -843,15 +847,16 @@ class LogArchive(unittest.TestCase):
 class Parallel(unittest.TestCase):
     """max_workers runs beads at once only across repositories (hub-bsxrn)."""
 
-    def run_main(self, rows, fake, **config):
+    def run_main(self, rows, fake, expected=0, **config):
         done = set()
         hub = Hub(rows)
         hub.reply("labels", value=["dispatch"])
         hub.reply("bdh", "ready", value=lambda: [r for r in rows if r["id"] not in done])
 
         def dispatch(row, *rest):
-            fake(row)
+            result = fake(row)
             done.add(row["id"])
+            return result
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -865,7 +870,7 @@ class Parallel(unittest.TestCase):
                 hub.dispatch(d),
                 patch.object(d, "dispatch", side_effect=dispatch) as start,
             ):
-                d.main([])
+                self.assertEqual(d.main([]), expected)
         return [c.args[0]["id"] for c in start.call_args_list]
 
     @staticmethod
@@ -879,6 +884,20 @@ class Parallel(unittest.TestCase):
                             lambda row: met.append(both.wait() is not None), max_workers=2)
         self.assertEqual(sorted(ran), ["a", "b"])
         self.assertEqual(met, [True, True], "the two workers never overlapped")
+
+    def test_failure_or_timeout_prevents_heartbeat_without_stopping_the_batch(self):
+        rows = [self.bead(x, x) for x in ("a", "b", "c")]
+        for workers in (1, 2):
+            for failure in ("error", "timeout"):
+                with self.subTest(workers=workers, failure=failure):
+                    def fake(row):
+                        if row["id"] == "a":
+                            if failure == "error":
+                                raise ValueError()
+                            return False
+
+                    ran = self.run_main(rows, fake, expected=1, max_workers=workers)
+                    self.assertEqual(sorted(ran), ["a", "b", "c"])
 
     def test_load_ceiling_stops_a_third_worker(self):
         loads = iter([0.5, 0.5])
