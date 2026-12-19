@@ -18,6 +18,7 @@ const HUB_GUIDANCE = [
   '',
   'Use `dibs` for shared task tracking. Never run plain `bd setup` in a hub-connected repository.',
   'Use `dibs ready`, `dibs show <id>`, `dibs update <id> --claim`, and `dibs close <id>` for hub work.',
+  'Before starting a fix or opening a PR, claim the bead with `dibs update <id> --claim` unless your supervisor already claimed it for you. Stop if the claim fails. Include `Bead: <id>` on its own line in the PR body.',
   'Use `dibs prime` to refresh context manually. Run any Beads commands shown in that output with `dibs`.',
   'Separate projects live in hub spaces rather than the work queue: `dibs health` lists them and whether this machine may use each, and `dibs --space <name> <command>` runs a command in one.',
   '`dibs` writes straight to the hub, so task changes need no Git commit or push. If a command fails, run `dibs health`; if it reports a refused token, ask the owner instead of re-enrolling.',
@@ -58,11 +59,29 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 home = Path.home()
 config = home / ".config/beads-hub"
 binary = home / ".local/bin/bdh"
 digest = "0000000000000000000000000000000000000000000000000000000000000000"
+
+
+def pinned_ca():
+    """Decision 0007: the owner's CA bytes, only if they match the pin."""
+    path = os.environ.get("BEADS_HUB_CA")
+    if not path:
+        return None
+    pin = os.environ.get("BEADS_HUB_CA_SHA256", "")
+    if not re.fullmatch("[a-f0-9]{64}", pin):
+        raise ValueError("Set BEADS_HUB_CA_SHA256 to the CA checksum the owner gave you with BEADS_HUB_CA.")
+    try:
+        ca = Path(path).read_bytes()
+    except OSError:
+        raise ValueError("Cannot read BEADS_HUB_CA. Give the path to the owner's CA file.") from None
+    if hashlib.sha256(ca).hexdigest() != pin:
+        raise ValueError("BEADS_HUB_CA does not match BEADS_HUB_CA_SHA256. Get both from the owner again.")
+    return ca
 
 
 def install():
@@ -74,23 +93,40 @@ def install():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if binary.exists() or (config / "enrolling.token").exists():
             return
+        ca = pinned_ca()
         env = os.environ.copy()
         key = env.pop("BEADS_CLOUD_TOKEN")
-        download = env.copy()
-        if proxy := env.get("BEADS_HUB_PROXY"):
-            download.update(https_proxy=proxy, HTTPS_PROXY=proxy, no_proxy="", NO_PROXY="")
-        script = subprocess.check_output(
-            ["curl", "-qfsS", "--max-time", "15", f"https://{host}/install/v2"],
-            env=download,
-        )
-        own = b"${setupDigest}  beads-agent-setup.js"
-        if script.count(own) != 1:
-            return
-        canonical = script.replace(own, b"0" * 64 + b"  beads-agent-setup.js")
-        if hashlib.sha256(canonical).hexdigest() != digest:
-            return
-        env.update(BEADS_CLOUD_TOKEN=key, BEADS_HUB_HOST=host)
-        subprocess.run(["bash", "-s", "--", "--no-wait"], input=script, env=env, check=True)
+        trust = []
+        if ca is not None:
+            # Use the checked bytes, not the path, for the download and installer.
+            handle, path = tempfile.mkstemp(dir=config, suffix=".pem")
+            with os.fdopen(handle, "wb") as file:
+                file.write(ca)
+            env["BEADS_HUB_CA"] = path
+            trust = ["--cacert", path]
+        try:
+            fetch_and_run(host, env, key, trust)
+        finally:
+            if trust:
+                Path(trust[1]).unlink(missing_ok=True)
+
+
+def fetch_and_run(host, env, key, trust):
+    download = env.copy()
+    if proxy := env.get("BEADS_HUB_PROXY"):
+        download.update(https_proxy=proxy, HTTPS_PROXY=proxy, no_proxy="", NO_PROXY="")
+    script = subprocess.check_output(
+        ["curl", "-qfsS", *trust, "--max-time", "15", f"https://{host}/install/v2"],
+        env=download,
+    )
+    own = b"${setupDigest}  beads-agent-setup.js"
+    if script.count(own) != 1:
+        return
+    canonical = script.replace(own, b"0" * 64 + b"  beads-agent-setup.js")
+    if hashlib.sha256(canonical).hexdigest() != digest:
+        return
+    env.update(BEADS_CLOUD_TOKEN=key, BEADS_HUB_HOST=host)
+    subprocess.run(["bash", "-s", "--", "--no-wait"], input=script, env=env, check=True)
 
 
 if re.fullmatch("[a-f0-9]{64}", os.environ.get("BEADS_CLOUD_TOKEN", "")):
@@ -99,12 +135,18 @@ if re.fullmatch("[a-f0-9]{64}", os.environ.get("BEADS_CLOUD_TOKEN", "")):
             install()
         except BlockingIOError:
             sys.exit(0)
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, ValueError, subprocess.SubprocessError):
             pass
         if not os.access(binary, os.X_OK):
             config.mkdir(mode=0o700, parents=True, exist_ok=True)
             (config / "bootstrap.failed").touch()
     else:
+        try:
+            pinned_ca()
+        except ValueError as error:
+            # Nothing reaches the hub with an unpinned or mismatched CA.
+            print(f"Dibs skipped. {error}")
+            sys.exit(0)
         failed = config / "bootstrap.failed"
         if failed.exists():
             failed.unlink(missing_ok=True)

@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
+import { createFileCache } from './cache.js';
 import { parseGate } from './human-gate.js';
 
 const POLICY = z.strictObject({
@@ -57,24 +57,25 @@ function addedLabels(value, inLabels = false) {
 
 /** @typedef {z.output<typeof POLICY>} Policy */
 
+const EMPTY_POLICY = Object.freeze(POLICY.parse({}));
+const policyCache = createFileCache((text) => POLICY.parse(JSON.parse(text)));
+
 /**
  * Read the operator's write policy. A missing file means no rules, so a hub
- * stays generic until its operator opts in. The file is read per write, so a
- * change applies without a restart.
+ * stays generic until its operator opts in. The parsed policy is cached in
+ * memory and invalidated on file change, so edits apply without a restart.
  *
  * @param {string} file
  * @returns {Promise<Policy>}
  */
 export async function loadPolicy(file) {
-  let text;
   try {
-    text = await readFile(file, 'utf8');
+    return await policyCache.get(file);
   } catch (error) {
     if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT')
-      return POLICY.parse({});
+      return EMPTY_POLICY;
     throw error;
   }
-  return POLICY.parse(JSON.parse(text));
 }
 
 /** @param {unknown} value */

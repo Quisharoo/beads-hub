@@ -783,3 +783,26 @@ with patch("subprocess.check_output", return_value=json.dumps([{"status": "open"
     assert unclaim("hub-aki", False, "bd", True, "x") == 1
 `);
 });
+
+test('a refused claim records competing work before a PR and stays refused', () => {
+  python(`
+import os
+from subprocess import CompletedProcess
+from unittest.mock import patch
+row = dict(id="hub-x", status="in_progress", assignee="first", revision=8)
+with patch.dict(os.environ, BEADS_ACTOR="second"), \\
+     patch("subprocess.run", return_value=CompletedProcess([], 3, b"[]")), \\
+     patch("subprocess.check_output", side_effect=lambda *a, **k: json.dumps([row])) as bd:
+    def attempt():
+        assert m["claim"]("bd", ["update", "hub-x", "--claim"], {}, None) == 3
+    attempt()
+    args = bd.call_args.args[0]
+    assert args[:6] == ["bd", "update", "hub-x", "--if-revision", "8", "--append-notes"], args
+    assert "second" in args[6] and "first" in args[6]
+    row["notes"] = args[6]
+    attempt()
+    row.update(notes="", assignee="second")
+    attempt()
+    assert bd.call_count == 4
+`);
+});

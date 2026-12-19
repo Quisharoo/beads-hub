@@ -72,6 +72,10 @@ system trust store.
 - `--cacert` and bd's `ca_file` replace the default roots for hub traffic, so
   the CA cannot vouch for other hosts, and a hub moving to a public certificate
   needs `ca.pem` removed and a reinstall.
+- `scripts/join.sh` and the cloud hook take the same two variables and the same
+  pin check, and send nothing on a missing or wrong pin. `join.sh` uses the
+  checked copy for its one request. The cloud hook downloads the installer with
+  the checked copy and hands that copy to the installer, which saves it.
 
 Accepted risk: the pin only proves the file is the one the owner sent. Rotating
 the CA means sending every client the new file and pin.
@@ -122,13 +126,13 @@ passkey on `/admin/login`.
 - Passkeys prove reliable on the owner's devices: consider refusing owner-key
   sign-in except for adding a passkey.
 - A second approver is needed (hub-8of83): keys per approver, not one shared.
-- Cloud containers need a private-CA hub: the cloud hook and `scripts/join.sh`
-  still use the system store.
 
 ## History
 
 - 2026-12-18 (hub-acpi7) Private CA: a pinned, operator-supplied CA file for the
   installer, `bdh` and `bd`, scoped to hub traffic.
+- 2026-12-19 (hub-f3rsf) The same pinned CA for `scripts/join.sh` and the cloud
+  hook.
 - 2026-12-19 (hub-o71od) Passkey sign-in for owner-key hubs; the owner key stays
   as recovery and is required to add or remove a passkey.
 - 2026-12-19 (hub-a9xbb) Checked end to end on a fresh runner with Caddy's

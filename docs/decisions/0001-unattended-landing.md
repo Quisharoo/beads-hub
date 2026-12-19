@@ -8,8 +8,9 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   required checks pass: ops-sync on hel arms squash auto-merge. In repos Codex
   reviews, one required check is `codex-review`, which ops-sync posts on each
   PR's head: pending until the review finishes, failing while a Codex thread is
-  unresolved. GitHub enforces it on every merge path. No person reviews or
-  presses merge.
+  unresolved. Ops-sync refuses to arm a PR in a configured review repo if
+  `codex-review` is missing from the required checks. GitHub applies the
+  repository's current rules and bypass permissions at merge time.
 - A review carries over a rebase that leaves the PR's diff as reviewed. When the
   diff changes after a review, ops-sync requests another review once per head
   only for PRs authored by the configured owner (`auto_merge_author`). Other
@@ -40,6 +41,31 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
 - Exception: work dispatched from text outsiders can write (Sentry, Better
   Stack) opens a draft PR and an inbox task, so the owner reads it before it
   lands. Stuck-PR beads keep a PR's title and branch fenced in the description.
+
+## Trust boundaries (hub-t80jz)
+
+Ops-sync checks required status names before arming auto-merge. A PR that edits
+the workflow producing a required status can change what counts as a pass. An
+agent using a token with repository administration rights can also change the
+rules themselves. The owner's account provides no isolation between the author
+and the administrator when both use that token.
+
+The hub verifies the commit against operator-configured signers. Trusting
+GitHub's web-flow key accepts GitHub-signed merges without independent evidence
+that checks passed. The macOS launcher (`ops/run-latest.sh`) runs the fetched
+script without checking a signature.
+
+Independent enforcement requires all of the following. These are rollout
+requirements, not guarantees of the current automation.
+
+- Give agents no administration or ruleset bypass rights. Require a workflow
+  pinned by SHA in the shared workflow repository through the ruleset.
+- Run the comparison from trusted main against test and coverage reports. Reject
+  fewer tests, more skips, lower coverage or lower effective thresholds.
+  Identify the regression and how to restore the baseline.
+- Restrict the release key to a trusted main job that signs the exact revision
+  after required checks pass. Both consumers must verify that authorization for
+  the intended repository and revision before executing its code.
 
 ## Why
 
@@ -83,7 +109,8 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   instructions.
 - 2026-12-14: Codex's verdict gates merging (beads-hub#98), after #96 merged
   with two open P1s; #98 itself merged with an open P1 because it gated only
-  ops-sync's arming. It is now the required status `codex-review` (hub-rb6k4).
+  ops-sync's arming. The decision called for requiring `codex-review`
+  (hub-rb6k4).
 - 2026-12-15: dispatched PRs from Sentry and Better Stack beads open as drafts.
   A security review found a forged `fatal` Sentry event could brief an
   unattended worker whose PR then merged itself, guarded only by the model's

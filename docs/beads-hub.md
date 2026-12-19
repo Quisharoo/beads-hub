@@ -614,8 +614,9 @@ by the `caddy` user, so read it and its pin with `sudo cat` and `sudo sha256sum`
 on the hub host. The root certificate is public; only Caddy's `root.key` beside
 it is secret. Clients never need the CA in the system store.
 
-Not covered yet: a private CA for cloud containers and `scripts/join.sh`, and
-installer and connector wording that still names Tailscale.
+`scripts/join.sh` and the cloud hook take the same `BEADS_HUB_CA` and
+`BEADS_HUB_CA_SHA256` as the installer. Not covered yet: installer and connector
+wording that still names Tailscale.
 
 ## Conventions
 
@@ -1079,6 +1080,34 @@ elsewhere, such as a checkout of that repository. A key in `watch.json` wins
 over the same key in `ops.json`, and the sync says so on stderr until you remove
 the duplicate. `watch.json` rejects any other key, naming it. Start from
 `ops/watch.json.example`, and keep the real values out of this repository.
+
+## Wake CI sync from GitHub
+
+By default the ten-minute timer still checks CI. To switch just CI to webhooks,
+leave the timer running for PRs, deploy lag, dispatch waits and other sources.
+
+1. Store a dedicated random GitHub webhook secret in
+   `~/.config/beads-hub/workflow-webhook.secret` (mode 0600). Install
+   `hub/units/beads-hub-workflow-webhook.service` in `~/.config/systemd/user/`,
+   run `systemctl --user daemon-reload` and
+   `systemctl --user enable --now beads-hub-workflow-webhook.service`.
+2. Route only HTTPS POST `/workflow-run` through an operator-managed proxy to
+   `127.0.0.1:18139/workflow-run`. Limit bodies to 1 MiB and preserve the raw
+   body and GitHub headers. On the watched repository configure a JSON webhook
+   for Workflow runs with the matching secret.
+3. Check a signed ping (204) and a watched main completion (202). Confirm the
+   scan in `journalctl --user -u beads-hub-workflow-webhook` before setting
+   `"workflow_webhook": true` in `ops.json`. Check that repeated failures share
+   one external reference and the next passing job closes the open, unclaimed
+   bead with its run URL. Claimed work receives evidence for its holder.
+
+The receiver coalesces deliveries and runs `sync.py --ci-only --apply` under the
+timer's lock. Each scan reads the latest completed runs from GitHub. Failures
+retry after a minute. Restart the service after receiver updates or secret
+rotation. Startup also reconciles missed deliveries. The timer heartbeat covers
+only the timer. Redeliver missed events or restart the receiver to catch up. To
+roll back, remove `workflow_webhook` from `ops.json` before disabling the
+receiver and removing the proxy route and repository webhook.
 
 ## When ops-sync itself fails
 

@@ -307,14 +307,19 @@ test('refuses to deploy while no commit signers are configured', (t) => {
   assert.equal(log(), '', 'a refused commit filed twice');
 });
 
-test('refuses an unsigned main', { skip: !GPG && 'needs gpg' }, (t) => {
-  const { run, log } = fixture(t, null);
+test('refuses an unsigned main', (t) => {
+  const { dir, sha, run, log } = fixture(t, null);
   const result = run();
   assert.equal(result.status, 1);
   assert.match(result.stderr, /signature is missing or not from a trusted key/);
   const calls = log();
   assert.doesNotMatch(calls, /^deploy /m, SIGNED);
   assert.match(calls, /bdh create Hub auto-deploy refused unverified commit/);
+  assert.equal(
+    readFileSync(join(dir, 'root/autodeploy.held'), 'utf8'),
+    sha + '\n',
+    SIGNED
+  );
 });
 
 test(

@@ -24,7 +24,10 @@ const details = z.array(line).optional();
 const option = z.strictObject({
   label: line,
   outcome: line,
-  recommended: z.boolean().default(false)
+  recommended: z.boolean().default(false),
+  // Picking this option settles the waiting work: the hub closes it with the
+  // decision link instead of dispatching an agent to re-derive the answer.
+  close: z.enum(['superseded', 'wont_do']).optional()
 });
 const ownerChoice =
   'Decide ordering, sequencing and which fix comes first yourself. File a task for the parts only the owner can do.';

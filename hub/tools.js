@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
+import { readTokenFile } from './cache.js';
 import { parseGate } from './human-gate.js';
 import { loadPolicy, refusal } from './policy.js';
 
@@ -74,7 +74,7 @@ export function createGateway(tokenFile, project_id, port, policyFile) {
     }
     let result;
     try {
-      const token = (await readFile(tokenFile, 'utf8')).trim();
+      const token = await readTokenFile(tokenFile);
       if (!token) {
         throw new Error('Empty gateway token');
       }
@@ -254,7 +254,8 @@ const TOOLS = Object.freeze({
     'Ask the owner something only they can answer, as a human gate that blocks an issue until they close it (dibs gate create --type=human). ' +
       'reason is a decision: {"kind":"decision","authority":"taste|voice|money|irreversible_risk|permission","question":"<one plain sentence>","why":"<one or two sentences>","you_do":"nothing, just decide" or ["<step>"],"options":[{"label":"<a>","outcome":"<what happens>","recommended":true},{"label":"<b>","outcome":"<what happens>"}],"details":["<links, ids>"]}, ' +
       'or a task: {"kind":"task","what":"<one plain sentence>","when_where":"<when and where>","steps":["<step>"],"done_when":"<check>","details":["<links, ids>"]}. ' +
-      'Mark exactly one option recommended. Keep links and bead IDs in details.',
+      'Mark exactly one option recommended. Keep links and bead IDs in details. ' +
+      'Add "close":"superseded" or "close":"wont_do" to an option to close the blocked issue when it is picked, without starting an agent.',
     { blocks: ID, reason: GATE_REASON },
     ({ blocks, reason }, actor) => {
       const description =

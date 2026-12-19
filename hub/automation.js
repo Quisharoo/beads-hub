@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
+import { createFileCache } from './cache.js';
 import { bearerToken, createGatewayApp } from './http.js';
 import { serveMcp } from './mcp.js';
 import {
@@ -26,6 +26,37 @@ const RULE = z.object({
   holders: z.record(z.string(), z.string()).optional()
 });
 
+/** @typedef {z.output<typeof RULE> & {actor: string}} Identity */
+/** @typedef {{identity: Identity, digest: Buffer}} IndexedIdentity */
+
+const registryCache = createFileCache((text) => {
+  const raw = z.record(z.string(), z.unknown()).parse(JSON.parse(text));
+  /** @type {Map<string, IndexedIdentity>} */
+  const current = new Map();
+  /** @type {Map<string, IndexedIdentity>} */
+  const previous = new Map();
+  for (const [actor, entry] of Object.entries(raw)) {
+    const rule = RULE.safeParse(entry);
+    if (!ACTOR.test(actor) || !rule.success) continue;
+    /** @type {Identity} */
+    const identity = { actor, ...rule.data };
+    const key = rule.data.sha256.toLowerCase();
+    if (!current.has(key)) {
+      current.set(key, { identity, digest: Buffer.from(key, 'hex') });
+    }
+    if (rule.data.previous_sha256) {
+      const prevKey = rule.data.previous_sha256.toLowerCase();
+      if (!previous.has(prevKey)) {
+        previous.set(prevKey, {
+          identity,
+          digest: Buffer.from(prevKey, 'hex')
+        });
+      }
+    }
+  }
+  return { current, previous };
+});
+
 /**
  * @param {string} file
  * @param {string | undefined} token
@@ -36,32 +67,21 @@ export async function authenticate(file, token, rotation = false) {
     return;
   }
   const digest = createHash('sha256').update(token).digest();
-  let registry;
+  const hex = digest.toString('hex');
+  let index;
   try {
-    registry = z
-      .record(z.string(), z.unknown())
-      .parse(JSON.parse(await readFile(file, 'utf8')));
+    index = await registryCache.get(file);
   } catch {
     console.error('gateway_registry_unavailable');
     return;
   }
-  for (const [actor, entry] of Object.entries(registry)) {
-    const rule = RULE.safeParse(entry);
-    if (
-      ACTOR.test(actor) &&
-      rule.success &&
-      (timingSafeEqual(Buffer.from(rule.data.sha256, 'hex'), digest) ||
-        (rotation &&
-          rule.data.previous_sha256 &&
-          timingSafeEqual(
-            Buffer.from(rule.data.previous_sha256, 'hex'),
-            digest
-          )))
-    ) {
-      if (rotation && !rule.data.tools.length) return;
-      return { actor, ...rule.data };
-    }
+  const hit =
+    index.current.get(hex) ?? (rotation ? index.previous.get(hex) : undefined);
+  if (!hit || !timingSafeEqual(hit.digest, digest)) {
+    return;
   }
+  if (rotation && !hit.identity.tools.length) return;
+  return hit.identity;
 }
 
 /**
@@ -92,8 +112,11 @@ export function mountTasks(app, file, { name: space, gateway, tools }) {
     }
     const allowed = tools.filter((tool) => identity.tools.includes(tool));
     if (request.params.tool === undefined)
-      return serveMcp(request, response, (server) =>
-        registerTools(server, gateway, identity.actor, allowed)
+      return serveMcp(
+        request,
+        response,
+        (server) => registerTools(server, gateway, identity.actor, allowed),
+        { owner: gateway, key: `${identity.actor}:${allowed.join(',')}` }
       );
     if (request.method !== 'POST') return response.sendStatus(405);
     const name = request.params.tool;

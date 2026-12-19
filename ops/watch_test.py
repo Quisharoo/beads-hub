@@ -86,21 +86,27 @@ class Main(Base):
         # main() once dropped the loaded config, so host health raised NameError on every run.
         self.write("ops.json", machine_only())
         self.write("watch.json", WATCH_EXAMPLE)
-        health = []
+        health, workflows = [], []
         nothing = lambda *args, **kwargs: []
         patches = [patch.object(sync, "CONFIG", self.ops), patch.object(sys, "argv", ["ops-sync"]),
                    patch.dict(os.environ, {"OPS_SYNC_LOCK": str(self.dir / "lock")}),
                    patch.object(sync, "command", nothing),
                    patch.object(sync, "host_health", lambda config, *rest: health.append(config) or []),
+                   patch.object(sync, "github", lambda name, existing: workflows.append(name) or []),
                    patch.object(sync, "finish", lambda errors, apply: errors),
                    *(patch.object(sync, name, nothing) for name in (
-                       "hub_deploy_lag", "sentry", "betterstack", "github", "testflight", "xcode_cloud",
+                       "hub_deploy_lag", "sentry", "betterstack", "testflight", "xcode_cloud",
                        "pulls", "late_pushes", "review_status", "auto_merge"))]
         for each in patches:
             each.start()
             self.addCleanup(each.stop)
         self.assertEqual(sync.main(), 0)
-        self.assertEqual(health, [machine_only()["host_health"]])
+        self.assertEqual(workflows, WATCH_EXAMPLE["workflows"])
+        workflows.clear()
+        self.write("ops.json", dict(machine_only(), workflow_webhook=True))
+        self.assertEqual(sync.main(), 0)
+        self.assertEqual(workflows, [])
+        self.assertEqual(health, [machine_only()["host_health"]] * 2)
 
 
 if __name__ == "__main__":

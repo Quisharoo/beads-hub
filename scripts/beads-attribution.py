@@ -420,6 +420,20 @@ def record_claim(binary, row, identity):
     row["metadata"] = json.loads(result)[0]["metadata"]
 
 
+def report_contention(binary, bead):
+    """Record a competing claim without changing ownership or chasing a moved lease."""
+    actor = os.environ["BEADS_ACTOR"]
+    row = json.loads(subprocess.check_output([binary, "show", bead, "--json"], timeout=5))[0]
+    holder = row.get("assignee")
+    if not holder or holder == actor or row["status"] == "closed":
+        return
+    print(f"{bead} held by {holder}. Stop duplicate work before opening a PR.", file=sys.stderr)
+    note = f"Competing claim by {actor} while held by {holder}."
+    if note not in (row.get("notes") or "").splitlines():
+        subprocess.check_output([binary, "update", row["id"], "--if-revision", str(row["revision"]),
+                                 "--append-notes", note, "--json"], timeout=5)
+
+
 def claim(binary, args, identity, process, timeout=None):
     end = args.index("--") if "--" in args else len(args)
     flags = args[:end]
@@ -456,6 +470,11 @@ def claim(binary, args, identity, process, timeout=None):
                     print(f"Claim succeeded; could not start heartbeat: {error}", file=sys.stderr)
     if result.returncode:
         sys.stdout.buffer.write(result.stdout)
+        if flags[0] == "update" and len(flags) > 1 and BEAD_ID.fullmatch(flags[1]):
+            try:
+                report_contention(binary, flags[1])
+            except (KeyError, ValueError, IndexError, TypeError, OSError, subprocess.SubprocessError):
+                print("Could not verify or record competing claim.", file=sys.stderr)
     elif want_json:
         print(json.dumps(rows or [], indent=2))
     elif not quiet:

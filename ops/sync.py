@@ -242,10 +242,15 @@ def betterstack(existing):
                           "Better Stack reports the incident resolved.", (incident["id"], details))
 
 
+def workflow_file(workflow, modes):
+    mode = modes.get(workflow)
+    return mode["file"] if mode else workflow + ".yml"
+
+
 def latest_run(workflow):
     mode = WORKFLOW_MODES.get(workflow)
     runs = command("gh", "run", "list", "-R", REPO, "-b", "main", "-w",
-                   mode["file"] if mode else workflow + ".yml",
+                   workflow_file(workflow, WORKFLOW_MODES),
                    "-s", "completed", "-L", "40" if mode else "6", "--json",
                    "databaseId,headSha,conclusion,createdAt,updatedAt,url,attempt,displayTitle,event")
     return next((run for run in runs if run["conclusion"] in FAILURES | {"success"}
@@ -422,17 +427,50 @@ def stuck_evidence(repo, pr, failed, required=()):
     return quoted("GitHub checks", limit=1200, **fields) if fields else ""
 
 
-def pulls(repo, existing):
+def missing_claims(repo, pr, by_id):
+    """Only match known IDs. GitHub logins do not identify hub sessions."""
+    token = r"hub-[a-z0-9]+(?:\.[0-9]+)*(?![a-zA-Z0-9]|\.[0-9])"
+    ids = set(re.findall(r"(?im)^[ \t]*bead:[ \t]*`?(" + token + r")`?[ \t]*\r?$", pr.get("body") or ""))
+    for field in ("headRefName", "title"):
+        ids.update(re.findall(r"(?<![a-zA-Z0-9])" + token, pr[field]))
+    missing = []
+    for ident in sorted(ids):
+        row = by_id.get(ident)
+        if not row or row.get("assignee") or row["status"] == "closed":
+            continue
+        # Dispatch claims before publication and releases while waiting for this exact PR.
+        meta = row.get("metadata") or {}
+        if (meta.get("dispatch_owner") == "supervisor" and meta.get("repo") == repo
+                and str(pr["number"]) in (meta.get("pr"), meta.get("verify_pr"))):
+            continue
+        missing.append(ident)
+    return missing
+
+
+def pulls(repo, existing, by_id=None):
     prefix = f"github:{repo}:pr:"
     tracked = {ref for ref, bead in existing.items()
                if ref.startswith(prefix) and bead["status"] != "closed"}
+    claims = f"github:{repo}:claim:"
+    watching = {ref for ref, bead in existing.items()
+                if ref.startswith(claims) and bead["status"] != "closed"}
     required = required_checks(repo)
     now = datetime.now(timezone.utc)
     prs = command("gh", "pr", "list", "-R", repo, "--state", "open", "-L", "200", "--json",
-                  "number,title,url,isDraft,mergeable,reviewDecision,updatedAt,statusCheckRollup,headRefName")
+                  "number,title,url,isDraft,mergeable,reviewDecision,updatedAt,statusCheckRollup,headRefName,body")
     done = "the PR merges or closes, or nothing blocks it."
     for pr in prs:
         ref = prefix + str(pr["number"])
+        # A claim warning must neither dispatch a second worker nor clear a stuck PR.
+        warning = claims + str(pr["number"])
+        missing = missing_claims(repo, pr, by_id or {})
+        subject = f"PR {repo.split('/')[-1]}#{pr['number']} names unclaimed work"
+        resolved = "the named work is claimed, the reference is corrected or the PR closes."
+        if missing:
+            yield observation(warning, subject, "unclaimed", pr["url"],
+                              "Unclaimed: " + ", ".join(missing) + ". Claim before continuing work.", resolved)
+        elif warning in watching:
+            yield observation(warning, subject, "recovered", pr["url"], "No outstanding claim warning.", resolved)
         # Anyone can open a PR, so its title and branch are external text.
         title = f"PR {repo.split('/')[-1]}#{pr['number']} stuck"
         reasons = stuck_reasons(pr, required, now)
@@ -446,7 +484,8 @@ def pulls(repo, existing):
         elif (ref in tracked and pr["mergeable"] == "MERGEABLE" and not pr["isDraft"]
               and pr["reviewDecision"] != "CHANGES_REQUESTED" and required_checks_pass(pr, required)):
             yield observation(ref, title, "unstuck", pr["url"], "Nothing blocks the PR now.", done)
-    for ref in tracked - {prefix + str(pr["number"]) for pr in prs}:
+    listed = {base + str(pr["number"]) for pr in prs for base in (prefix, claims)}
+    for ref in (tracked | watching) - listed:
         pr = command("gh", "pr", "view", ref.rsplit(":", 1)[-1], "-R", repo, "--json", "state,url,title")
         state = pr["state"].lower()
         if state == "open":
@@ -999,7 +1038,7 @@ def reconcile(item, existing, apply):
     else:
         source = ref.split(":", 1)[0]
         area = {"vps-health": "ops", "sentry": "app", "github": "ci", "testflight": "ci", "xcodecloud": "ci", "betterstack": "ops", "beads-hub": "ops"}[source]
-        label = ("github-pr" if ":pr:" in ref else "github-actions") if source == "github" else source
+        label = ("github-pr" if ":pr:" in ref or ":claim:" in ref else "github-actions") if source == "github" else source
         if source == "beads-hub":
             label = "beads-hub"
         if source in {"vps-health", "beads-hub"}:
@@ -1171,22 +1210,47 @@ def resume_wait(row, repos, apply):
                 parse=False)
 
 
+def collect_sources(sources, existing, conflicts, apply):
+    errors = 0
+    for name, collect in sources:
+        try:
+            records = list(collect())
+            for item in records:
+                if item[0] not in conflicts:
+                    reconcile(item, existing, apply)
+            print(f"{name}: checked {len(records)} actionable or tracked observations")
+        except Exception as error:
+            errors += 1
+            print(f"{name}: {type(error).__name__}: {error}", file=sys.stderr)
+    return errors
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--finish-hook", nargs=3, metavar=("REPO", "NUMBER", "HEAD"))
+    parser.add_argument("--ci-only", action="store_true", help="reconcile watched main workflows only")
     args = parser.parse_args()
     if args.finish_hook:
         return finish_hook(*args.finish_hook, args.apply)
     if not CONFIG.exists():
         print(f"ops-sync is not configured: write {CONFIG} (see ops/ops.json.example)", file=sys.stderr)
-        return 0
+        return int(args.ci_only)
     config = load_config()
     configure(config)
     with Path(os.environ.get("OPS_SYNC_LOCK") or Path(__file__).with_name("sync.lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A webhook may overlap the timer. Read the source index only after the other writer finishes.
+        wait = args.ci_only or config.get("workflow_webhook") is True
+        fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         rows = command("bdh", "list", "--all", "--limit", "0", "--json")
         existing, conflicts = source_index(rows)
+        ci_sources = [(workflow, lambda workflow=workflow: github(workflow, existing))
+                      for workflow in WORKFLOWS]
+        if args.ci_only:
+            # No PR automation or full-sync heartbeat on webhook deliveries.
+            return bool(collect_sources(ci_sources, existing, conflicts, args.apply))
+        if config.get("workflow_webhook") is True:
+            ci_sources = []
         errors = len(conflicts)
         for row in rows:
             try:
@@ -1210,27 +1274,17 @@ def main():
                 print(f"Park label {row['id']}: {error}", file=sys.stderr)
         for key in sorted(conflicts):
             print(f"Multiple active records for {key}, skipping only this condition", file=sys.stderr)
-        for name, collect in [("Host health", lambda: host_health(config.get("host_health"), existing, datetime.now(timezone.utc))),
+        errors += collect_sources([("Host health", lambda: host_health(config.get("host_health"), existing, datetime.now(timezone.utc))),
                               ("Hub deploy", lambda: hub_deploy_lag(existing, datetime.now(timezone.utc))),
                               ("Sentry", lambda: sentry(existing)),
                               ("Better Stack", lambda: betterstack(existing)),
-                              *((workflow, lambda workflow=workflow: github(workflow, existing))
-                                for workflow in WORKFLOWS),
+                              *ci_sources,
                               ("TestFlight", lambda: testflight(existing)),
                               ("Xcode Cloud", lambda: xcode_cloud(existing)),
-                              *((f"{repo} PRs", lambda repo=repo: pulls(repo, existing))
+                              *((f"{repo} PRs", lambda repo=repo: pulls(repo, existing, by_id))
                                 for repo in PR_REPOS),
                               *((f"{repo} late pushes", lambda repo=repo: late_pushes(repo, existing))
-                                for repo in PR_REPOS)]:
-            try:
-                records = list(collect())
-                for item in records:
-                    if item[0] not in conflicts:
-                        reconcile(item, existing, args.apply)
-                print(f"{name}: checked {len(records)} actionable or tracked observations")
-            except Exception as error:
-                errors += 1
-                print(f"{name}: {type(error).__name__}: {error}", file=sys.stderr)
+                                for repo in PR_REPOS)], existing, conflicts, args.apply)
         for repo in REVIEWED_REPOS:
             try:
                 review_status(repo, args.apply)

@@ -238,3 +238,48 @@ test('one owner: external follow-up records the issue, never dispatch or a stale
     ['gate', 'resolve', 'hub-g', '--reason', receipt]
   ]);
 });
+
+test('a settling outcome closes the waiting work without dispatch', async () => {
+  /** @type {string[][]} */
+  const writes = [];
+  /** @param {string[]} args */
+  async function run(...args) {
+    if (args[0] === 'show')
+      return {
+        stdout: JSON.stringify([
+          {
+            dependents: ['hub-old', 'hub-release'].map((id) => ({
+              id,
+              dependency_type: 'blocks'
+            }))
+          }
+        ])
+      };
+    if (args[0] === 'list')
+      return {
+        stdout: JSON.stringify([
+          { id: 'hub-old' },
+          { id: 'hub-release', metadata: { inbox_follow_up: 'external' } }
+        ])
+      };
+    writes.push(args);
+    return { stdout: '' };
+  }
+  const link = 'https://github.com/owner/inbox/issues/5';
+  await resolveWithBdh('hub-g', 'Superseded', run, 'Check issue 5.', {
+    close: 'superseded',
+    link
+  });
+  assert.deepEqual(writes, [
+    [
+      'close',
+      'hub-old',
+      '--force',
+      '--reason',
+      `Superseded by owner decision ${link} (gate hub-g)`
+    ],
+    ['update', 'hub-release', '--append-notes', 'Inbox hub-g: Check issue 5.'],
+    ['gate', 'resolve', 'hub-g', '--reason', 'Check issue 5.']
+  ]);
+  assert.ok(!writes.flat().includes('dispatch'));
+});

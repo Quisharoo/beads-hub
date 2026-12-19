@@ -29,10 +29,25 @@ installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused "https://$B
 
 Exit 75 means approval is pending. Show the owner the printed line, which holds
 the approval link and match code. Once they approve, run the same block again.
-Then check access with `dibs health`. The installer prints the line to add to
-your shell rc file when `~/.local/bin` is not on PATH in non-login shells. Pick
-work with `dibs ready`, claim it with `dibs update <id> --claim` and finish with
+Then check access with `dibs health`. Pick work with `dibs ready`, claim it with
+`dibs update <id> --claim` and finish with
 `dibs close <id> --reason "<outcome>"`.
+
+### Optional PATH setup
+
+By default the installer leaves shell files alone. For new interactive,
+non-login shells, add `--setup-path` after `--no-wait` above or after the client
+name in `scripts/connect-machine.sh`. After installation it starts a fresh shell
+using `$SHELL` and checks that `command -v bdh` finds `$HOME/.local/bin/bdh`. If
+needed it appends a marked export to Bash's `~/.bashrc` or Zsh's `.zshrc` (under
+`$ZDOTDIR` or home) and checks again. Remove the line ending in
+`# beads-hub PATH` to undo the change.
+
+If the file is read-only or symlinked and needs editing, setup reports a failure
+and leaves the installed client in place. For manual setup, add
+`export PATH="$HOME/.local/bin:$PATH"` to the appropriate startup file. Run that
+export in the current shell too. Login shells and unattended jobs may need their
+own PATH configuration.
 
 The installer requires curl, Python 3, Node.js, tar and sha256sum or shasum, on
 arm64 or x86-64 macOS or glibc Linux. Use a Debian-based container for the
@@ -67,13 +82,16 @@ owner to run `hub/grant-space.sh <machine> <space>` on the hub. `health`,
 Clients update themselves. Every `dibs` command starts
 `dibs self-update --if-due` in the background, at most hourly, so any agent
 stays current. It reinstalls from the hub whenever the hub's client differs,
-newer or older, so a hub rollback rolls clients back. A failed update keeps the
-installed client and logs to `~/.local/share/beads-hub/client/self-update.log`.
-Set `BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates
-report the client to the hub, whose `/admin` page lists machines behind. Write
-means issue updates. Plain `dibs ready` and `dibs ready --limit 1` show a
-compact list. `dibs ready` leaves out epics and `parked` work, which waits on a
-PR, a run or a source observation; name the label in a filter
+newer or older, so a hub rollback rolls clients back. It runs the downloaded
+installer only if its SHA-256 matches the digest the hub names in the
+authenticated identity check; a mismatch, or a hub that names no digest, is
+refused and nothing runs. A failed or refused update keeps the installed client
+and logs to `~/.local/share/beads-hub/client/self-update.log`. Set
+`BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates report
+the client to the hub, whose `/admin` page lists machines behind. Write means
+issue updates. Plain `dibs ready` and `dibs ready --limit 1` show a compact
+list. `dibs ready` leaves out epics and `parked` work, which waits on a PR, a
+run or a source observation; name the label in a filter
 (`dibs ready --label parked`) to see it. Use `--json` for scripts. Filters,
 claims and JSON output use the native CLI.
 
@@ -227,15 +245,19 @@ without delete or sweep. Keep the secret away from untrusted jobs.
    the same settings change, set `BEADS_HUB_HOST` to the hub DNS name and put
    `$HOME/.local/bin` on PATH for sessions. Alternatively the setup script can
    write the nonsecret DNS name to `~/.config/beads-hub/host` without reading
-   the key. Keep the hostname out of Git. Use only trusted checkouts and enable
-   their hooks. Run the current `dibs setup` once per project and commit the
-   generated hook files, including `.claude/hooks/beads-cloud.py` used by both
-   agents. SessionStart launches a detached installer. The first prompt may
-   appear before installation finishes. An installed client stays quiet. A
-   missing token prints one hint. A failed background install reports the
-   failure and retries at the next session start. Auto-deploy updates the hook
-   in registered consumer repositories when a release changes the installer. Use
-   the installed setup command for other repositories.
+   the key. Keep the hostname out of Git. On a private-CA hub, set
+   `BEADS_HUB_CA` and `BEADS_HUB_CA_SHA256` for `join.sh` and in the environment
+   as for the [Private CA](#private-ca) installer; the setup script writes the
+   CA file to that path. The hook refuses a missing or wrong pin before it
+   contacts the hub. Use only trusted checkouts and enable their hooks. Run the
+   current `dibs setup` once per project and commit the generated hook files,
+   including `.claude/hooks/beads-cloud.py` used by both agents. SessionStart
+   launches a detached installer. The first prompt may appear before
+   installation finishes. An installed client stays quiet. A missing token
+   prints one hint. A failed background install reports the failure and retries
+   at the next session start. Auto-deploy updates the hook in registered
+   consumer repositories when a release changes the installer. Use the installed
+   setup command for other repositories.
 3. Check `dibs health` in a fresh container. A rejected secret stops
    installation without asking for approval. On the hub run
    `./scripts/disconnect-machine.sh <assigned-name>` to revoke all copies, then

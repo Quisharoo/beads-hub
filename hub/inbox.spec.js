@@ -188,3 +188,48 @@ test('state from before channels existed still resolves through GitHub', async (
   assert.deepEqual(ids, ['g1']);
   assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), {});
 });
+
+test('a superseded pick closes the waiting work; a comment still dispatches', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'inbox-outcome-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const h = memoryHarness('owner');
+  const description = JSON.stringify({
+    kind: 'decision',
+    authority: 'taste',
+    question: 'Is the old export task still needed',
+    why: 'The owner already chose the new export.',
+    you_do: 'nothing, just decide',
+    options: [
+      {
+        label: 'Superseded',
+        outcome: 'Close it.',
+        recommended: true,
+        close: 'superseded'
+      },
+      { label: 'Still needed', outcome: 'Keep working on it.' }
+    ]
+  });
+  /** @type {[string, unknown][]} */
+  const outcomes = [];
+  const sync = (/** @type {{id:string,description:string}[]} */ open) =>
+    syncInbox({
+      channels: [h.channel()],
+      open,
+      stateFile: join(directory, 'inbox.json'),
+      resolve: async (id, _reason, _receipt, outcome) => {
+        outcomes.push([id, outcome]);
+      }
+    });
+  const gates = ['g1', 'g2', 'g3'].map((id) => ({ id, description }));
+  await sync(gates);
+  h.close('1', 'owner');
+  h.reply('2', 'owner', 'Keep it, but later');
+  h.close('2', 'owner');
+  h.close('3', 'owner', { choice: 'Still needed' });
+  await sync(gates);
+  assert.deepEqual(outcomes, [
+    ['g1', { close: 'superseded', link: 'memory://1' }],
+    ['g2', undefined],
+    ['g3', undefined]
+  ]);
+});

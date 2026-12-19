@@ -298,10 +298,10 @@ gate=$(dibs gate create --type=human --blocks "$id" --json --reason \
   '{"kind":"task","what":"Confirm the proxy front door works","when_where":"Any browser, one minute","steps":["Open the admin page"],"done_when":"The gate is closed"}' |
   jq -r '.id // .gate.id // empty')
 [[ -n $gate ]] || fail 'no gate id'
-grep -qF "<b>$gate</b>" <<< "$(admin)" || fail 'the owner page does not list the gate'
+grep -qF "<p class=\"title\">$gate</p>" <<< "$(admin)" || fail 'the owner page does not list the gate'
 pass 'the owner sees the human gate on /admin'
 dibs gate resolve "$gate" --reason 'Answered by the front door check'
-if grep -qF "<b>$gate</b>" <<< "$(admin)"; then fail 'the answered gate is still listed'; fi
+if grep -qF "<p class=\"title\">$gate</p>" <<< "$(admin)"; then fail 'the answered gate is still listed'; fi
 dibs close "$id" --reason 'Front door check passed'
 pass 'gate answered and task closed'
 printf '\nProxy front door: all checks passed.\n'

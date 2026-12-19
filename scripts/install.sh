@@ -8,18 +8,24 @@ config="$HOME/.config/beads-hub"
 client="$HOME/.local/share/beads-hub/client"
 [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ ]] || { echo 'Set BEADS_HUB_HOST to the hub DNS name without scheme or port.' >&2; exit 2; }
 if [[ ${1:-} == install ]]; then shift; fi
-if (( $# > 1 )); then echo 'Usage: install [--no-wait|--dry-run]' >&2; exit 2; fi
-mode=${1:-wait}
-case "$mode" in
-  wait|--no-wait|--dry-run) ;;
-  *) echo 'Usage: install [--no-wait|--dry-run]' >&2; exit 2 ;;
-esac
+setup_path=no
+mode=wait
+for arg in "$@"; do
+  case "$arg" in
+    --setup-path) setup_path=yes ;;
+    --no-wait|--dry-run)
+      [[ $mode == wait ]] || { echo 'Choose either --no-wait or --dry-run.' >&2; exit 2; }
+      mode=$arg ;;
+    *) echo 'Usage: install [--no-wait|--dry-run] [--setup-path]' >&2; exit 2 ;;
+  esac
+done
 echo "HTTPS: $host:443, github.com:443 and release-assets.githubusercontent.com:443 (bd download). Owner approval and existing private clients: $host:10000OWNER_APPROVAL_PLACEHOLDER." >&2
 case ":$PATH:" in
   *":$bin:"*) ;;
   *) echo 'Add dibs to PATH: export PATH="$HOME/.local/bin:$PATH"' >&2 ;;
 esac
 if [[ $mode == --dry-run ]]; then
+  if [[ $setup_path == yes ]]; then echo 'Check bdh in a fresh interactive Bash or Zsh and update its rc file if needed.'; fi
   echo "Verify bd archive, disable bd usage metrics, reuse or request owner approval, connect and test one ready read."
   echo "$config/{enrolling.token,<machine>.gateway.token} and temporary staging directory"
   echo "$client/{.beads,.git} and bd user metrics preference"

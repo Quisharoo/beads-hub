@@ -24,6 +24,11 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
   Its owner reads the current answer before acting, including comments added
   after closure. The hub resolves the gate without dispatching a second worker
   for that task.
+- An option can carry `"close": "superseded"` or `"close": "wont_do"`. When the
+  owner picks it with no comment (or accepts it as the recommendation), the hub
+  closes each blocked bead with the decision link as the reason and does not
+  label it `dispatch`. A comment or a decline still dispatches, so an agent
+  reads what the owner wrote.
 - Agents never ask the owner in chat about work that outlives the session.
 
 ## Why
@@ -53,6 +58,10 @@ Status: Accepted 2026-12-14 (owner, beads-hub#69, onemore#3215)
   going?" to learn something the inbox should have said.
 
 ## History
+
+- 2026-12-19 (hub-3k5wg) Options gained a typed `close` outcome. Two dispatched
+  runs had cost about 30k tokens each only to close their beads as superseded by
+  a decision the owner had already made.
 
 - 2026-12-18 (hub-r37x2, hub-vq4wo, hub-sfgdz) The inbox became a channel
   contract with GitHub as its first channel. The core checks who can answer
