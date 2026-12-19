@@ -178,7 +178,8 @@ test('owner-key approval signs the owner in for a bounded session', async (t) =>
 
   const page = await call(port, path, { headers: session });
   assert.equal(page.status, 200);
-  assert.match(page.body, /Connect desk\?/);
+  assert.match(page.body, /<title>Connect desk · Beads Hub<\/title>/);
+  assert.match(page.body, /<h1>desk<\/h1>/);
   assert.equal((await call(port, '/admin', { headers: session })).status, 200);
   assert.equal(
     (

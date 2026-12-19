@@ -363,3 +363,5 @@ export function registerTools(server, gateway, actor, allowed = workTools) {
 }
 
 export const workTools = Object.keys(TOOLS);
+/** Work tools that change nothing. */
+export const workReadTools = ['list', 'show', 'ready'];

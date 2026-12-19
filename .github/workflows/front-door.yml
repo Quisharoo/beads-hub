@@ -16,9 +16,11 @@ on:
       - scripts/install.sh
       - scripts/refresh-installer.js
       - hub/admin.js
+      - hub/approval-page.js
       - hub/deploy.sh
       - hub/enroll.js
       - hub/http.js
+      - hub/page.js
       - hub/prepare-core.sh
       - hub/units/**
       - docs/core-setup.md
