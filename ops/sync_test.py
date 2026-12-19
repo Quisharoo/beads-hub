@@ -333,6 +333,13 @@ class Pulls(unittest.TestCase):
         for checks in ([], [check("validation", None, "IN_PROGRESS")], [check("validation", "FAILURE")]):
             self.assertEqual(self.observe(existing, [pr(statusCheckRollup=checks, updatedAt=recent)]), {})
 
+    def test_tracked_red_pr_stays_stuck_not_unstuck(self):
+        # hub-dqhhi: hub-5l003 closed 'unstuck' while onemore#3256 sat BLOCKED with
+        # pr-native and validation failing, unchanged for an hour.
+        existing = {"github:o/r:pr:7": {"status": "open"}}
+        red = pr(statusCheckRollup=[check("pr-native", "FAILURE"), check("validation", "FAILURE")])
+        self.assertEqual(self.observe(existing, [red]), {"github:o/r:pr:7": "stuck"})
+
     def test_tracked_pr_reports_unstuck_merged_or_closed(self):
         existing = {f"github:o/r:pr:{n}": {"status": "open"} for n in (7, 9, 10)}
         existing["github:o/r:pr:11"] = {"status": "closed"}
