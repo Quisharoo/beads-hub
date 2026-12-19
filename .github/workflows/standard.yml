@@ -8,9 +8,9 @@ on:
     - cron: "17 6 * * 1"
 jobs:
   standard:
-    uses: Quisharoo/.github/.github/workflows/standard.yml@main
+    uses: Quisharoo/.github/.github/workflows/standard.yml@7465c60fcfc1f1c0987f19275e5c62d435fa390f # main, 2026-12-19
   dependabot:
     permissions:
       contents: write
       pull-requests: write
-    uses: Quisharoo/.github/.github/workflows/dependabot-automerge.yml@main
+    uses: Quisharoo/.github/.github/workflows/dependabot-automerge.yml@7465c60fcfc1f1c0987f19275e5c62d435fa390f # main, 2026-12-19

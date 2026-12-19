@@ -49,9 +49,21 @@ export async function listenPrivate(app, directory) {
     if (error.code !== 'ENOENT') throw error;
   });
   if (existing?.isSocket()) await rm(path);
-  const server = createGatewayServer(app);
+  const server = createGatewayServer(app, undefined, { fronted: true });
   server.on('connection', (socket) => privateSockets.add(socket));
   return server.listen(path);
+}
+
+/**
+ * The network a pending request counts against. clientAddress gives an IPv6
+ * client's /64; one subscriber or cloud tenant usually holds a whole /48, so
+ * the waiting-request budget groups those. IPv4 stays per address.
+ *
+ * @param {string} source
+ */
+export function network(source) {
+  if (!source.endsWith('::/64')) return source;
+  return source.split(':').slice(0, 3).join(':') + '::/48';
 }
 
 const hostName = z.string().regex(/^[a-z0-9][a-z0-9.-]+$/);
@@ -634,6 +646,32 @@ export function enrollment(
     () => openHumanGates(directory),
     async () => clientsBehind(directory, await clientRelease())
   );
+  /** @param {string} from */
+  function waitingFrom(from) {
+    return [...pending.values()].filter((e) => network(e.source) === from)
+      .length;
+  }
+  /** @type {Set<string>} */
+  const alerted = new Set();
+  /**
+   * Logs the first refusal for each network, so a flood is one journal line
+   * per source rather than one per request.
+   *
+   * @param {string} from
+   * @param {'network'|'hub'} limit
+   */
+  function flood(from, limit) {
+    if (alerted.has(from)) return;
+    if (alerted.size >= 4096) alerted.clear();
+    alerted.add(from);
+    console.error(
+      'enrollment_flood limit=%s network=%s waiting=%d total=%d',
+      limit,
+      from,
+      waitingFrom(from),
+      pending.size
+    );
+  }
   /**
    * Queues a request for the owner, or says why not. A full queue refuses new
    * requests rather than dropping waiting ones, so a flood cannot push out an
@@ -645,17 +683,19 @@ export function enrollment(
   function enqueue(request) {
     for (const [id, e] of pending)
       if (!e.busy && e.expires <= now()) pending.delete(id);
-    if (
-      [...pending.values()].filter((e) => e.source === request.source).length >=
-      perNetwork
-    )
+    const from = network(request.source);
+    if (waitingFrom(from) >= perNetwork) {
+      flood(from, 'network');
       return {
         reason: `Too many pending requests from this network (${perNetwork} may wait at once). Approve or wait out the ones waiting, or ask the hub owner to raise pending_per_network in enroll.json.`
       };
-    if (pending.size >= 256)
+    }
+    if (pending.size >= 256) {
+      flood(from, 'hub');
       return {
         reason: 'The hub has too many pending requests. Retry in a few minutes.'
       };
+    }
     const id = randomBytes(16).toString('hex');
     pending.set(id, { ...request, created: now(), expires: now() + 600000 });
     return { url: origin + '/approve/' + id };
@@ -890,7 +930,8 @@ export function enrollment(
           checked: cli || Boolean(entry.space),
           cli,
           read,
-          nav
+          nav,
+          others: waitingFrom(network(entry.source)) - 1
         })
       );
     if (req.method !== 'POST' || req.get('origin') !== origin)

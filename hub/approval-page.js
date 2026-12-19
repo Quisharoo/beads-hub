@@ -75,9 +75,21 @@ function cliRows(tools, checked) {
  * ones the POST reads: `<space>=<tool>` checkboxes, and a separate deny form
  * that posts `id` and `action=deny` to /admin.
  *
- * @param {{id:string,entry:Request,choices:Record<string,string[]>,checked:boolean,cli:boolean,read:(tool:string)=>boolean,nav:Nav}} page
+ * The source network gets its own line, with how many other requests from it
+ * wait, so a burst of look-alike names from one place stands out.
+ *
+ * @param {{id:string,entry:Request,choices:Record<string,string[]>,checked:boolean,cli:boolean,read:(tool:string)=>boolean,nav:Nav,others?:number}} page
  */
-export function approvePage({ id, entry, choices, checked, cli, read, nav }) {
+export function approvePage({
+  id,
+  entry,
+  choices,
+  checked,
+  cli,
+  read,
+  nav,
+  others = 0
+}) {
   const { actor, kind, space, source, created, digest } = entry;
   const oauth = kind === 'oauth';
   const name = html(oauth && space ? space : actor);
@@ -103,7 +115,7 @@ export function approvePage({ id, entry, choices, checked, cli, read, nav }) {
   const caption = oauth
     ? 'It must match the code shown in the app.'
     : `It must match the code shown on ${html(actor)}.`;
-  const body = `<a class="back" href="/admin">← Requests</a><p class="over">${oauth ? 'An app wants access to' : (WHO[kind] ?? 'A client') + ' wants to connect'}</p><h1>${name}</h1><p class="meta">${kindLabel(kind)} · from ${html(source)} · ${when(created)}</p>${matchCode(digest.slice(0, 12), caption)}<p class="warn">Approve only if you started this request.</p><form method="post">${sections}<p class="note">Write tools change data. Nothing here can delete or sweep.</p><div class="actions"><button class="go block">Approve</button><button class="textbtn" form="deny" name="action" value="deny">Deny request</button></div></form><form id="deny" method="post" action="/admin"><input type="hidden" name="id" value="${html(id)}"></form><ul class="facts">${oauth ? '' : `<li>${html(actor)} made its own key. Approving shares no secret.</li>`}<li>You can revoke access later under Saved access.</li></ul>`;
+  const body = `<a class="back" href="/admin">← Requests</a><p class="over">${oauth ? 'An app wants access to' : (WHO[kind] ?? 'A client') + ' wants to connect'}</p><h1>${name}</h1><p class="meta">${kindLabel(kind)} · from ${html(source)} · ${when(created)}</p>${matchCode(digest.slice(0, 12), caption)}<p class="warn">Sent from <strong>${html(source)}</strong>${others > 0 ? `, with <strong>${count(others, 'other request')}</strong> from that network waiting` : ''}. Approve only if you started this request.</p><form method="post">${sections}<p class="note">Write tools change data. Nothing here can delete or sweep.</p><div class="actions"><button class="go block">Approve</button><button class="textbtn" form="deny" name="action" value="deny">Deny request</button></div></form><form id="deny" method="post" action="/admin"><input type="hidden" name="id" value="${html(id)}"></form><ul class="facts">${oauth ? '' : `<li>${html(actor)} made its own key. Approving shares no secret.</li>`}<li>You can revoke access later under Saved access.</li></ul>`;
   return layout({
     title: oauth ? `Connect an app to ${space}` : `Connect ${actor}`,
     body,

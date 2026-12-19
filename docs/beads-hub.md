@@ -280,10 +280,11 @@ private release.
 Both JavaScript listeners close stalled HTTP headers after 10 seconds, close
 idle keep-alive connections after 5 seconds, and return HTTP 408 if the request
 body takes more than 10 seconds. The rate limit is 240 requests per client and
-2,400 per listener per minute. Keep the listeners on loopback. The client budget
-relies on Tailscale Serve/Funnel replacing `X-Forwarded-For` with the source IP,
-so keep direct access to the loopback listener restricted to trusted code on the
-host.
+2,400 per listener per minute. Keep the listeners on loopback. Only listeners
+behind a front door that replaces `X-Forwarded-For` read it: the Funnel
+listeners (18132, 18135), the private Serve socket, and 18133 when the proxy
+profile fronts it. Elsewhere a local process could forge the header, so 18133 on
+a Tailscale hub budgets each bearer token instead.
 
 ## Releasing a core
 
@@ -515,13 +516,16 @@ send you the pending line, then list one ready task with `dibs ready --limit 1`.
 The invite holds no key or token, so you still match the code and approve. Links
 expire after ten minutes or on gateway restart. Three machines from one network
 can wait for approval at once; a fourth is refused until one is approved or
-expires. To enroll a team from one office, add `"pending_per_network": 10` (1
-to 256) to enroll.json and restart the automation service. The hub-wide cap of
-256 waiting requests stays. The owner checks the code on a signed-in tailnet
-device before approving the new client. Revoke with
-`scripts/disconnect-machine.sh <client-name>`. To disable public CLI access,
-turn off the 443 Funnel, move enroll.json aside and restart the automation
-service. Existing private access remains available.
+expires. An IPv6 network is its /48. To enroll a team from one office, add
+`"pending_per_network": 10` (1 to 256) to enroll.json and restart the automation
+service. The hub-wide cap of 256 waiting requests stays; a full queue refuses
+new requests rather than dropping waiting ones. The first refusal for each
+network logs one `enrollment_flood` line to the automation journal, and the
+approval page names the source network and how many others from it wait. The
+owner checks the code on a signed-in tailnet device before approving the new
+client. Revoke with `scripts/disconnect-machine.sh <client-name>`. To disable
+public CLI access, turn off the 443 Funnel, move enroll.json aside and restart
+the automation service. Existing private access remains available.
 
 ## Without Tailscale
 

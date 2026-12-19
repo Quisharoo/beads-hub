@@ -78,8 +78,14 @@ async function main() {
       config === undefined ? undefined : installerPin(JSON.parse(config))
     );
     conventionsRoute(app, directory);
+    // Funnel (or the proxy profile) fronts 18135 and 18132. Only the proxy
+    // profile, which needs owner-key approval, fronts 18133 too: on a
+    // Tailscale hub the tailnet reaches it, and machines are told apart by
+    // their token instead.
+    let fronted = false;
     if (config !== undefined) {
       const settings = JSON.parse(config);
+      fronted = settings.approval === 'owner-key';
       const listener = enrollment(
         app,
         directory,
@@ -107,13 +113,19 @@ async function main() {
         listener.admin.attach(grants);
       }
       await once(
-        createGatewayServer(listener).listen(18135, LOOPBACK),
+        createGatewayServer(listener, undefined, { fronted: true }).listen(
+          18135,
+          LOOPBACK
+        ),
         'listening'
       );
     }
     const socket = await listenPrivate(app, directory);
     if (!socket.listening) await once(socket, 'listening');
-    await once(createGatewayServer(app).listen(18133, LOOPBACK), 'listening');
+    await once(
+      createGatewayServer(app, undefined, { fronted }).listen(18133, LOOPBACK),
+      'listening'
+    );
     if (process.env.NOTIFY_SOCKET) execFileSync('systemd-notify', ['--ready']);
     return;
   }
@@ -138,7 +150,9 @@ async function main() {
       .parse(JSON.parse(process.env.BEADS_OAUTH_CLIENT_LABELS ?? '{}')),
     database_path: join(state, 'oauth/oauth.sqlite')
   });
-  const server = createGatewayServer(app).listen(18132, LOOPBACK);
+  const server = createGatewayServer(app, undefined, {
+    fronted: true
+  }).listen(18132, LOOPBACK);
   server.once('close', close);
 }
 
