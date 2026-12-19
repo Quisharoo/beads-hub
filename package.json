@@ -4,6 +4,9 @@
   "private": true,
   "description": "Self-hosted Beads hub and scoped gateways.",
   "type": "module",
+  "bin": {
+    "dibs": "./hub/dibs-cli.js"
+  },
   "engines": {
     "node": ">=22.16.0"
   },
