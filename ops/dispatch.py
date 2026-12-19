@@ -762,7 +762,9 @@ def finish(row, repo, root, sha, report, workflow=None):
             "--json",
             "status" if action == "run" else "state",
         )
-    elif action == "verified" or (action == "not_reproduced" and row.get("issue_type") == "bug"):
+    elif action in ("verified", "not_reproduced"):
+        # A task can be not_reproduced too (already done on main); it used to hit
+        # "Unknown handoff" and burn every attempt (hub-vksqf).
         ref = log_ref(ident)
         note = f"{action} at {sha}: {note} See {ref}."
         if observed(row):

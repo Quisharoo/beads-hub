@@ -839,6 +839,19 @@ class LogArchive(unittest.TestCase):
         self.assertLessEqual(len(reason), 255)
         self.assertIn("hel:/srv/logs/hub-43.log", reason)
 
+    def test_task_not_reproduced_closes_with_evidence(self):
+        with (
+            patch.object(d, "log_ref", return_value="hel:/srv/logs/hub-43.log"),
+            patch.object(d, "changes", return_value=""),
+            patch.object(d, "board", return_value=[]),
+            patch.object(d, "call") as command,
+        ):
+            row = dict(task(), issue_type="task")
+            d.finish(row, "org/app", Path("/tmp"), "abc", dict(action="not_reproduced", summary="already on main"))
+        args = command.call_args.args
+        self.assertEqual(args[:3], ("bdh", "close", row["id"]))
+        self.assertIn("already on main", args[args.index("--reason") + 1])
+
     def test_note_names_archived_copy_or_falls_back_to_local(self):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "hub-43.log").write_text("worker output\n")
