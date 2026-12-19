@@ -170,7 +170,7 @@ preflight() {
   fi
   local tools=(curl flock git jq sha256sum tar)
   if [[ $mode == deploy && ! -f $root/releases/$sha/.prepared ]]; then
-    tools+=(go node npm)
+    tools+=(node npm)
   fi
   if [[ $mode == deploy && -f $config/enroll.json && -s $config/cloud-hook-repos ]]; then
     tools+=(gh)
