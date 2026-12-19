@@ -1,0 +1,56 @@
+# Connect a chat app
+
+You need a Dibs hub and an app that supports custom remote MCP connectors with
+OAuth. If you only use chat, ask the person who runs your hub for this.
+
+> Can you send me the Dibs connector link and approve shopping, to-dos and
+> reminders in my personal space?
+
+No hub yet? There’s no hosted sign-up. Someone needs to
+[set up a hub](core-setup.md) and
+[enable chat connections](beads-hub.md#chatgpt-and-claude). The local trial only
+supports the command line.
+
+## Make the connection
+
+1. Open your app’s connector settings. If it can’t add a custom connector, stop
+   here and use a compatible app. A normal chat link won’t connect a list.
+2. Name it **Dibs**, paste the exact link the owner sent (it ends in `/mcp`) and
+   choose OAuth with automatic registration. Leave the tab open.
+3. Match the 12-character code with the owner. The owner opens **Requests** and
+   selects tools for each space. Only approve a connection you started.
+4. Return to the app and choose **Allow**. Ask “Which Dibs spaces can I use?” If
+   one is missing, check approval with the owner and refresh the app’s tools.
+
+Connect once in each app. To share a list across two assistants, give both
+access to the same space. For shopping, ask for **add_items**, **list_items**,
+**update_items** and **shopping_list**. Add **plan_meal** for meals.
+
+## Check the shared list
+
+Use your own space name in place of **errands**.
+
+- In one chat, ask “In errands, put milk on the shopping list twice and add
+  eggs.”
+- In the other, ask “Read my errands shopping list.” Expect two milks and one
+  entry for eggs.
+- Say “I bought the eggs.” Check the list again in the first chat. The milk
+  should still be there.
+
+## Deadlines and reminders
+
+Try “In errands, make returning the books due tomorrow at 5 pm Dublin time.
+Remind me in one minute in Dibs.” Ask the assistant to read back both times.
+
+A deadline lets you ask what’s due this week. A reminder appears in the shared
+**Dibs inbox**. After the minute, ask “Check my errands reminder inbox” or
+refresh the owner page. Look for a delivery time. A scheduled time alone only
+confirms the request.
+
+Allow about ten seconds for the hub to check, or longer if it was offline.
+Anyone with list access to that space can read the reminder. Dibs sends no phone
+notification or unsolicited chat message. For an alert on your device, use your
+device’s reminder app.
+
+You can change or cancel the reminder without changing the deadline. Completing
+the task clears its reminder.

@@ -405,6 +405,8 @@ to endpoints listed in `B9S_TRUSTED_DOLT_ENDPOINTS`, so set that to
 
 ## ChatGPT and Claude
 
+For a walkthrough from the chat side, see [Connect a chat app](chat.md).
+
 Chat apps connect over MCP with OAuth on the installer listener. The owner
 approves each connection with a 12-character code. No GitHub login is needed.
 Their servers, not your devices, fetch the hub, so the hub needs a publicly
@@ -428,15 +430,14 @@ Each connection:
 
 1. In ChatGPT developer mode create a custom app, or add a custom connector in
    Claude. Both need a plan that allows custom connectors. Use OAuth and
-   automatic registration. Enter `https://<host>/household/mcp` for household,
-   `https://<host>/mcp` for work or `https://<host>/<space>/mcp` for a space.
-   Connect each space separately.
+   automatic registration. Name the connector **Dibs** and enter
+   `https://<host>/mcp` once per app. The owner selects tools in one or more
+   spaces during approval.
 2. Keep the connection tab open and open the owner page
    `https://<host>:10000/admin`: **Tailscale**, on the owner's device with
    Tailscale on; **proxy**, in any browser, signed in with the owner key or a
    passkey. Nothing alerts you to a pending connection, so open it yourself.
-   Match the space and 12-character code. Review the requested tools and approve
-   only those needed.
+   Match the 12-character code. Select only the tools needed in each space.
 3. Return to the connection tab, wait for consent and select **Allow**. The
    server assigns the actor and checks the grant on every call; the subject,
    client and audience must all match. ChatGPT caches the connector’s tool list
@@ -721,6 +722,11 @@ Custom spaces check gates against Principle 5.
 
 ## Optional household board
 
+For a new setup, [create a named personal space](#create-a-space). The following
+instructions cover the original space named `household` and its dedicated
+private credentials. An existing board can join the Dibs connector as it stands.
+No data move is needed.
+
 The tailnet gateway serves a second Beads database on a separate authenticated
 loopback core. Each board has its own registry. Grant a front door one fresh key
 per board. Use the same actor name across registries if needed. Never copy a key
@@ -729,9 +735,9 @@ Tailnet household access needs no public listener, enrollment or OAuth changes.
 
 For [ChatGPT and Claude](#chatgpt-and-claude), provision this board first, then
 restart automation. The installer listener exposes the household resource when
-the board is configured and code approval is enabled. A work token cannot access
-household or vice versa. The separate standalone GitHub listener requires
-`BEADS_PUBLIC_HOUSEHOLD=1` in `hub.env` to expose this resource.
+the board is configured and code approval is enabled. Older single-board grants
+stay scoped to their original board. The separate standalone GitHub listener
+requires `BEADS_PUBLIC_HOUSEHOLD=1` in `hub.env` to expose this resource.
 
 Provision once on the service host with Dolt running. Check the new paths and
 database are unused. In a fresh Bash shell as the service user run
@@ -797,6 +803,15 @@ directly to `/tools/<name>` under that base.
 | plan_meal     | `{"date":"2027-01-03","title":"Soup","ingredients":["Carrots"]}`                        |
 | shopping_list | `{}`                                                                                    |
 
+For to-dos, send `due_at` (native Beads deadline) or `remind_at` (Dibs inbox)
+with a time zone, for example `2027-01-03T17:00:00+01:00`. Set either field to
+`null` in an update to clear it. Filter by `due_before` and `due_after`. Project
+tools also accept deadlines on create, update and list. The automation service
+scans open personal reminders every ten seconds and on startup. The versioned
+metadata change moves the reminder into the inbox. Use `list_items` with
+`{"inbox":true}` to read delivered entries. Closing an item or changing its
+reminder removes the previous entry.
+
 For both lists, pass `next_cursor` back as `cursor` until absent, including
 after an empty filtered page. Shopping entries with an `id` can be marked done
 individually. Ingredients with a `meal_id` disappear when that meal is done.
@@ -835,9 +850,9 @@ CLI scopes. For chat apps over OAuth, see
 
 On the Linux hub, choose a unique lowercase alphanumeric name (2–20 characters,
 starting with a letter), an unused loopback port from 18200 through 18299 and a
-subset of the work tools. Check the slice budget first. Each new core has a 128
-MiB ceiling. This command creates a new database, starts the service and
-restarts automation, expiring pending requests.
+subset of either the project tools or the personal tools. Check the slice budget
+first. Each new core has a 128 MiB ceiling. This command creates a new database,
+starts the service and restarts automation, expiring pending requests.
 
 ```bash
 cd ~/services/beads-hub/current
@@ -846,9 +861,25 @@ flock -n ~/services/beads-hub/deploy.lock ./node hub/create-space.js garden 1820
 
 The example creates `beads_space_garden` with its own project and core
 credential. No clients receive access automatically. Approve an app for selected
-garden tools or connect OAuth to `/garden/mcp`. Private endpoints are
-`/garden/tools/<tool>` and `/garden/mcp`. Work retains its root routes.
-Household retains its five specialised tools.
+garden tools on [Dibs](#chatgpt-and-claude). The private project endpoints
+`/garden/tools/<tool>` and `/garden/mcp` still work.
+
+For a personal space, choose an unused name and port and run this instead.
+
+```bash
+flock -n ~/services/beads-hub/deploy.lock ./node hub/create-space.js errands 18202 add_items list_items update_items shopping_list plan_meal
+```
+
+Personal spaces use the shared connector. Keep project and personal tools in
+separate spaces. In a new Dibs connection, `list_spaces` shows approved names
+and the current time. Tools include the space name, such as
+`errands__shopping_list` or `garden__ready`. The
+[item examples](#optional-household-board) use the same arguments. Privately
+enrolled apps with tool grants can also use the private listener's `/mcp`.
+Reconnect older OAuth apps to select more spaces. The standalone GitHub listener
+keeps its existing single-board routes.
+
+### Project spaces on the command line
 
 To let a connected machine use the space from the command line, run on the hub:
 
