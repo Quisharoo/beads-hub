@@ -263,6 +263,7 @@ belong to features you can leave unconfigured.
 | `api.github.com`, `github.com` (`hub/inbox-github.js`, ops-sync)      | Runtime                                                                                  | Decision inbox issues through a GitHub App; ops-sync reads PRs and CI through `gh`                  | Yes: a GitHub App, a private repo | Yes: pick another channel in `channels.json`, and leave `ops.json` absent. Optional.                       |
 | `api.telegram.org`                                                    | Runtime (`hub/inbox-telegram.js`)                                                        | Polls and posts the decision inbox through your bot                                                 | Yes: a Telegram bot token         | Yes. Optional.                                                                                             |
 | The HTTPS webhook URLs you list in `handoff-wake.json`                | Runtime (`hub/handoff-wake.js`)                                                          | POSTs to wake an agent when a handoff waits                                                         | Whatever that service needs       | Yes: the timer exits 0 without its config. Optional.                                                       |
+| The HTTPS URLs you list in `activity-feed.json`                       | Runtime (`hub/activity-feed.js`)                                                         | Posts bead status changes                                                                           | Whatever that service needs       | Yes: the timer exits 0 without its config. Optional.                                                       |
 | `api.github.com`, `github.com` (`hub/public.js`)                      | Runtime, only with `--enable-public`                                                     | GitHub OAuth sign-in for chat apps                                                                  | Yes: a GitHub OAuth app           | Yes: not part of the core path. Optional.                                                                  |
 | `sentry.io`, `uptime.betterstack.com`, `appstoreconnect.apple.com`    | Runtime, only if `ops.json` names them (`ops/sync.py`)                                   | Syncs incidents, monitors and build status into beads                                               | Yes: a token for each             | Yes: ops-sync exits 0 when not configured. Optional.                                                       |
 | Tailscale control plane and certificate issuer                        | Deploy (`tailscale status`) and runtime, Tailscale front door only                       | Node identity, Funnel and HTTPS certificates                                                        | Yes: a Tailscale account          | Yes: use the proxy front door.                                                                             |
@@ -272,8 +273,8 @@ belong to features you can leave unconfigured.
 
 Sources: `scripts/install-binary.sh`, `hub/prepare-core.sh`, `hub/deploy.sh`,
 `hub/autodeploy.sh`, `hub/inbox-github.js`, `hub/inbox-telegram.js`,
-`hub/handoff-wake.js`, `hub/public.js`, `ops/sync.py`, `hub/package-lock.json`.
-The two usage-metrics hostnames come from the
+`hub/handoff-wake.js`, `hub/activity-feed.js`, `hub/public.js`, `ops/sync.py`,
+`hub/package-lock.json`. The two usage-metrics hostnames come from the
 [homelab retest](setup-friction/sovereign-homelab-retest.md), which saw them in
 the binaries and in a blocked connection, not from this repo's code. Calls made
 by your OS package manager, or by the tools you install, are out of scope.
@@ -283,13 +284,14 @@ by your OS package manager, or by the tools you install, are out of scope.
 A default deploy enables more timers than the core needs. Each one exits 0 when
 its config is absent, but they still run. Disable what you do not use.
 
-| Timer                          | Without its config                                                                                   |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `beads-hub-gate-alerts.timer`  | Logs the files it needs and sends nothing.                                                           |
-| `beads-hub-handoff-wake.timer` | Logs that `handoff-wake.json` is missing and exits 0.                                                |
-| `beads-hub-ops-sync.timer`     | Prints "ops-sync is not configured" and exits 0. It runs `/usr/bin/python3`.                         |
-| `beads-hub-weekly.timer`       | Skipped unless `ops.json` exists.                                                                    |
-| `beads-hub-autodeploy.timer`   | Checks `origin/main` every five minutes. Refuses to deploy until you name signers, and files a bead. |
+| Timer                           | Without its config                                                                                   |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `beads-hub-gate-alerts.timer`   | Logs the files it needs and sends nothing.                                                           |
+| `beads-hub-handoff-wake.timer`  | Logs that `handoff-wake.json` is missing and exits 0.                                                |
+| `beads-hub-activity-feed.timer` | Logs that `activity-feed.json` is missing and exits 0.                                               |
+| `beads-hub-ops-sync.timer`      | Prints "ops-sync is not configured" and exits 0. It runs `/usr/bin/python3`.                         |
+| `beads-hub-weekly.timer`        | Skipped unless `ops.json` exists.                                                                    |
+| `beads-hub-autodeploy.timer`    | Checks `origin/main` every five minutes. Refuses to deploy until you name signers, and files a bead. |
 
 Each deploy re-enables the timers its release ships, so a disable lasts only
 until the next deploy. For auto-deploy and its signing keys, see
