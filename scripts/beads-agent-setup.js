@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 const HUB_GUIDANCE = [
-  '## Shared Beads hub',
+  '## Shared Dibs task list',
   '',
   'Use `dibs` for shared task tracking. Never run plain `bd setup` in a hub-connected repository.',
   'Use `dibs ready`, `dibs show <id>`, `dibs update <id> --claim`, and `dibs close <id>` for hub work.',
@@ -337,7 +337,7 @@ function setup() {
     }
   }
   console.log(
-    'Installed Beads hub instructions and hooks for Claude Code and Codex.'
+    'Installed Dibs instructions and hooks for Claude Code and Codex.'
   );
 }
 
@@ -351,7 +351,7 @@ function runHook(agent, event) {
       ? event === 'SessionStart'
       : Object.hasOwn(CODEX_EVENTS, event);
   if (!supported) {
-    throw new Error('Unsupported Beads hub hook event.');
+    throw new Error('Unsupported Dibs hook event.');
   }
   // Claude re-runs SessionStart after compaction. Codex's upstream hook
   // schedules a refresh from UserPromptSubmit after PostCompact.
@@ -471,7 +471,7 @@ try {
     console.log(JSON.stringify({ systemMessage: HOOK_ERROR }));
   } else {
     console.error(
-      error instanceof Error ? error.message : 'Beads hub setup failed.'
+      error instanceof Error ? error.message : 'Dibs setup failed.'
     );
     process.exitCode = 1;
   }

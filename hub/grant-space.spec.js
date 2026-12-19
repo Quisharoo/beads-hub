@@ -60,7 +60,7 @@ test('grant gives a machine every space tool by default, keeping other grants', 
   const result = run('lamp', 'house');
 
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /bdh --space house ready/);
+  assert.match(result.stdout, /dibs --space house ready/);
   assert.deepEqual((await read()).lamp.grants, {
     garden: ['ready'],
     house: ['list', 'ready', 'create']

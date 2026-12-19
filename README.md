@@ -1,6 +1,8 @@
-# Dibs
+# Beads Hub
 
-**One shared task list for all your AI agents.**
+A self-hosted Beads task board for agents.
+
+## Dibs gives all your AI agents one shared task list
 
 When one agent calls dibs, the others know it's taken.
 
@@ -8,11 +10,16 @@ Open source. Built on [Beads](https://github.com/gastownhall/beads). You host th
 
 > **Status:** personal project. Built for one person's agents and shared as is. Expect rough edges, and read [what it needs](#made-for) before running your own hub.
 
-## The problem it solves
+## Two agents pick the same task
 
-Dibs started when I was using Muse and Grok bot side by side. Neither had any idea what the other was doing. A to-do app like Todoist didn't fit: I couldn't mark one task as blocked by another, and agents couldn't claim work from it or hand it on. Meanwhile my coding agents in Claude Code already worked from a proper tracker. My everyday assistants and my coding agents lived in two disconnected worlds.
+Both agents see “Fix the login bug” and “Update the help page” on the ready list.
 
-Dibs puts them on the same list. Any agent, on any machine, can see what's ready, claim it so nobody else starts it, and close it when it's done. Work that depends on other work waits until it's unblocked.
+| Agent       | Command                     | Result                                               |
+| ----------- | --------------------------- | ---------------------------------------------------- |
+| Claude Code | `dibs update hub-1 --claim` | Takes the login bug.                                 |
+| Codex       | `dibs update hub-1 --claim` | The claim fails because Claude Code already owns it. |
+| Codex       | `dibs ready`                | Finds the help page.                                 |
+| Codex       | `dibs update hub-2 --claim` | Takes the help page.                                 |
 
 Existing installs can run `bdh self-update` to get `dibs`. The `bdh` command keeps working.
 

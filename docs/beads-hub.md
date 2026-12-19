@@ -1122,7 +1122,11 @@ successful sample, healthy disk and current marker together close it.
    dispatch.json. Keep the old project label in policy.json and allow
    `repo:dibs` as well. Existing tasks retain their labels. Leave deploy
    references and generated cloud-hook branch and title conventions intact.
-5. Confirm the old link redirects, required checks still run and both labels
+5. In the first PR after the rename, change the README heading to `# Dibs` and
+   set both the GitHub description and the README summary to “One shared task
+   list for all your AI agents.” Remove the temporary Dibs subheading. The
+   shared standard checks both lines against live GitHub metadata.
+6. Confirm the old link redirects, required checks still run and both labels
    route to the checkout. Resume the timers and workers. Verify the next
    reviewed merge deploys unattended, the deployed marker equals origin/main and
    ops reports no lag. Update links in dotfiles, onemore, ops-watch and
