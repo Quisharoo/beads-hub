@@ -1,13 +1,21 @@
+# Binaries for the build platform (amd64 or arm64). With a reviewed core pin
+# for this arch the core is downloaded; without one it builds here from source,
+# so the host never needs Go.
+FROM golang:1.27.3-bookworm AS binaries
+WORKDIR /app
+# core-* always matches the patch, plus core-linux-<arch>.pin files when present.
+COPY hub/prepare-core.sh hub/core-* hub/deploy.sh hub/
+COPY scripts/install-binary.sh scripts/
+COPY scripts/contract/fetch.sh scripts/contract/
+RUN bash scripts/contract/fetch.sh /opt/dibs --auto
+
 FROM node:24-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git jq openssl procps python3 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY hub/prepare-core.sh hub/core-linux-amd64.pin hub/core-memory-author.patch hub/deploy.sh hub/
-COPY scripts/install-binary.sh scripts/
-COPY scripts/contract/fetch.sh scripts/contract/
-RUN bash scripts/contract/fetch.sh /opt/dibs --prebuilt
+COPY --from=binaries /opt/dibs /opt/dibs
 
 COPY hub/package.json hub/package-lock.json hub/
 RUN npm ci --prefix hub --omit=dev --ignore-scripts

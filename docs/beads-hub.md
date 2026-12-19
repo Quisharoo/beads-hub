@@ -56,16 +56,16 @@ dependencies from `hub/package-lock.json`.
 
 ## Private first release
 
-1. Install verified Linux amd64
+1. Install verified Linux amd64 or arm64
    [Beads v1.4.0](https://github.com/gastownhall/beads/releases/tag/v1.4.0) and
    [Dolt v2.7.5](https://github.com/dolthub/dolt/releases/tag/v2.7.5) binaries
    at `~/services/beads-hub/bin/bd` and `~/services/beads-hub/bin/dolt`. Verify
    the upstream checksums. Confirm Node.js 22.16+ (24 LTS recommended), npm, jq,
    curl, flock, git, tar, sha256sum and the systemd user manager are available.
    Release preparation installs the locked hub dependencies, runs the gateway
-   tests and installs the patched HTTP core. Linux amd64 releases with a
-   reviewed binary pin need no Go. For unpinned checkouts or an explicit
-   [source build](core-setup.md#what-you-need), install Go 1.26.5+ with
+   tests and installs the patched HTTP core. Linux releases with a reviewed
+   binary pin for the host arch need no Go. For unpinned checkouts or an
+   explicit [source build](core-setup.md#what-you-need), install Go 1.26.5+ with
    toolchain downloads enabled (the build uses go1.27.3). The core units run
    `current/core/bd` and use the same workspace, host allowlist and gateway
    token registry; the stock `bin/bd` handles workspace initialization and
@@ -291,17 +291,18 @@ a Tailscale hub budgets each bearer token instead.
 1. Keep the source commit, archive checksum, toolchain and build flags in
    `hub/prepare-core.sh`. The release tag hashes this recipe and
    `hub/core-memory-author.patch`. When changing either, remove the old
-   `hub/core-linux-amd64.pin` in the same PR. Deploys of this interim revision
+   `hub/core-linux-*.pin` files in the same PR. Deploys of this interim revision
    require Go.
-2. Run **Release hub core** on main. The workflow builds Linux amd64 from
-   scratch, checks the hub version and runs the real gateway contract, including
-   authenticated memory authorship, before creating a GitHub release. The asset
-   must be publicly readable for anonymous installs.
-3. Review the run summary and submit its SHA-256 and URL line as
-   `hub/core-linux-amd64.pin`. The contract job downloads through the deploy
-   installer and compares the bytes to the source build before running the
-   gateway tests. Verify release preparation on Linux amd64 without Go after the
-   pin lands.
+2. Run **Release hub core** on main. The workflow builds Linux amd64 and arm64
+   from scratch, each on its own runner, checks the hub version and runs the
+   real gateway contract, including authenticated memory authorship, before
+   creating a GitHub release. The asset must be publicly readable for anonymous
+   installs.
+3. Review the run summary and submit each arch's SHA-256 and URL line as
+   `hub/core-linux-amd64.pin` and `hub/core-linux-arm64.pin`. The contract job
+   downloads through the deploy installer and compares the bytes to the source
+   build before running the gateway tests. Verify release preparation on Linux
+   without Go after the pins land.
 
 ## Upgrading an existing hub
 
