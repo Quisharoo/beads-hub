@@ -11,6 +11,7 @@ import { getMigrations } from 'better-auth/db/migration';
 import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { homeSpace } from './home-space.js';
 import { registerHousehold } from './household.js';
 import { bearerToken, clientAddress, createGatewayApp } from './http.js';
 import { serveMcp } from './mcp.js';
@@ -233,11 +234,11 @@ export async function createPublicApp(gateway, config) {
   }
 
   const resource = origin + '/mcp';
-  const home = origin + '/household/mcp';
+  const home = origin + '/' + homeSpace + '/mcp';
   const resources = config.household ? [resource, home] : [resource];
   const names = new Map([
     [resource, 'work'],
-    [home, 'household']
+    [home, homeSpace]
   ]);
   for (const space of config.custom ?? []) {
     if (!approval) throw new Error('Custom spaces require approval');
@@ -693,7 +694,7 @@ export async function createPublicApp(gateway, config) {
   }
   mount('/mcp', gateway, registerTools);
   if (config.household)
-    mount('/household/mcp', config.household, registerHousehold);
+    mount('/' + homeSpace + '/mcp', config.household, registerHousehold);
   for (const space of config.custom ?? [])
     mount('/' + space.name + '/mcp', space.gateway, registerTools, space.tools);
   /** @type {import('./admin.js').OAuthAdmin} */

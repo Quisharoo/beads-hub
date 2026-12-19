@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { spaceIdentity } from './automation.js';
+import { homeSpace } from './home-space.js';
 import { bearerToken } from './http.js';
 import { serveMcp } from './mcp.js';
 import { ToolError } from './tools.js';
@@ -596,35 +597,39 @@ function failure(error) {
  * @param {string} file
  */
 export function mountHousehold(app, gateway, file) {
-  app.all(['/household/tools/:tool', '/household/mcp'], async (req, res) => {
-    const identity = await spaceIdentity(file, bearerToken(req), 'household');
-    if (!identity) return res.set('WWW-Authenticate', 'Bearer').sendStatus(401);
-    const { actor } = identity;
-    const allowed = permitted(identity.tools);
-    if (req.params.tool !== undefined) {
-      if (req.method !== 'POST')
-        return res.set('Allow', 'POST').sendStatus(405);
-      const name = allowed.find((n) => n === req.params.tool);
-      if (!name) return res.sendStatus(403);
-      try {
-        const input = JSON.parse(res.locals.raw_body.toString('utf8'));
-        if (!tools[name][1].safeParse(input).success)
-          throw new ToolError('Invalid input', 400);
-        res.json(await invoke(gateway, actor, name, input, identity.tools));
-      } catch (error) {
-        const problem = failure(
-          error instanceof SyntaxError
-            ? new ToolError('Invalid JSON', 400)
-            : error
-        );
-        res.status(problem.status).json({ error: problem.message });
+  app.all(
+    ['/' + homeSpace + '/tools/:tool', '/' + homeSpace + '/mcp'],
+    async (req, res) => {
+      const identity = await spaceIdentity(file, bearerToken(req), homeSpace);
+      if (!identity)
+        return res.set('WWW-Authenticate', 'Bearer').sendStatus(401);
+      const { actor } = identity;
+      const allowed = permitted(identity.tools);
+      if (req.params.tool !== undefined) {
+        if (req.method !== 'POST')
+          return res.set('Allow', 'POST').sendStatus(405);
+        const name = allowed.find((n) => n === req.params.tool);
+        if (!name) return res.sendStatus(403);
+        try {
+          const input = JSON.parse(res.locals.raw_body.toString('utf8'));
+          if (!tools[name][1].safeParse(input).success)
+            throw new ToolError('Invalid input', 400);
+          res.json(await invoke(gateway, actor, name, input, identity.tools));
+        } catch (error) {
+          const problem = failure(
+            error instanceof SyntaxError
+              ? new ToolError('Invalid JSON', 400)
+              : error
+          );
+          res.status(problem.status).json({ error: problem.message });
+        }
+        return;
       }
-      return;
+      await serveMcp(req, res, (server) =>
+        registerHousehold(server, gateway, actor, identity.tools)
+      );
     }
-    await serveMcp(req, res, (server) =>
-      registerHousehold(server, gateway, actor, identity.tools)
-    );
-  });
+  );
 }
 
 /**

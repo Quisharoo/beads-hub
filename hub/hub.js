@@ -15,6 +15,7 @@ import {
   installerPin,
   listenPrivate
 } from './enroll.js';
+import { homeSpace } from './home-space.js';
 import { mountHousehold } from './household.js';
 import { LOOPBACK, createGatewayServer } from './http.js';
 import { loadSpaces } from './spaces.js';
@@ -36,15 +37,15 @@ async function main() {
     mode === 'automation'
   );
   const gateway = spaces[0].gateway;
-  const household = spaces.find((s) => s.name === 'household')?.gateway;
-  const custom = spaces.filter((s) => !['work', 'household'].includes(s.name));
+  const household = spaces.find((s) => s.name === homeSpace)?.gateway;
+  const custom = spaces.filter((s) => !['work', homeSpace].includes(s.name));
   if (mode === 'automation') {
     const app = createAutomationApp(
       gateway,
       join(directory, 'automation.json')
     );
     if (household)
-      mountHousehold(app, household, join(directory, 'household.json'));
+      mountHousehold(app, household, join(directory, homeSpace + '.json'));
     for (const space of custom)
       mountTasks(app, join(directory, 'automation.json'), space);
     mountCli(app, directory, project_id);

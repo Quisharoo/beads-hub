@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { createFileCache } from './cache.js';
+import { homeSpace } from './home-space.js';
 import { bearerToken, createGatewayApp } from './http.js';
 import { serveMcp } from './mcp.js';
 import {
@@ -156,7 +157,7 @@ export function mountTasks(app, file, { name: space, gateway, tools }) {
  */
 export async function spaceIdentity(file, token, space) {
   const existing =
-    (space === 'work' || space === 'household') &&
+    (space === 'work' || space === homeSpace) &&
     (await authenticate(file, token));
   if (existing) return existing;
   const identity = await authenticate(join(dirname(file), 'cli.json'), token);

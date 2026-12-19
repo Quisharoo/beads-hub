@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { homeSpace } from './home-space.js';
 import { householdTools } from './household.js';
 import { createGateway, workTools } from './tools.js';
 
@@ -14,6 +15,7 @@ export const spaceName = z
     (name) =>
       ![
         'work',
+        homeSpace,
         'household',
         'constructor',
         'hub',
@@ -88,8 +90,8 @@ export async function loadSpaces(state, directory, home, custom) {
           port,
           name === 'work' ? join(directory, 'policy.json') : undefined
         ),
-        name === 'household'
-          ? { householdLock: join(state, 'household.lock') }
+        name === homeSpace
+          ? { householdLock: join(state, homeSpace + '.lock') }
           : {}
       )
     });
@@ -103,13 +105,13 @@ export async function loadSpaces(state, directory, home, custom) {
     join(directory, 'gateway-token'),
     workTools
   );
-  if (home && existsSync(join(directory, 'household.json')))
+  if (home && existsSync(join(directory, homeSpace + '.json')))
     await add(
-      'household',
-      join(state, 'household'),
-      'beads_household',
+      homeSpace,
+      join(state, homeSpace),
+      'beads_' + homeSpace,
       18136,
-      join(directory, 'household-token'),
+      join(directory, homeSpace + '-token'),
       householdTools
     );
   const root = join(state, 'spaces');

@@ -2,7 +2,8 @@
 set -euo pipefail
 umask 077
 cd -- "$1"
-case "$2" in cli|automation|household) file=$2.json ;; *) exit 2 ;; esac
+home=${BEADS_HOME_SPACE:-household}
+case "$2" in cli|automation|"$home") file=$2.json ;; *) exit 2 ;; esac
 exec 9>"$file.lock"
 flock -w 5 9
 [[ $(sha256sum "$file" | cut -d' ' -f1) == "$4" ]]

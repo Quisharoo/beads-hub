@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { homeSpace } from './home-space.js';
 import { count, html, layout, when } from './page.js';
 import { ACTOR } from './tools.js';
 
@@ -73,7 +74,7 @@ export function administration(
 ) {
   /** @type {OAuthAdmin|undefined} */
   let oauth;
-  const files = ['cli', 'automation', 'household'];
+  const files = ['cli', 'automation', homeSpace];
   /** @returns {Promise<Access[]>} */
   async function access() {
     const rows = oauth?.list() ?? [];
@@ -88,8 +89,8 @@ export function administration(
           kind === 'cli' && !rule.tools.length
             ? (rule.grants ?? {})
             : {
-                [kind === 'household'
-                  ? 'household'
+                [kind === homeSpace
+                  ? homeSpace
                   : kind === 'cli'
                     ? 'work CLI'
                     : 'work']: rule.tools

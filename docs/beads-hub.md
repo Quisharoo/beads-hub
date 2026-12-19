@@ -435,13 +435,14 @@ backup unit, then stop Dolt. Rehearse `dolt revert <commit>` on a restored copy
 before applying the inverse commit. Restart Dolt, entry services and timer, then
 check the affected issue and dependencies.
 
-Coach trace payloads: `ops/coach_otlp_archive.py` runs daily on the Pro, which
-reaches both the hub host and the NAS. It streams raw OTLP request bodies older
-than its `KEEP_DAYS` to the NAS, reads the copy back and checks row count, bytes
-and SHA-256, and only then empties those bodies on the hub host. Parsed traces
-stay for debugging, and rows stay so their references hold. Configure hosts in
+Coach trace payloads: `personal-ops-export/coach_otlp_archive.py` (the owner's
+own job, not part of the hub) runs daily on the Pro, which reaches both the hub
+host and the NAS. It streams raw OTLP request bodies older than its `KEEP_DAYS`
+to the NAS, reads the copy back and checks row count, bytes and SHA-256, and
+only then empties those bodies on the hub host. Parsed traces stay for
+debugging, and rows stay so their references hold. Configure hosts in
 `~/.config/beads-hub/coach-otlp-archive.json` (see
-`ops/coach-otlp-archive.json.example`), then run
+`personal-ops-export/coach-otlp-archive.json.example`), then run
 `ops/install-launchd.sh coach-otlp-archive` and load the printed job. A failure
 empties nothing and says what to rerun.
 
@@ -665,6 +666,12 @@ work that spans projects keeps being refused. Then link one bead per project
 rather than allowing several labels.
 
 ## Optional household board
+
+The board is named `household` by default. Set `BEADS_HOME_SPACE` in `hub.env`
+to name it otherwise (lowercase letters and digits, 2 to 20). The name derives
+its config files, state directory, database and `/<name>/mcp` route.
+`hub/deploy.sh` and the unit file still use the `household` names, so rename
+those yourself before relying on another name.
 
 The tailnet gateway serves a second Beads database on a separate authenticated
 loopback core. Each board has its own registry. Grant a front door one fresh key
