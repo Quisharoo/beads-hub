@@ -114,10 +114,11 @@ One run starts at most 12 beads. Optional `dispatch.json` settings:
   task. Do not retry an uncertain remote write blindly.
 
 Set `log_archive` in `~/.config/beads-hub/dispatch.json` to
-`{"host": "<ssh host>", "dir": "<absolute path>"}` and each recovery, failure or
-timeout note names an owner-only copy of the bead's log on that host instead of
-the Mac's local path. A failed copy falls back to the local path and never
-blocks the note.
+`{"host": "<ssh host>", "dir": "<absolute path>"}` to archive worker logs on
+hel. Recovery, failure and timeout notes and close reasons name the owner-only
+copy. When sync handles closure, dispatch records the path in the merge or
+verification note before handing off. Without configuration or if copying fails,
+dispatch still records the local path.
 
 The worker has no network. Before it starts on a checkout of main, the
 dispatcher runs `npm ci --ignore-scripts` for each committed `package-lock.json`
