@@ -143,7 +143,15 @@ cat "$work/caddy-ca" "$work/caddy-profile" > "$work/Caddyfile"
 cat "$work/Caddyfile"
 sudo install -m 644 "$work/Caddyfile" /etc/caddy/Caddyfile
 sudo caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
-sudo systemctl reload caddy
+# Caddy's journal and unit state, so a failed reload shows its cause.
+caddy_diagnostics() {
+  sudo systemctl status caddy --no-pager || true
+  sudo journalctl -u caddy -n 80 --no-pager || true
+}
+sudo systemctl reload caddy || {
+  caddy_diagnostics >&2
+  fail 'systemctl reload caddy failed'
+}
 root=$(grep -oE '/var/lib/caddy/[^`]*/root\.crt' "$repo/docs/beads-hub.md" | head -1)
 for _ in {1..30}; do
   sudo test -s "$root" && break
