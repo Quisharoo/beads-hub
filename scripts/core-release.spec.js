@@ -13,8 +13,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-/** @param {import('node:test').TestContext} t */
-function fixture(t) {
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {'x86_64' | 'aarch64'} machine - host `uname -m`
+ * @param {'amd64' | 'arm64'} arch - the pin and asset to write
+ */
+function fixture(t, machine = 'x86_64', arch = 'amd64') {
   const dir = mkdtempSync(join(tmpdir(), 'core-release-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ['prepare-core.sh', 'core-memory-author.patch']) {
@@ -36,7 +40,9 @@ function fixture(t) {
   }
   writeFileSync(
     join(dir, 'uname'),
-    '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n',
+    '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo ' +
+      machine +
+      ';; esac\n',
     { mode: 0o755 }
   );
   writeFileSync(
@@ -59,13 +65,14 @@ cp payload "$2"
   const url =
     'https://github.com/example/dibs/releases/download/core-' +
     inputs +
-    '/bd-linux-amd64';
+    '/bd-linux-' +
+    arch;
   const payload = join(dir, 'payload');
   function pin(version = 'bd version 1.4.0 (hub)') {
     const body = '#!/bin/sh\necho ran > invoked\necho "' + version + '"\n';
     writeFileSync(payload, body);
     writeFileSync(
-      join(dir, 'core-linux-amd64.pin'),
+      join(dir, 'core-linux-' + arch + '.pin'),
       createHash('sha256').update(body).digest('hex') + ' ' + url + '\n'
     );
   }
@@ -123,4 +130,26 @@ test('a changed patch invalidates the pin and explicit source mode still selects
   writeFileSync(join(f.dir, 'core-memory-author.patch'), 'changed');
   assert.match(f.run().stderr, /stale core pin/);
   assert.match(f.run('source').stderr, /requires Go/);
+});
+
+test('Linux arm64 prepares its own pinned hub core without Go', (t) => {
+  const f = fixture(t, 'aarch64', 'arm64');
+  const result = f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    execFileSync(f.installed, ['--version'], {
+      cwd: f.dir,
+      encoding: 'utf8'
+    }).trim(),
+    'bd version 1.4.0 (hub)'
+  );
+});
+
+test('an arm64 host never installs the amd64 core', (t) => {
+  const f = fixture(t, 'aarch64', 'amd64');
+  const result = f.run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /requires Go/);
+  assert.ok(!existsSync(join(f.dir, 'invoked')));
+  assert.ok(!existsSync(f.installed));
 });

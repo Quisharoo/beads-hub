@@ -9,7 +9,16 @@ permissions:
 jobs:
   release:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    strategy:
+      # One arch at a time, so the first creates the release and the next adds to it.
+      max-parallel: 1
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
     steps:
@@ -31,13 +40,17 @@ jobs:
           scripts/contract/run.sh "$b/core/bd" "$b/bd" "$b/dolt"
       - name: Publish the tested binary and print the pin for review
         env:
+          ARCH: ${{ matrix.arch }}
           GH_TOKEN: ${{ github.token }}
         run: |
           tag=core-$(bash hub/prepare-core.sh --inputs)
-          asset=$RUNNER_TEMP/bd-linux-amd64
+          asset=$RUNNER_TEMP/bd-linux-$ARCH
           cp "$RUNNER_TEMP/contract-bin/core/bd" "$asset"
           digest=$(sha256sum "$asset")
-          gh release create "$tag" "$asset" --target "$GITHUB_SHA" --latest=false \
-            --title "Hub core for Linux amd64" --notes "Built and contract tested at $GITHUB_SHA"
-          echo "Copy into hub/core-linux-amd64.pin:" >> "$GITHUB_STEP_SUMMARY"
-          echo "    ${digest%% *} https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/bd-linux-amd64" >> "$GITHUB_STEP_SUMMARY"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
+              --title "Hub core for Linux" --notes "Built and contract tested at $GITHUB_SHA"
+          # No --clobber: a published asset never changes.
+          gh release upload "$tag" "$asset"
+          echo "Copy into hub/core-linux-$ARCH.pin:" >> "$GITHUB_STEP_SUMMARY"
+          echo "    ${digest%% *} https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/bd-linux-$ARCH" >> "$GITHUB_STEP_SUMMARY"

@@ -10,9 +10,10 @@ Only joining someone else's hub? Skip this page and use the
 
 ## Try Docker Compose
 
-From the checkout root, use Docker with Compose v2 and Linux amd64 containers
-(native or emulated). The build downloads the pinned core, Beads CLI and Dolt.
-You need no host Go, systemd or Tailscale. Leave host port 28132 free.
+From the checkout root, use Docker with Compose v2 on amd64 or arm64 (including
+Apple Silicon). The build downloads the pinned core, Beads CLI and Dolt for your
+architecture; without a core pin for it, the image builds the core itself. You
+need no host Go, systemd or Tailscale. Leave host port 28132 free.
 
 ```bash
 docker compose up -d
@@ -43,7 +44,7 @@ the tasks and credentials.
 For one machine, use the foreground launcher from the checkout. It binds Dolt,
 core and the CLI gateway to loopback ports 28130–28132. No front door or systemd
 setup is needed. Use Bash 4.3+, Node.js 22.16+, npm, Git, Python 3, jq, OpenSSL
-and the pinned binaries below. On Linux x86_64,
+and the pinned binaries below. On Linux amd64 or arm64,
 `bash scripts/contract/fetch.sh "$HOME/dibs-bin"` prepares those binaries with
 curl, patch, sha256sum and Go with toolchain downloads enabled.
 
@@ -72,7 +73,7 @@ wrapper.
 | Binaries                | Beads v1.4.0 `bd` and Dolt v2.7.5 `dolt` at `~/services/beads-hub/bin/`. Deploy checks both versions exactly.               | Verified (code)                                                                                               |
 | A checkout of this repo | On `main`, with its `origin` URL equal to `BEADS_RELEASE_ORIGIN`.                                                           | Verified (code)                                                                                               |
 | Memory                  | The units are capped at 1152 MiB together in `hub/units/beads-hub.slice`. See below.                                        | Cap verified; host floor not measured                                                                         |
-| CPU architecture        | The runbook lists amd64 binaries only. See below.                                                                           | arm64 hub not verified                                                                                        |
+| CPU architecture        | Linux amd64 or arm64. See below.                                                                                            | arm64 verified by CI (Compose quickstart); no long-running arm64 hub yet                                      |
 
 **Memory.** The three core services share `MemoryMax=1152M` in
 `beads-hub.slice`: Dolt 768M, core 256M, gateway 128M. Those are ceilings, not
@@ -81,13 +82,12 @@ measured use. Nobody has measured the minimum host RAM. Release preparation
 not in the slice, so size the host for that peak too. A host with less than 2
 GiB is untested here.
 
-**arm64.** The client installer supports arm64 and x86-64 on macOS and glibc
-Linux, with pinned checksums for each. For the hub, the runbook names Linux
-amd64 `bd` and `dolt` downloads. On arm64 the core still builds from source.
-Nobody has run a hub on arm64 here. Treat it as unverified.
+**arm64.** The client installer and `scripts/contract/fetch.sh` support Linux
+amd64 and arm64, with pinned checksums for each. CI runs the Compose quickstart
+on a native arm64 runner. No long-running hub has run on arm64 yet.
 
-**Patched HTTP core.** On Linux x86-64, a checkout with
-`hub/core-linux-amd64.pin` installs the prebuilt core without Go. Deploy
+**Patched HTTP core.** On Linux amd64 or arm64, a checkout with
+`hub/core-linux-<arch>.pin` installs the prebuilt core without Go. Deploy
 downloads the raw binary from GitHub Releases, verifies its SHA-256 against that
 reviewed file before execution and checks for `bd version 1.4.0 (hub)`. Keep the
 stock `bin/bd` from step 1 for maintenance. A failed download, stale pin or
@@ -142,7 +142,7 @@ Linux assets:
 | Beads v1.4.0 | `beads_1.4.0_linux_amd64.tar.gz` | `aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d` | Pinned in this repo: `scripts/install-binary.sh` (client installer), `Linux-x86_64` line.                                                               |
 | Beads v1.4.0 | `beads_1.4.0_linux_arm64.tar.gz` | `aeeb3adf3bec5d6d85a682d6e45db42f674d0f874e4dd17b8cc75047dd233ad0` | Pinned in this repo: same file, `Linux-aarch64` line.                                                                                                   |
 | Dolt v2.7.5  | `dolt-linux-amd64.tar.gz`        | `ab4f57f6031da5123d4edb9fa43676d5fe50cd08d099cdf3e0ae632bf378dbba` | Pinned in this repo (`scripts/contract/fetch.sh`), and equal to the digest GitHub lists for that asset on the dolthub/dolt v2.7.5 release (2026-12-18). |
-| Dolt v2.7.5  | `dolt-linux-arm64.tar.gz`        | `56d1fbf89f173ba386421f13d401efce1dc1bd50f7f981ce37479b6aaa548d69` | Not pinned in this repo. Read from the dolthub/dolt v2.7.5 release's per-asset digest through the GitHub releases API on 2026-12-18. Recheck it there.  |
+| Dolt v2.7.5  | `dolt-linux-arm64.tar.gz`        | `56d1fbf89f173ba386421f13d401efce1dc1bd50f7f981ce37479b6aaa548d69` | Pinned in this repo (`scripts/contract/fetch.sh`), and equal to the per-asset digest on the dolthub/dolt v2.7.5 release (rechecked 2026-12-19).         |
 
 - Beads:
   `https://github.com/gastownhall/beads/releases/download/v1.4.0/<asset>`. The
@@ -152,9 +152,7 @@ Linux assets:
   archive unpacks to `dolt-linux-<arch>/bin/dolt`. The retest found no checksums
   file at the release URL, so the only upstream source is the per-asset digest:
   `gh api repos/dolthub/dolt/releases/tags/v2.7.5 --jq '.assets[] | [.name,.digest] | @tsv'`.
-- The repo pins the Beads digests and the amd64 Dolt digest. The two arm64 rows
-  are checked against upstream only; no hub has run on arm64 (see
-  [arm64](#what-you-need) above).
+- The repo pins all four digests above.
 - Go module path: the core build fetches source from the `gastownhall/beads`
   repo by commit, but the module inside it is `github.com/steveyegge/beads` (see
   `hub/core-memory-author.patch`). That matters only if you fetch it through the
@@ -421,7 +419,7 @@ yours, or leave it out.
 ## Not verified here
 
 - Minimum host RAM, and release-preparation memory use.
-- A hub on arm64.
+- A long-running hub on arm64 (CI covers the Compose quickstart).
 - The proxy front door with a public ACME certificate on a real VPS. The
   `Front door` workflow (`scripts/e2e/proxy-front-door.sh`) runs these steps on
   a fresh GitHub runner with no Tailscale, Caddy's internal CA and a private CA

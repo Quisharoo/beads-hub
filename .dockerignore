@@ -6,7 +6,7 @@ hub/*.spec.js
 !hub/local.sh
 !hub/dolt-root.sh
 !hub/prepare-core.sh
-!hub/core-linux-amd64.pin
+!hub/core-linux-*.pin
 !hub/core-memory-author.patch
 !hub/deploy.sh
 !scripts/contract/fetch.sh

@@ -15,14 +15,19 @@ fi
 release=$1
 stage=$(cd "$2" && pwd)
 candidate="$stage/bd-core"
-pin="$here/core-linux-amd64.pin"
+case $(uname -s)-$(uname -m) in
+  Linux-x86_64) arch=amd64 ;;
+  Linux-aarch64 | Linux-arm64) arch=arm64 ;;
+  *) arch= ;;
+esac
+pin="$here/core-linux-$arch.pin"
 case ${DIBS_CORE_MODE:-auto} in
   auto|source) ;;
   *) echo 'DIBS_CORE_MODE must be auto or source' >&2; exit 2 ;;
 esac
-if [[ ${DIBS_CORE_MODE:-auto} == auto && $(uname -s)-$(uname -m) == Linux-x86_64 && -f $pin ]]; then
+if [[ ${DIBS_CORE_MODE:-auto} == auto && -n $arch && -f $pin ]]; then
   read -r digest url < "$pin"
-  [[ $digest =~ ^[0-9a-f]{64}$ && $url =~ ^https://github[.]com/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/releases/download/core-$inputs/bd-linux-amd64$ ]] || {
+  [[ $digest =~ ^[0-9a-f]{64}$ && $url =~ ^https://github[.]com/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/releases/download/core-$inputs/bd-linux-$arch$ ]] || {
     echo 'Invalid or stale core pin. Rebuild the release or set DIBS_CORE_MODE=source.' >&2
     exit 1
   }
