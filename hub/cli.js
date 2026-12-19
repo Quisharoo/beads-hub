@@ -439,7 +439,7 @@ function mountGateway(app, directory, send, options) {
             res,
             403,
             'permission_denied',
-            "Releasing another holder's claim needs the owner's grant. Ask the hub owner to run: hub/grant-release.sh " +
+            'Only the holder or a coordinator can release this claim. Ask the hub owner to grant coordinator access with hub/grant-release.sh ' +
               actor
           );
         return refuse(

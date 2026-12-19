@@ -323,8 +323,10 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
   for (const credential of [other, token]) {
     const refused = await release(credential, { expected_assignee: holder });
     assert.equal(refused.status, 403);
+    const { detail } = await refused.json();
+    assert.match(detail, /only the holder or a coordinator can release/i);
     assert.match(
-      (await refused.json()).detail,
+      detail,
       /hub\/grant-release\.sh desk/,
       'A foreign release must name the fix: cli.js checkIdentity refuses expected_assignee for another holder without RELEASE_ANY'
     );
@@ -397,14 +399,14 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
   assert.equal((await call('issues', 'POST', lease)).status, 401);
 });
 
-test('the release grant lets the owner release an abandoned claim by naming its holder', async (t) => {
+test('a named coordinator releases an abandoned claim as its own session', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'cli-'));
   const token = randomBytes(32).toString('hex');
   const sha256 = createHash('sha256').update(token).digest('hex');
   const tools = ['issues.release', RELEASE_ANY];
   await writeFile(
     join(directory, 'cli.json'),
-    JSON.stringify({ owner: { sha256, tools } })
+    JSON.stringify({ dispatch: { sha256, tools } })
   );
   await writeFile(join(directory, 'gateway-token'), 'internal');
   const app = createGatewayApp();
@@ -436,11 +438,11 @@ test('the release grant lets the owner release an abandoned claim by naming its 
     );
   const granted = await release({ expected_assignee: 'pro/codex/abc' });
   assert.equal(granted.status, 200);
-  // Core gets the holder as a compare-and-set and the owner's session as actor.
+  // Core gets the holder as a compare-and-set and the coordinator as actor.
   const [forwarded] =
     /** @type {{expected_assignee: string, actor: string}[]} */ (sent);
   assert.equal(forwarded.expected_assignee, 'pro/codex/abc');
-  assert.match(forwarded.actor, /^owner\/claude\/[a-f0-9]{12}$/);
+  assert.match(forwarded.actor, /^dispatch\/claude\/[a-f0-9]{12}$/);
   assert.deepEqual(Object.keys(forwarded).sort(), [
     'actor',
     'expected_assignee'

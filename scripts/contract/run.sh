@@ -168,7 +168,7 @@ check 'groom preserves project and source' jq -e \
   '.[0] | .priority == 3 and .notes == "triaged" and .description == "probe" and (.labels | index("repo:contract") != null)' \
   <<< "$(bd show "$groom_id" --json)"
 check 'wrapper claim' bdh_session holder update "$id" --claim
-refused 'other session cannot unclaim' 'Cannot release' bdh_session other unclaim "$id"
+refused 'other session cannot unclaim' 'Only the holder or a coordinator can release' bdh_session other unclaim "$id"
 check 'holder can still heartbeat' bdh_session holder heartbeat "$id"
 locks=("$work/client/.beads/heartbeats/"*)
 check 'refusal preserves holder heartbeat' test -f "${locks[0]}"

@@ -749,6 +749,22 @@ assert sorted(p.name for p in held.parent.iterdir()) == [held.name]
   );
 });
 
+test('unclaim explains a holder mismatch and preserves the refusal detail', () => {
+  python(`
+import io, os
+from contextlib import redirect_stderr
+from subprocess import CompletedProcess
+from unittest.mock import patch
+reply = CompletedProcess([], 0, json.dumps({"changed": False, "detail": "claim moved"}))
+with patch.dict(os.environ, BEADS_ACTOR="desk/shell/abc", BEADS_HUB_TOKEN_FILE=sys.argv[1],
+                BEADS_HUB_LEASE=".shell.x", BEADS_HUB_PROJECT="p", BEADS_HUB_URL="https://hub"), \\
+     patch("subprocess.run", return_value=reply), redirect_stderr(io.StringIO()) as err:
+    assert m["unclaim"]("hub-aki", False) == 1
+    assert "Only the holder or a coordinator can release" in err.getvalue()
+    assert "claim moved" in err.getvalue()
+`);
+});
+
 test('unclaim --force names the current holder, needs a reason, and leaves other commands native', () => {
   python(`
 import json, os
@@ -779,6 +795,7 @@ with patch.dict(os.environ, BEADS_ACTOR="vm/claude/abc", BEADS_DIR="/nonexistent
 note = calls[-1]
 assert note[:3] == ["bd", "update", "hub-aki"] and "--append-notes" in note, note
 assert "pro/codex/671beb9b69f9" in note[-1] and "holder idle since Dec 17" in note[-1], note
+assert "vm/claude/abc" in note[-1], note
 with patch("subprocess.check_output", return_value=json.dumps([{"status": "open"}])):
     assert unclaim("hub-aki", False, "bd", True, "x") == 1
 `);
