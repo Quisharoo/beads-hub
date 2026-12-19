@@ -54,3 +54,7 @@ per-bead activity and owner release 2026-12-19 (hub-ieeym)
 
 - A live agent loses its claim mid-work more than once a week (idle threshold
   too short), or a dead session holds one over 2 hours.
+- A working agent loses a claim because it went `BEADS_HUB_ISSUE_IDLE_SECONDS`
+  without naming its bead (the per-bead window is too short), or the owner
+  force-releases more than about one claim a week (claims still lapse too
+  slowly).
