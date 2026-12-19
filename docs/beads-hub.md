@@ -217,8 +217,21 @@ take a shared lock on the release lock and any configured lock file. Check it
 with `systemctl --user list-timers beads-hub-reclaim.timer` and
 `journalctl --user -u beads-hub-reclaim.service`.
 
-To release an abandoned claim without waiting for it to lapse, let a machine you
-work from release other holders' claims, once:
+To release an abandoned claim without waiting for it to lapse, there are two
+paths (decision 0004).
+
+From a phone or any browser, open `/admin` → Claimed work. Held beads are listed
+stalest first, with the holder, when the claim started and when its lease was
+last renewed. Open the row, optionally say why, tick the confirm box and press
+Release claim. The hub re-reads the bead and writes nothing if its holder or
+last write changed since the page loaded, a release and re-claim by the same
+holder included. It then clears the holder, reopens the bead and adds the note
+in one update that core applies only while the revision and holder are still the
+ones it read (`expected_version`, `expected_assignee`, never `force`), recorded
+as `owner/admin`. A dispatched bead goes straight back to the queue, and a PR
+the old holder armed can still merge itself; the row says so.
+
+For coordinator agents that triage without you, grant their machine once:
 
 ```bash
 ~/services/beads-hub/current/hub/grant-release.sh <machine>
