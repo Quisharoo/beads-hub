@@ -497,6 +497,8 @@ function mountGateway(app, directory, send, options) {
         context.capabilities = context.capabilities.filter(
           /** @param {string} item */ (item) =>
             item === 'project.enforce' ||
+            // Without this policy signal, bd scans issues and dependencies before ready.
+            item === 'policy.external_dependencies' ||
             granted(item) ||
             // Feature tokens such as issues.create.gates extend a granted route.
             routes.some(
