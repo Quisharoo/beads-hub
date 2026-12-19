@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
+import { readTokenFile } from './cache.js';
 import { parseGate } from './human-gate.js';
 import { loadPolicy, refusal } from './policy.js';
 
@@ -74,7 +74,7 @@ export function createGateway(tokenFile, project_id, port, policyFile) {
     }
     let result;
     try {
-      const token = (await readFile(tokenFile, 'utf8')).trim();
+      const token = await readTokenFile(tokenFile);
       if (!token) {
         throw new Error('Empty gateway token');
       }
