@@ -415,10 +415,12 @@ def record_claim(binary, row, identity):
     if any(current.get(key) != row.get(key) for key in lease):
         raise ValueError("the lease changed")
     previous = (current.get("metadata") or {}).get("claimed_via") or {}
-    # started_at survives reassignment. Preserve the first lease timestamp on retries.
-    if isinstance(previous, dict) and previous.get("at") and previous.get("holder") == row.get("assignee"):
-        return
+    # A release leaves metadata behind. Even the same actor can take a
+    # fresh lease after a merge. Deduplicate only the same lease timestamp.
     if row.get("heartbeat_at") and row.get("assignee"):
+        if (isinstance(previous, dict) and previous.get("holder") == row["assignee"]
+                and previous.get("at") == row["heartbeat_at"]):
+            return
         identity = dict(identity, at=row["heartbeat_at"], holder=row["assignee"])
     result = subprocess.check_output([
         binary, "update", row["id"], "--if-revision", str(current["revision"]),
