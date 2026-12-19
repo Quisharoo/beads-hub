@@ -27,6 +27,20 @@ edit and test locally. Its network is disabled. The supervisor handles the
 reported paths, PR, workflow, gate and Beads operations. Only decisions that
 require the owner go to the inbox.
 
+One run starts at most 12 beads. Optional `dispatch.json` settings:
+
+- `max_workers` (default 1, serial as before): the one locked supervisor runs up
+  to this many workers at once, never two in the same repository. Workers report
+  changed files only after they run, so beads sharing a repository stay serial.
+  Each bead is still claimed before its worker starts and unclaimed after.
+- `max_load`: starts no further worker once the 1-minute load average reaches
+  it. Running workers finish; the next scheduled run tries again.
+- `worker`: the worker argv, replacing Codex. `{root}` is the checkout,
+  `{report}` the report file; without `{report}` the worker's stdout is the
+  report (a fenced JSON object is accepted). The brief comes on stdin. Codex's
+  sandbox (no network, writes only to the checkout) comes from its own flags; a
+  replacement command, such as Claude Code, must enforce the same itself.
+
 - For work requiring a host, private media or measurements, add `needs:host`,
   `needs:media` or `needs:metrics` at intake. These labels restrict execution
   and never grant access. The checkout worker skips unknown needs too. If a
