@@ -1036,6 +1036,22 @@ webhook. `telegram` and `matrix` can send these notices, using their files from
 unknown or not configured is logged and skipped, and the other targets still
 run.
 
+**Telegram-only bots.** Dibs cannot automatically wake a bot without a webhook.
+The Telegram notice goes to you. A second bot cannot rely on seeing messages
+from the hub's bot. The [proxy profile](#without-tailscale) also keeps
+`/tools/*` private, so an agent key alone cannot claim or close beads through
+that proxy.
+
+For a chat-only workflow, open [ChatGPT or Claude](#chatgpt-and-claude) with an
+OAuth MCP connection to the bead's space and permission to read, claim and close
+work. Copy the bead ID from the notice into the chat and ask:
+
+> Read bead `<id>` and claim it before starting. If the claim fails, stop. Once
+> the acceptance criteria are met, close it with a summary of the result.
+
+For automatic wake-ups, use the `url` target above with a webhook receiver that
+can run [an enrolled agent](quickstart.md) with write access.
+
 Without `handoff-wake.json` the timer logs once per run and sends nothing. Check
 `journalctl --user -u beads-hub-handoff-wake`.
 
