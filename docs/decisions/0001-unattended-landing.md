@@ -12,9 +12,9 @@ Status: Accepted 2026-12-14 (owner, hub-segw.7, onemore#3210, beads-hub#61)
   presses merge.
 - A review carries over a rebase that leaves the PR's diff as reviewed. When the
   diff changes after a review, ops-sync requests another review once per head
-  only for PRs authored by the configured owner (`auto_merge_author`).
-  Other authors need the owner to request a fresh review. The required check
-  stays pending until the review arrives (hub-15tj4).
+  only for PRs authored by the configured owner (`auto_merge_author`). Other
+  authors need the owner to request a fresh review. The required check stays
+  pending until the review arrives (hub-15tj4).
 - When Codex's review of the head (or its unchanged diff) finds nothing,
   ops-sync resolves the open Codex threads raised on earlier commits: Codex did
   not raise them again. A thread raised on the reviewed commit itself stays
