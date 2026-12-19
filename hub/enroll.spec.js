@@ -9,6 +9,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   writeFile
 } from 'node:fs/promises';
@@ -164,6 +165,9 @@ if [[ -n \${EXPECTED_KEY:-} ]]; then
   [[ $header == "Authorization: Bearer $EXPECTED_KEY" && ! \${BEADS_CLOUD_TOKEN+x} ]]
 fi
 if [[ $* == *"/identity?"* ]]; then echo "\${@: -1}" >> "$HOME/probes"; fi
+# Only version 4 identity pins the installer, as on the hub.
+pin=
+if [[ $* == *"/identity?versions=4&"* && -n \${TEST_INSTALLER:-} ]]; then pin="installer=$TEST_INSTALLER "; fi
 if [[ $* == *"/conventions"* ]]; then
   printf 'This hub publishes no conventions.\\n404'
   exit
@@ -187,7 +191,7 @@ fi
 if [[ $out == */identity ]]; then
   if [[ -e $HOME/approved || -n \${EXPECTED_KEY:-} ]]; then echo 200; else echo 401; fi
 fi
-echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${TEST_SPACES:-}core=\${TEST_CORE:-1.4.0} client=\${TEST_RELEASE:-}" > "$out"
+echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${TEST_SPACES:-}core=\${TEST_CORE:-1.4.0} \${pin}client=\${TEST_RELEASE:-}" > "$out"
 `,
     { mode: 0o700 }
   );
@@ -207,7 +211,11 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     BEADS_CLIENT_NAME: 'workstation',
     // Background update checks are exercised explicitly below.
     BEADS_HUB_NO_AUTO_UPDATE: '1',
-    TEST_RELEASE: await clientRelease()
+    TEST_RELEASE: await clientRelease(),
+    // The fake /install stub's digest, as an authenticated hub pins it.
+    TEST_INSTALLER: createHash('sha256')
+      .update('echo "reinstall $*" >> "$HOME/reinstalls"\n')
+      .digest('hex')
   };
   const key = randomBytes(32).toString('hex');
   const cloud = (value = key, expected = '', name = 'cloud-default') =>
@@ -593,6 +601,34 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     (await readFile(reinstalls, 'utf8')).split('\n')[0],
     'reinstall --no-wait'
   );
+  assert.match(
+    await readFile(join(directory, 'probes'), 'utf8'),
+    new RegExp(`identity\\?versions=4&client=${release}$`, 'm')
+  );
+  // Self-update runs only the installer the authenticated hub pins
+  // (hub-8j7jw): a mismatched download or a hub naming no digest is refused
+  // and nothing runs.
+  for (const { pin, reason } of [
+    {
+      pin: 'f'.repeat(64),
+      reason:
+        /has digest [a-f0-9]{64}, but the hub pins f{64}\. Nothing was run/
+    },
+    { pin: '', reason: /names no installer digest/ }
+  ]) {
+    await rm(stamp);
+    const refused = update({ TEST_RELEASE: 'newer', TEST_INSTALLER: pin });
+    assert.equal(refused.status, 1, pin);
+    assert.match(refused.stderr, reason);
+    assert.equal(await reinstalled(), 2, 'a refused installer ran');
+  }
+  assert.deepEqual(
+    (await readdir(join(directory, '.local/share/beads-hub/client'))).filter(
+      (name) => name.startsWith('installer.')
+    ),
+    [],
+    'a refused download was left behind'
+  );
   await rm(stamp);
   const failed = update({ TEST_RELEASE: 'newer', FAIL_INSTALL: '1' });
   assert.equal(failed.status, 0);
@@ -634,7 +670,13 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   // Simulate an existing bdh-only machine downloading the real installer.
   await rm(join(bin, 'dibs'));
   await writeFile(join(directory, 'upgrade'), script);
-  const upgrade = update({ TEST_RELEASE: 'newer' }, false);
+  const upgrade = update(
+    {
+      TEST_RELEASE: 'newer',
+      TEST_INSTALLER: createHash('sha256').update(script).digest('hex')
+    },
+    false
+  );
   assert.equal(upgrade.status, 0, upgrade.stderr);
   assert.ok(existsSync(join(bin, 'dibs')));
   const localConfig = join(directory, '.config/beads-hub');
@@ -780,6 +822,22 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   assert.equal(await approve(admin), 410);
   const info = await (await identity()).text();
   assert.match(info, /^workstation\.local workspace context /);
+  // Version 4 pins the exact bytes /install serves; older versions are as before.
+  const pinned = await (
+    await fetch(gateway + '/identity?versions=4&client=x', { headers })
+  ).text();
+  assert.match(
+    pinned,
+    new RegExp(
+      ` core=1\\.4\\.0 installer=${createHash('sha256').update(script).digest('hex')} client=[a-f0-9]{64}$`
+    )
+  );
+  assert.doesNotMatch(
+    await (
+      await fetch(gateway + '/identity?versions=3&client=x', { headers })
+    ).text(),
+    /installer=/
+  );
   assert.match(info, /issues.update/);
   assert.doesNotMatch(info, /delete|sweep/);
   assert.ok(!(await readFile(file, 'utf8')).includes(token));

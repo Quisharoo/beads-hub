@@ -115,10 +115,21 @@ if sys.argv[1]:
     stamp="$BEADS_DIR/../self-update.stamp"
     if [[ ${2:-} == --if-due && -n $(find "$stamp" -mmin -60 2>/dev/null) ]]; then exit 0; fi
     touch "$stamp"
-    info=$(probe "identity?versions=2&client=$client_release") || exit 0
+    info=$(probe "identity?versions=4&client=$client_release") || exit 0
     [[ ${info##* client=} != "$client_release" ]] || exit 0
+    # Run only the installer the authenticated hub vouches for: /install comes
+    # from the public listener. A hub that names no digest is refused, never
+    # trusted unchecked; the installed client keeps working.
+    pin_pattern=' installer=([a-f0-9]{64}) '
+    if [[ ! " $info " =~ $pin_pattern ]]; then
+      echo "self-update: refused. The hub at $endpoint names no installer digest, so the download cannot be checked. Keeping client $client_release. Ask the owner to deploy a hub that pins its installer." >&2
+      exit 1
+    fi
+    pin=${BASH_REMATCH[1]}
     echo "$(date -u +%FT%TZ) updating client $client_release -> ${info##* client=}"
-    installer=$(hub_curl -fsS --connect-timeout 2 --max-time 20 --retry 5 --retry-delay 2 --retry-connrefused "https://${endpoint%%:*}/install") || {
+    download=$(mktemp "$BEADS_DIR/../installer.XXXXXX")
+    trap 'rm -f -- "$download"' EXIT
+    hub_curl -fsS --connect-timeout 2 --max-time 20 --retry 5 --retry-delay 2 --retry-connrefused "https://${endpoint%%:*}/install" > "$download" || {
       if [[ -n ${BEADS_HUB_PROXY:-} ]]; then
         # Never print a proxy's credentials: background updates log stderr.
         proxy=$BEADS_HUB_PROXY
@@ -131,6 +142,14 @@ if sys.argv[1]:
       fi
       exit 0
     }
+    # Hash the file, not a $(...) capture, which drops trailing newlines.
+    got=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$download")
+    if [[ $got != "$pin" ]]; then
+      echo "self-update: refused. https://${endpoint%%:*}/install has digest $got, but the hub pins $pin. Nothing was run; keeping client $client_release. A deploy in progress clears on the next check; if it persists, tell the owner." >&2
+      exit 1
+    fi
+    installer=$(cat -- "$download")
+    rm -f -- "$download"
     # Exec, so replacing this wrapper cannot disturb the running script.
     exec bash -c "$installer" install --no-wait
   fi

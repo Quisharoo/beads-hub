@@ -1,12 +1,14 @@
-# Beads Hub
+# Dibs
 
-A self-hosted Beads task board for agents.
+A shared to-do list for you and your AI agents.
 
-## Dibs gives all your AI agents one shared task list
+When one agent calls dibs, the others know it’s taken.
 
-When one agent calls dibs, the others know it's taken.
+Any agent. Your favourite apps. One list.
 
-Open source. Built on [Beads](https://github.com/gastownhall/beads). You host the list on a computer you own.
+Free, open source and self-hosted.
+
+Built on [Beads](https://github.com/gastownhall/beads).
 
 > **Status:** personal project. Built for one person's agents and shared as is. Expect rough edges, and read [what it needs](#made-for) before running your own hub.
 

@@ -12,6 +12,7 @@ import {
   conventionsRoute,
   enrollment,
   identityRoute,
+  installerPin,
   listenPrivate
 } from './enroll.js';
 import { mountHousehold } from './household.js';
@@ -63,13 +64,20 @@ async function main() {
     })
       .trim()
       .split(/\s+/)[2];
-    identityRoute(app, directory, project_id, cliSpaces);
-    conventionsRoute(app, directory);
     const config = await readFile(join(directory, 'enroll.json'), 'utf8').catch(
       (error) => {
         if (error.code !== 'ENOENT') throw error;
       }
     );
+    // Pin the installer the enrollment listener serves, for self-update.
+    identityRoute(
+      app,
+      directory,
+      project_id,
+      cliSpaces,
+      config === undefined ? undefined : installerPin(JSON.parse(config))
+    );
+    conventionsRoute(app, directory);
     if (config !== undefined) {
       const settings = JSON.parse(config);
       const listener = enrollment(
