@@ -806,3 +806,79 @@ with patch.dict(os.environ, BEADS_ACTOR="second"), \\
     assert bd.call_count == 4
 `);
 });
+
+test('groom bounds a mixed backlog and verifies exact results on resume', () => {
+  python(String.raw`
+from subprocess import CompletedProcess
+from unittest.mock import patch
+import io
+from contextlib import redirect_stdout, redirect_stderr
+
+rows = {f"demo-{i}": dict(id=f"demo-{i}", status="open", revision="10", priority=2,
+                         notes="source: https://example.org/item", labels=["repo:demo"])
+        for i in range(134)}
+plan = [dict(before=row.copy(), changes=dict(priority=3, append_notes="triaged"))
+        for row in rows.values()]
+plan[1]["changes"]["labels"] = ["repo:demo", "dispatch"]
+plan[2]["changes"]["parent"] = "demo-99"
+rows["demo-3"].update(revision="11", priority=1)
+rows["demo-4"].update(assignee="someone")
+writes = []
+reads = []
+def run(args, **kwargs):
+    binary, op, bead, *flags = args
+    row = rows[bead]
+    if op == "show":
+        reads.append(bead)
+        return CompletedProcess(args, 0, json.dumps([row]), "")
+    assert flags == ["--if-revision", "10", "--priority=3", "--append-notes=triaged", "--json"]
+    writes.append(bead)
+    if bead == "demo-5":
+        row.update(assignee="other", status="in_progress", revision="11")
+        return CompletedProcess(args, 13, "", "stale")
+    row.update(priority=3, revision="11")
+    if bead != "demo-6":
+        row["notes"] += "\ntriaged"
+    return CompletedProcess(args, 0, "", "")
+
+def window(offset, expected, *args):
+    out = io.StringIO()
+    with patch("pathlib.Path.read_text", return_value=json.dumps(plan)), patch("subprocess.run", side_effect=run), redirect_stdout(out), redirect_stderr(io.StringIO()):
+        assert m["groom"]("bd", ["plan", "--offset", str(offset), *args]) == expected
+    return [json.loads(line)["state"] for line in out.getvalue().splitlines()]
+
+assert window(0, 1)[0] == "ready" and not writes and len(reads) == 10
+states = window(0, 1, "--apply")
+assert states[:7] == ["verified", "unguarded", "unguarded", "conflict", "claimed", "claimed", "conflict"], states
+assert writes == ["demo-0", "demo-5", "demo-6", "demo-7", "demo-8", "demo-9"]
+assert window(0, 1, "--apply")[6] == "conflict" and len(writes) == 6
+for offset in range(10, 134, 10):
+    assert window(offset, 0, "--apply") == ["verified"] * min(10, 134-offset)
+assert len(writes) == 130
+plan.append(plan[0])
+assert window(0, 2, "--apply") == [] and len(writes) == 130
+`);
+});
+
+test('groom stops on throttling and reads back an ambiguous write before retry', () => {
+  python(`
+from subprocess import CompletedProcess
+from unittest.mock import patch
+before = dict(id="demo-1", status="open", revision="1", priority=2)
+item = m["groom_item"]
+for error, seconds in [("429 Retry-After: 75", 75), ("rate limit", 60)]:
+    with patch("time.sleep") as sleep, patch("subprocess.run", side_effect=[
+        CompletedProcess([], 0, json.dumps([before]), ""),
+        CompletedProcess([], 1, "", error),
+        CompletedProcess([], 0, json.dumps([dict(before, priority=1, revision="2")]), "")
+    ]) as run:
+        try:
+            item("bd", before, {"priority": 1}, True)
+            assert False
+        except ValueError as exc:
+            assert "rate limited" in str(exc)
+        sleep.assert_called_once_with(seconds)
+        assert item("bd", before, {"priority": 1}, True) == "verified"
+        assert run.call_count == 3
+`);
+});

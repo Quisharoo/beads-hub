@@ -98,6 +98,40 @@ claims and JSON output use the native CLI.
 Your hub may refuse a new issue without a done-when. Pass
 `--acceptance "<done when>"` on every `dibs create`; the refusal names the fix.
 
+## Groom a shared backlog
+
+Start with full snapshots of open, unassigned issues. Keep the plan private and
+reuse the same file when resuming. For example, to propose a priority change and
+add a source link to the existing notes, run
+
+```sh
+dibs show demo-123 demo-456 --json |
+  jq 'map({before: ., changes: {priority: 3, append_notes: "See https://example.org/review"}})' > plan.json
+dibs groom plan.json
+dibs groom plan.json --apply
+```
+
+Each entry needs a unique full ID in its original `before` snapshot. Edit only
+`changes`. Preview is read-only. Each invocation covers at most ten entries from
+a zero-based `--offset` and prints the next offset if needed. Review each window
+before continuing. Other clients share the rate budget. On a rate limit the
+command waits for the reported Retry-After seconds (default 60) and stops.
+Repeat the same window after an interruption.
+
+Each `ready` item gets one native revision-guarded update on apply. Items commit
+independently. A fresh read must match the planned priority, full notes, parent,
+labels, description, external reference and dependency links to report
+`verified`, including on resume. A changed revision with a different result is a
+`conflict`. Review it against a fresh snapshot. Leave `claimed` work to its
+holder.
+
+You can include a desired `parent` (empty string to detach) or `labels` (the
+full array) for comparison. If either still needs changing, the whole item is
+`unguarded` and stays untouched. Stock field guards cannot protect these
+operations. Review those changes separately. Exit 1 means some items need
+attention. Exit 2 means the command stopped, for example on a rejected write or
+unreadable plan.
+
 ## Private network install
 
 Set `BEADS_HUB_SSH_TARGET` and `BEADS_HUB_HOST`, then run
