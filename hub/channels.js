@@ -34,6 +34,40 @@ export const decisionChannels = {
   }
 };
 
+/** The files each channel reads from the hub configuration directory. */
+export const channelFiles = {
+  github: ['inbox-app.env', 'inbox-app.pem'],
+  telegram: ['telegram.env'],
+  matrix: ['matrix.env']
+};
+
+/**
+ * One line saying how to set up a decision channel, naming any channel whose
+ * file is present but that channels.json does not list.
+ *
+ * @param {string} directory
+ */
+export async function missingChannelsMessage(directory) {
+  const present = [];
+  for (const [name, files] of Object.entries(channelFiles))
+    if (
+      name !== 'github' &&
+      (await readFile(join(directory, files[0])).then(
+        () => true,
+        () => false
+      ))
+    )
+      present.push(`${files[0]} is present, so list "${name}"`);
+  const options = Object.entries(channelFiles)
+    .map(([name, files]) => `${name} (${files.join(', ')})`)
+    .join(', ');
+  return (
+    `No decision channel is set up in ${directory}. Write channels.json ` +
+    `({"decisions": [...]}) naming one of ${options}; without it only github is tried.` +
+    (present.length ? ` ${present.join('; ')}.` : '')
+  );
+}
+
 const file = z.strictObject({
   decisions: z
     .array(z.string().regex(/^[a-z][a-z0-9-]*$/))
