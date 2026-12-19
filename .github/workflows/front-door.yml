@@ -1,0 +1,51 @@
+name: Front door
+
+# The proxy front door end to end on a fresh runner with no Tailscale: Caddy
+# with its internal CA, a real deploy, owner-key sign-in, approval and a human
+# gate (decision 0007, hub-a9xbb). Not a required check.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * 3'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/front-door.yml
+      - scripts/e2e/**
+      - scripts/install.sh
+      - scripts/refresh-installer.js
+      - hub/deploy.sh
+      - hub/enroll.js
+      - hub/http.js
+      - hub/prepare-core.sh
+      - hub/units/**
+      - docs/core-setup.md
+      - docs/beads-hub.md
+      - docs/client.md
+
+permissions:
+  contents: read
+
+jobs:
+  proxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # deploy.sh checks the release is an ancestor of main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+      - name: Use Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: hub/prepare-core.sh
+      - name: Proxy front door end to end
+        run: scripts/e2e/proxy-front-door.sh

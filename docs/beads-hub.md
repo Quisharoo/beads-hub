@@ -528,9 +528,18 @@ instead of a Tailscale login.
    passkeys needs the `/admin/login/*` and `/admin/passkey*` paths added to its
    Caddy matcher.
 
-With a private CA instead of ACME (Caddy's `tls internal`, step-ca, a `.lan`
-name), give each client the root certificate and its SHA-256 out of band; see
-[Private CA](client.md#private-ca). With `tls internal` the root is
+With a private CA instead of ACME (Caddy's internal CA, step-ca, a `.lan` name),
+give each client the root certificate and its SHA-256 out of band; see
+[Private CA](client.md#private-ca). For Caddy's internal CA, put this global
+options block first in the Caddyfile above:
+
+```caddyfile
+{
+  local_certs
+}
+```
+
+The root is then
 `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt` for the apt
 package; get its pin with `sha256sum` on the hub host. Clients never need the CA
 in the system store.
