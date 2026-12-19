@@ -201,7 +201,14 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   const env = {
     ASSETS: assets,
     HOME: directory,
-    PATH: bin + ':' + process.env.PATH,
+    // A host with Dibs installed has its own dibs on PATH, which the installer
+    // rightly refuses to replace. Keep the host's tools but not its dibs.
+    PATH: [
+      bin,
+      ...(process.env.PATH ?? '')
+        .split(':')
+        .filter((dir) => dir && !existsSync(join(dir, 'dibs')))
+    ].join(':'),
     // IPv6, so the saved default must round-trip shell quoting (hub-18hr0).
     BEADS_HUB_PROXY: 'http://[::1]:8080',
     TEST_PROXY: 'http://[::1]:8080',
