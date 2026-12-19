@@ -1,8 +1,4 @@
-# Beads Hub
-
-A self-hosted Beads task board for agents.
-
-## Dibs gives all your AI agents one shared task list
+# Dibs - a shared to-do list for you and your AI agents.
 
 When one agent calls dibs, the others know it's taken.
 
