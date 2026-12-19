@@ -12,76 +12,20 @@ dolt_port=28130 core_port=28131 gateway_port=28132
 # Core refuses workspaces under macOS /private/var/folders.
 work=$(mktemp -d "$HOME/beads-contract.XXXXXXXX")
 pids=()
+# shellcheck source=stack.sh
+source "$here/stack.sh"
 cleanup() {
   local status=$?
-  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
-  # Servers bd started are grandchildren that \`wait\` misses; stop anything
-  # still running from the workspace before removing it. The verdict is the
-  # checks' status, never the cleanup's (a write race failed a green run).
-  pkill -f -- "$work" 2>/dev/null || true
-  wait 2>/dev/null || true
+  # The verdict is the checks' status, never the cleanup's (a write race
+  # failed a green run).
+  stack_stop "$work"
   for _ in 1 2 3 4 5; do rm -rf -- "$work" 2>/dev/null && break; sleep 1; done
   exit "$status"
 }
 trap cleanup EXIT
-wait_port() {
-  for _ in {1..60}; do
-    if (echo > "/dev/tcp/127.0.0.1/$1") 2>/dev/null; then return 0; fi
-    sleep 0.5
-  done
-  echo "port $1 never opened; logs in $work" >&2
-  tail -20 "$work"/*.log >&2 || true
-  return 1
-}
-
-# Dolt, then a workspace on it, as deploy.sh does.
-export DOLT_ROOT_PATH=$work/dolt-config
-mkdir -p "$work/dolt" "$work/workspace" "$work/config" "$DOLT_ROOT_PATH"
-"$dolt_bin" config --global --add user.name 'Contract Test' >/dev/null
-"$dolt_bin" config --global --add user.email 'contract@localhost' >/dev/null
-"$dolt_bin" config --global --add versioncheck.disabled true >/dev/null
-(cd "$work/dolt" && exec "$dolt_bin" sql-server -H 127.0.0.1 -P "$dolt_port") > "$work/dolt.log" 2>&1 &
-pids+=($!)
-wait_port "$dolt_port"
-(
-  cd "$work/workspace"
-  git init -q
-  "$core_bin" init --server --external --server-port "$dolt_port" --skip-hooks \
-    --skip-agents --prefix ct --database beads_ct >/dev/null
-)
-project=$(jq -r .project_id "$work/workspace/.beads/metadata.json")
-
-# Core, with one gateway token.
-core_token=$(openssl rand -hex 32)
-printf '%s\n' "$core_token" > "$work/config/core-tokens"
-printf '%s' "$core_token" > "$work/config/gateway-token"
-(cd "$work/workspace" && exec "$core_bin" serve --addr "127.0.0.1:$core_port" \
-  --auth-token-file "$work/config/core-tokens") > "$work/core.log" 2>&1 &
-pids+=($!)
-wait_port "$core_port"
-
-# Gateway, with one machine credential granted every CLI route, and the
-# acceptance and project policies on.
-machine=$(openssl rand -hex 32)
-digest=$(printf '%s' "$machine" | openssl dgst -sha256 -r | cut -d' ' -f1)
-tools=$(node --input-type=module -e "
-  import { cliTools } from '$here/../../hub/cli.js';
-  console.log(JSON.stringify(cliTools));
-")
-jq -n --arg sha "$digest" --argjson tools "$tools" \
-  '{ct: {sha256: $sha, tools: $tools}}' > "$work/config/cli.json"
-printf '{"require_acceptance": true, "projects": ["repo:*", "personal"]}\n' > "$work/config/policy.json"
-node "$here/gateway.js" "$work/config" "$project" "$gateway_port" \
-  "http://127.0.0.1:$core_port" > "$work/gateway.log" 2>&1 &
-pids+=($!)
-wait_port "$gateway_port"
+stack_start "$work" "$core_bin" "$dolt_bin" "$dolt_port" "$core_port" "$gateway_port"
 
 # The native client, as bdh configures it, holding a session lease.
-mkdir -p "$work/client/.beads"
-chmod 700 "$work/client/.beads"
-printf '{"database":"beads.db","backend":"http"}\n' > "$work/client/.beads/metadata.json"
-jq -n --arg url "http://127.0.0.1:$gateway_port" --arg project "$project" \
-  '{url: $url, expect_project_id: $project, api: "v0"}' > "$work/client/.beads/http_target.json"
 session=$(openssl rand -hex 32)
 # bdh names the actor as the gateway names the lease holder: machine/agent/hash.
 actor=ct/claude/$(printf '%s' "$session" | openssl dgst -sha256 -r | cut -c1-12)
@@ -91,7 +35,6 @@ bd() {
     BEADS_HTTP_TOKEN=$lease \
     "$client_bin" "$@"
 }
-printf '%s' "$machine" > "$work/client/token"
 bdh_session() {
   local caller=$1 session_enabled=1
   shift

@@ -10,3 +10,6 @@ tsconfig.tsbuildinfo
 
 # Local issue data
 .beads/
+
+# npm run dev data
+/.dev/
