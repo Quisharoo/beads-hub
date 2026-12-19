@@ -47,7 +47,6 @@ hook_path=.claude/hooks/beads-cloud.py
 # auto-merge, so a client change never waits on a hand-made companion PR.
 land_hook() {
   local consumer=$1 branch="beads-hub/cloud-hook-${sha:0:12}" base old url number
-  [[ $("$gh" pr list -R "$consumer" --head "$branch" --state all --json number -q length) == 0 ]] || return 0
   local expected open head blob
   expected=$(git hash-object --no-filters "$verify/expected-hook") || return 1
   base=$("$gh" api "repos/$consumer/git/ref/heads/main" -q .object.sha) || return 1
@@ -65,8 +64,22 @@ land_hook() {
   while read -r number head; do
     [[ -n $number ]] || continue
     blob=$("$gh" api "repos/$consumer/contents/$hook_path?ref=$head" -q .sha) || return 1
-    [[ $blob != "$expected" ]] || return 0
+    [[ $blob == "$expected" ]] || continue
+    # GitHub can leave auto-merge armed indefinitely. Recheck the exact
+    # hook-only head and let branch protection enforce the merge as usual.
+    echo "Waiting for cloud hook PR $consumer#$number."
+    local pr
+    pr=$("$gh" pr view "$number" -R "$consumer" \
+      --json headRefOid,baseRefName,isDraft,mergeStateStatus,changedFiles,files) || return 1
+    jq -e --arg head "$head" --arg path "$hook_path" '
+      .headRefOid == $head and .baseRefName == "main" and .isDraft == false
+      and .mergeStateStatus == "CLEAN" and .changedFiles == 1 and .files[0].path == $path
+    ' <<< "$pr" >/dev/null || return 0
+    "$gh" pr checks "$number" -R "$consumer" --required || return 0
+    "$gh" pr merge "$number" -R "$consumer" --squash --match-head-commit "$head" || return 1
+    return 0
   done <<< "$open"
+  [[ $("$gh" pr list -R "$consumer" --head "$branch" --state all --json number -q length) == 0 ]] || return 0
   "$gh" api -X POST "repos/$consumer/git/refs" -f "ref=refs/heads/$branch" -f "sha=$base" >/dev/null || return 1
   "$gh" api -X PUT "repos/$consumer/contents/$hook_path" -f "branch=$branch" ${old:+-f "sha=$old"} \
     -f "message=chore(beads): refresh cloud hook for beads-hub ${sha:0:12}" \
@@ -169,7 +182,7 @@ case $status in
   75)
     if [[ -s $verify/stale-hooks && -s $verify/expected-hook ]]; then
       while IFS= read -r consumer; do
-        land_hook "$consumer" || echo "Could not open the hook PR in $consumer; the next run retries."
+        land_hook "$consumer" || echo "Could not reconcile the hook PR in $consumer; the next run retries."
       done < "$verify/stale-hooks"
     fi
     # Braces, so 2>/dev/null also covers the redirect when no marker exists yet.
