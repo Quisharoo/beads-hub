@@ -45,7 +45,30 @@ test('every required field is named, even with optional acceptance policy off', 
     reject({ ...decision, authority: 'sequencing' }),
     /Decide ordering.*task/
   );
-  assert.match(reject({ ...decision, question: 'Read hub-abc?' }), /question/);
+  assert.match(
+    reject({ ...decision, question: 'Read hub-a1b?' }),
+    /question .*found hub-a1b/
+  );
+  assert.match(
+    reject({ ...decision, question: 'Read hub-segw.29?' }),
+    /found hub-segw\.29/
+  );
+  assert.match(
+    reject({ ...decision, question: 'Read https://x.test/a?' }),
+    /found https:\/\/x\.test\/a/
+  );
+  assert.match(
+    reject({ ...decision, question: 'Read it. Then go?' }),
+    /found a second sentence/
+  );
+  // hub-eppjh: an ordinary hyphenated word is not a bead ID.
+  assert.equal(
+    parseGate(
+      'Ad-hoc gate blocking hub-x\n\nReason: ' +
+        JSON.stringify({ ...decision, question: 'Give hel a hub-only bot?' })
+    ).error,
+    undefined
+  );
   assert.match(
     reject({
       ...decision,
