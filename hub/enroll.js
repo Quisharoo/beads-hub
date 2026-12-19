@@ -53,16 +53,22 @@ const hostName = z.string().regex(/^[a-z0-9][a-z0-9.-]+$/);
  * against its SHA-256 digest, so any TLS reverse proxy can front the page
  * (decision 0007). It never reads the Tailscale header.
  */
+// `private_ca` says the hub's certificate comes from a private CA, so /join
+// leads with the pinned-CA install block. The hub never serves the CA itself:
+// clients get it and its pin out of band (decision 0007).
+const privateCa = z.boolean().optional();
 const settings = z.union([
   z.object({
     host: hostName,
     owner: z.string().min(1),
-    approval: z.literal('tailscale').optional()
+    approval: z.literal('tailscale').optional(),
+    private_ca: privateCa
   }),
   z.object({
     host: hostName,
     approval: z.literal('owner-key'),
-    owner_key_sha256: z.string().regex(/^[a-f0-9]{64}$/)
+    owner_key_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    private_ca: privateCa
   })
 ]);
 /**
@@ -219,7 +225,7 @@ export function conventionsRoute(app, directory) {
       if (error.code !== 'ENOENT') throw error;
     });
     if (text === undefined)
-      return res.status(404).type('text').send(NO_CONVENTIONS);
+      return res.type('text/markdown').send(await defaultConventions());
     return res.type('text/markdown').send(text);
   });
 }
@@ -227,18 +233,60 @@ export function conventionsRoute(app, directory) {
 export const NO_CONVENTIONS =
   'This hub publishes no conventions. Ask the owner to add conventions.md to the hub config directory.\n';
 
+const GATE_SECTION = '## Needing the owner';
+
+/**
+ * What a hub without conventions.md serves: the notice, then how to raise a
+ * human gate, taken from conventions.md.example so the syntax has one source.
+ */
+export async function defaultConventions() {
+  const example = await readFile(
+    new URL('conventions.md.example', import.meta.url),
+    'utf8'
+  );
+  const start = example.indexOf(GATE_SECTION);
+  if (start < 0)
+    throw new Error(
+      `conventions.md.example lost its "${GATE_SECTION}" section, which hubs without conventions.md serve. Restore it.`
+    );
+  const end = example.indexOf('\n## ', start + GATE_SECTION.length);
+  return (
+    NO_CONVENTIONS +
+    '\nEvery create needs `--acceptance "<done when>"`.\n\n' +
+    example.slice(start, end < 0 ? undefined : end + 1)
+  );
+}
+
+const PUBLIC_INSTALL =
+  /```sh\nexport BEADS_HUB_HOST=hub\.example\.test\n[\s\S]*?```\n/;
+const CA_INSTALL =
+  /```sh\nexport BEADS_HUB_HOST=hub\.example\.lan\n[\s\S]*?```\n/;
+export const PRIVATE_CA_NOTE =
+  'This hub uses a private certificate authority. Get its CA file and SHA-256 from the owner through a channel you already trust, never from the hub, and set `BEADS_HUB_CA` and `BEADS_HUB_CA_SHA256` in the block below. See [Private CA](#private-ca).\n\n';
+
 /**
  * The client guide with this hub's DNS name filled in, so the owner can hand
- * out one link instead of a name, a guide and a convention list.
+ * out one link instead of a name, a guide and a convention list. A private-CA
+ * hub leads with the pinned-CA install block instead of the public one.
  *
  * @param {string} host
+ * @param {boolean} [privateCa]
  */
-export async function renderJoin(host) {
+export async function renderJoin(host, privateCa = false) {
   const guide = await readFile(
     new URL('../docs/client.md', import.meta.url),
     'utf8'
   );
-  return guide.replaceAll('hub.example.test', host);
+  if (!privateCa) return guide.replaceAll('hub.example.test', host);
+  const ca = guide.match(CA_INSTALL);
+  if (!ca || !PUBLIC_INSTALL.test(guide))
+    throw new Error(
+      'docs/client.md lost its public or Private CA install block, which /join needs for a private-CA hub. Restore both.'
+    );
+  return guide
+    .replace(PUBLIC_INSTALL, () => PRIVATE_CA_NOTE + ca[0])
+    .replaceAll('hub.example.test', host)
+    .replaceAll('hub.example.lan', host);
 }
 
 /**
@@ -476,7 +524,9 @@ export function enrollment(
   mountCli(app, directory, project);
   for (const space of custom) mountSpaceCli(app, directory, space);
   app.get('/join', async (req, res) => {
-    res.type('text/markdown').send(await renderJoin(host));
+    res
+      .type('text/markdown')
+      .send(await renderJoin(host, parsed.private_ca === true));
   });
   app.get(['/install', '/install/v2'], async (req, res) => {
     res

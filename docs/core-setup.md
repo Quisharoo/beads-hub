@@ -194,6 +194,10 @@ problem with its fix before it changes anything.
    printf '{ "host": "hub.example.test", "approval": "owner-key", "owner_key_sha256": "%s" }\n' "$digest" > enroll.json
    ```
 
+   With a private CA (Caddy's `local_certs`, step-ca), add `"private_ca": true`
+   to either form so `/join` shows the pinned-CA install block. Give clients the
+   CA file and its SHA-256 yourself; the hub never serves them.
+
    Then, for both:
 
    ```sh
@@ -241,13 +245,24 @@ problem with its fix before it changes anything.
    **Tailscale**, on a Tailscale device signed in as the `owner` in
    `enroll.json`; with a **proxy**, in any browser, signing in with your owner
    key. Match the 12-character code within ten minutes and approve the work
-   scopes. Run the same block again.
+   scopes. Run the same block again. On a private CA, use the
+   [Private CA](client.md#private-ca) block with `BEADS_HUB_CA` and
+   `BEADS_HUB_CA_SHA256` instead.
+
+   Then enroll the hub host itself the same way, as the hub user. Decision
+   answers from GitHub, Telegram or Matrix are applied through the hub host's
+   own `bdh`; without it they never close the gate
+   ([why](beads-hub.md#enroll-the-hub-hosts-own-bdh)). Approve it with write
+   access and check `bdh health` there too.
 
 8. **Check it.** On the client, run `bdh health`. Look for `connected=true` and
    `read=ok`. Then run `bdh setup` in a project, create a task with
    `bdh create --silent "<title>" --acceptance "<done when>"`, and close it with
    `bdh close <id> --reason "<outcome>"`. Add `{"require_acceptance": true}` to
-   `policy.json` if you want the hub to insist on that.
+   `policy.json` if you want the hub to insist on that. `bdh conventions` shows
+   agents how to raise a human gate; copy
+   [conventions.md.example](../hub/conventions.md.example) to `conventions.md`
+   to add your own labels and priorities.
 
 On a machine you can reach over SSH, `scripts/connect-machine.sh <name>` is an
 alternative to step 7. See
@@ -269,6 +284,7 @@ belong to features you can leave unconfigured.
 | `github.com/web-flow.gpg`                                             | Once, when you set up auto-deploy signers                                                | Imports GitHub's commit-signing key (runbook, step 3)                                               | No                                | Yes: auto-deploy is optional; name your own signers instead. Optional.                                        |
 | `api.github.com`, `github.com` (`hub/inbox-github.js`, ops-sync)      | Runtime                                                                                  | Decision inbox issues through a GitHub App; ops-sync reads PRs and CI through `gh`                  | Yes: a GitHub App, a private repo | Yes: pick another channel in `channels.json`, and leave `ops.json` absent. Optional.                          |
 | `api.telegram.org`                                                    | Runtime (`hub/inbox-telegram.js`)                                                        | Polls and posts the decision inbox through your bot                                                 | Yes: a Telegram bot token         | Yes. Optional.                                                                                                |
+| Your `MATRIX_HOMESERVER`                                              | Runtime (`hub/inbox-matrix.js`)                                                          | Posts decisions to and reads answers from your room                                                 | Yes: a Matrix account and token   | Yes. Optional.                                                                                                |
 | The HTTPS webhook URLs you list in `handoff-wake.json`                | Runtime (`hub/handoff-wake.js`)                                                          | POSTs to wake an agent when a handoff waits                                                         | Whatever that service needs       | Yes: the timer exits 0 without its config. Optional.                                                          |
 | The HTTPS URLs you list in `activity-feed.json`                       | Runtime (`hub/activity-feed.js`)                                                         | Posts bead status changes                                                                           | Whatever that service needs       | Yes: the timer exits 0 without its config. Optional.                                                          |
 | `api.github.com`, `github.com` (`hub/public.js`)                      | Runtime, only with `--enable-public`                                                     | GitHub OAuth sign-in for chat apps                                                                  | Yes: a GitHub OAuth app           | Yes: not part of the core path. Optional.                                                                     |
@@ -280,8 +296,9 @@ belong to features you can leave unconfigured.
 
 Sources: `scripts/install-binary.sh`, `hub/prepare-core.sh`, `hub/deploy.sh`,
 `hub/autodeploy.sh`, `hub/inbox-github.js`, `hub/inbox-telegram.js`,
-`hub/handoff-wake.js`, `hub/activity-feed.js`, `hub/public.js`, `ops/sync.py`,
-`hub/package-lock.json`. The two usage-metrics hostnames come from the
+`hub/inbox-matrix.js`, `hub/handoff-wake.js`, `hub/activity-feed.js`,
+`hub/public.js`, `ops/sync.py`, `hub/package-lock.json`. The two usage-metrics
+hostnames come from the
 [homelab retest](setup-friction/sovereign-homelab-retest.md), which saw them in
 the binaries and in a blocked connection, not from this repo's code. Calls made
 by your OS package manager, or by the tools you install, are out of scope.
@@ -325,7 +342,7 @@ Skip them until the core works.
 | ops-sync             | A ten-minute job that syncs PRs, CI and incidents into beads. Needs `ops.json`.                                 | [Where the watch list lives](beads-hub.md#where-the-watch-list-lives), `ops/`                                                        |
 | Auto-merge           | PRs from the owner merge themselves when checks pass. Armed by ops-sync, single author.                         | [Decision records](decisions/README.md)                                                                                              |
 | Codex review         | An automated review gate on pull requests.                                                                      | [Decision records](decisions/README.md)                                                                                              |
-| Decision inbox       | One GitHub issue per human decision, through a GitHub App and a private repo.                                   | [Human gate alerts](beads-hub.md#human-gate-alerts)                                                                                  |
+| Decision inbox       | Human decisions sent to GitHub issues, Telegram or Matrix. Needs the hub host's own `bdh` (step 7).             | [Human gate alerts](beads-hub.md#human-gate-alerts)                                                                                  |
 | Handoff wake         | The hub POSTs to an agent's HTTPS webhook when work is handed to it.                                            | [Wake an agent](beads-hub.md#wake-an-agent-for-its-handoffs)                                                                         |
 | Backup extras        | Off-host copies, the coach trace archive, host health incidents. Local backups already run in a default deploy. | [Revocation and recovery](beads-hub.md#revocation-and-recovery), [Host and backup incidents](beads-hub.md#host-and-backup-incidents) |
 | Chat apps            | ChatGPT and Claude connectors over MCP. Needs `oauth-signing-key` and callback URLs in `enroll.json`.           | [ChatGPT and Claude](beads-hub.md#chatgpt-and-claude)                                                                                |

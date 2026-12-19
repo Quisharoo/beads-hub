@@ -16,7 +16,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { NO_CONVENTIONS, clientRelease, enrollment } from './enroll.js';
+import {
+  NO_CONVENTIONS,
+  PRIVATE_CA_NOTE,
+  clientRelease,
+  enrollment
+} from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
 import { stampRelease } from './installer-fixture.js';
 
@@ -824,12 +829,27 @@ test('the hub serves its own join guide and owner conventions', async (t) => {
   assert.match(guide, /export BEADS_HUB_HOST=hub\.owner\.test/);
   assert.ok(!guide.includes('hub.example.test'));
   assert.match(guide, /bdh conventions/);
+  // A hub without a private CA serves the guide unchanged but for its name.
+  const client = await readFile(
+    new URL('../docs/client.md', import.meta.url),
+    'utf8'
+  );
+  assert.equal(guide, client.replaceAll('hub.example.test', 'hub.owner.test'));
+  assert.ok(!guide.includes(PRIVATE_CA_NOTE));
 
   const headers = { Authorization: 'Bearer ' + token };
   assert.equal((await fetch(gateway + '/conventions')).status, 401);
+  // A default hub still tells agents how to raise a gate.
   const none = await fetch(gateway + '/conventions', { headers });
-  assert.equal(none.status, 404);
-  assert.equal(await none.text(), NO_CONVENTIONS);
+  assert.equal(none.status, 200);
+  const defaults = await none.text();
+  assert.ok(defaults.startsWith(NO_CONVENTIONS));
+  assert.match(
+    defaults,
+    /bdh gate create --type=human --blocks <id> --reason '<JSON>'/
+  );
+  assert.match(defaults, /"kind":"decision"/);
+  assert.match(defaults, /"kind":"task"/);
   await copyFile(
     new URL('conventions.md.example', import.meta.url),
     join(directory, 'conventions.md')
@@ -837,4 +857,36 @@ test('the hub serves its own join guide and owner conventions', async (t) => {
   const published = await fetch(gateway + '/conventions', { headers });
   assert.equal(published.status, 200);
   assert.match(await published.text(), /^# Conventions/);
+});
+
+test('a private-CA hub leads its join guide with the pinned-CA block', async (t) => {
+  const privateApp = createGatewayApp();
+  privateApp.locals.coreVersion = '1.4.0';
+  const app = enrollment(privateApp, tmpdir(), 'workspace', {
+    host: 'hub.owner.test',
+    approval: 'owner-key',
+    owner_key_sha256: 'a'.repeat(64),
+    private_ca: true
+  });
+  const server = createGatewayServer(app).listen(0, LOOPBACK);
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert(addr && typeof addr === 'object');
+  const guide = await (
+    await fetch('http://' + LOOPBACK + ':' + addr.port + '/join')
+  ).text();
+  assert.ok(!/hub\.example\.(test|lan)/.test(guide));
+  const note = guide.indexOf(PRIVATE_CA_NOTE);
+  const first = guide.indexOf('export BEADS_HUB_HOST=hub.owner.test');
+  assert.ok(note > 0 && note < first, 'the note precedes the first block');
+  const block = guide.slice(first, guide.indexOf('```', first));
+  assert.match(block, /export BEADS_HUB_CA=/);
+  assert.match(block, /export BEADS_HUB_CA_SHA256=/);
+  assert.match(block, /curl -qfsS --cacert "\$BEADS_HUB_CA"/);
+  // The hub never hands out a CA: the guide names no certificate bytes.
+  assert.ok(!guide.includes('BEGIN CERTIFICATE'));
 });

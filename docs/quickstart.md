@@ -8,6 +8,9 @@ the agent show you what it changes before it commits to anything, and
 **You need:**
 
 - A join link from the hub's owner, in the form `https://<hub>/join`.
+- Only for a hub on a private CA: the CA file and its SHA-256, from the owner
+  through a channel you already trust. Without them the link fails with a
+  certificate error (curl exit 60).
 - An agent that can run commands on a Mac or Linux machine, such as Claude Code
   or Codex. Chat apps such as ChatGPT connect differently; see
   [ChatGPT and Claude](beads-hub.md#chatgpt-and-claude).
@@ -26,6 +29,10 @@ until the owner approves, and an interrupted install resumes where it stopped.
 Connect this machine to my Beads hub. Before each command that changes
 anything, tell me what it does and wait for my OK.
 1. Fetch <join link> and follow it. It is this hub's official guide.
+   Private CA only: first check <CA file> against <SHA-256> with sha256sum
+   (shasum -a 256 on macOS), fetch with curl --cacert <CA file>, and set
+   BEADS_HUB_CA and BEADS_HUB_CA_SHA256 in the install block. Never turn off
+   TLS checks.
 2. Run its install block (the one with --no-wait). Don't use sudo.
 3. Exit code 75 means it is waiting for approval. Stop and show me the line
    with approval_url and match_code.
@@ -34,7 +41,8 @@ anything, tell me what it does and wait for my OK.
 
 Send the approval line to the owner. They confirm the 12-character code on their
 device and approve. If you are the owner, open the link on your Tailscale
-device, check the code and approve.
+device, or sign in with your owner key on a hub without Tailscale, then check
+the code and approve.
 
 ## 2. Finish
 
@@ -128,6 +136,7 @@ folders. List what you will delete and wait for my OK first.
 | A new task is refused for missing acceptance                | Add `--acceptance "<done when>"` to `bdh create`. The refusal names the fix.                                                |
 | `bdh health` shows `wrapper=stale`                          | Run the update command it prints. Clients also update themselves hourly.                                                    |
 | `bdh health` shows a space marked `no`, such as `garden:no` | Ask the owner for access to that space.                                                                                     |
+| curl exit 60 or a certificate error                         | The hub uses a private CA. Get the CA file and its SHA-256 from the owner and use the private-CA line in step 1.            |
 | Something else                                              | Have your agent run `bdh self-check --verbose` and send the owner its findings.                                             |
 
 ## Next steps

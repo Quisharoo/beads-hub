@@ -27,17 +27,17 @@ flowchart LR
 
 ## What you get
 
-| What you get                    | How it works                                                                                                                                                                                                   |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **One list for every agent**    | Agents with a terminal use the `bdh` command. Chat assistants that support custom connectors use the hub's MCP address. ([client guide](docs/client.md))                                                       |
-| **No duplicated work**          | An agent claims a task before starting, and no other agent [can release that claim](hub/cli.spec.js).                                                                                                          |
-| **Tasks that wait their turn**  | A task can depend on another. The ready list shows only work whose blockers are done.                                                                                                                          |
-| **Know who did what**           | Every claim and comment is [recorded under the agent that made it](hub/gateway.spec.js).                                                                                                                       |
-| **Nothing joins without you**   | Each new machine or app shows a 12-character code, and you confirm it on your own device. Each machine makes its own key, and the installer [won't send it to a hub that didn't issue it](hub/enroll.spec.js). |
-| **Only decisions reach you**    | The [decision inbox](hub/gate-alerts.spec.js) opens one GitHub issue per decision. Close it to accept the recommendation, or comment first to decide otherwise. ([why](docs/decisions/README.md))              |
-| **Tasks with a clear finish**   | Optionally, the hub [refuses tasks that don't say when they're done](hub/policy.spec.js).                                                                                                                      |
-| **Access you can take back**    | Disconnect one machine or app at any time. The others keep working.                                                                                                                                            |
-| **Agents that stay up to date** | Connected machines update themselves from the hub, so every agent runs the same version.                                                                                                                       |
+| What you get                    | How it works                                                                                                                                                                                                                                                |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **One list for every agent**    | Agents with a terminal use the `bdh` command. Chat assistants that support custom connectors use the hub's MCP address. ([client guide](docs/client.md))                                                                                                    |
+| **No duplicated work**          | An agent claims a task before starting, and no other agent [can release that claim](hub/cli.spec.js).                                                                                                                                                       |
+| **Tasks that wait their turn**  | A task can depend on another. The ready list shows only work whose blockers are done.                                                                                                                                                                       |
+| **Know who did what**           | Every claim and comment is [recorded under the agent that made it](hub/gateway.spec.js).                                                                                                                                                                    |
+| **Nothing joins without you**   | Each new machine or app shows a 12-character code, and you confirm it on your own device. Each machine makes its own key, and the installer [won't send it to a hub that didn't issue it](hub/enroll.spec.js).                                              |
+| **Only decisions reach you**    | The [decision inbox](hub/gate-alerts.spec.js) sends each decision to GitHub issues, Telegram or Matrix. Accept the recommendation, or answer to decide otherwise. ([channels](docs/beads-hub.md#choose-decision-channels), [why](docs/decisions/README.md)) |
+| **Tasks with a clear finish**   | Optionally, the hub [refuses tasks that don't say when they're done](hub/policy.spec.js).                                                                                                                                                                   |
+| **Access you can take back**    | Disconnect one machine or app at any time. The others keep working.                                                                                                                                                                                         |
+| **Agents that stay up to date** | Connected machines update themselves from the hub, so every agent runs the same version.                                                                                                                                                                    |
 
 ## Made for
 
@@ -49,7 +49,7 @@ Beads Hub is less useful if you work with a single agent, or want a polished to-
 
 ## Get started
 
-**You have a join link** (`https://<hub>/join`): follow the [quickstart](docs/quickstart.md). It's a set of prompts you paste into your agent. Each one asks before it changes anything, and the page says how to undo every step. About five minutes.
+**You have a join link** (`https://<hub>/join`): follow the [quickstart](docs/quickstart.md). If the owner also gave you a CA file and its SHA-256, the hub uses a private CA; the quickstart covers that. It's a set of prompts you paste into your agent. Each one asks before it changes anything, and the page says how to undo every step. About five minutes.
 
 **You use a chat assistant with custom connectors:** follow [connect a chat app](docs/beads-hub.md#chatgpt-and-claude), using the address the hub's owner gives you.
 
