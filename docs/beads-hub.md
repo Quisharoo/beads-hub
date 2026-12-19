@@ -504,7 +504,7 @@ instead of a Tailscale login.
      reverse_proxy 127.0.0.1:18135
    }
    hub.example.test:10000 {
-     @owner path /admin /admin/login /approve/*
+     @owner path /admin /admin/login /admin/login/* /admin/passkey /admin/passkey/* /approve/*
      handle @owner {
        reverse_proxy 127.0.0.1:18133
      }
@@ -520,6 +520,14 @@ instead of a Tailscale login.
    the automation service restarts. To rotate the key, replace the digest and
    restart `beads-hub-automation.service`.
 
+6. Optional, recommended: add a passkey. Signed in with the key, open
+   **Passkeys** on `/admin` and add one on each device you approve from. The
+   sign-in page then offers **Sign in with a passkey**; the key stays as
+   recovery and is the only way to add or remove a passkey. Passkeys live in
+   `passkeys.json` (mode 0600) in the hub config directory. A hub set up before
+   passkeys needs the `/admin/login/*` and `/admin/passkey*` paths added to its
+   Caddy matcher.
+
 With a private CA instead of ACME (Caddy's `tls internal`, step-ca, a `.lan`
 name), give each client the root certificate and its SHA-256 out of band; see
 [Private CA](client.md#private-ca). With `tls internal` the root is
@@ -527,8 +535,8 @@ name), give each client the root certificate and its SHA-256 out of band; see
 package; get its pin with `sha256sum` on the hub host. Clients never need the CA
 in the system store.
 
-Not covered yet: a private CA for cloud containers and `scripts/join.sh`,
-installer and connector wording that still names Tailscale, and passkey sign-in.
+Not covered yet: a private CA for cloud containers and `scripts/join.sh`, and
+installer and connector wording that still names Tailscale.
 
 ## Conventions
 

@@ -20,6 +20,7 @@ import {
   createGatewayApp,
   createGatewayServer
 } from './http.js';
+import { passkeyScript, passkeyScriptHash, passkeys } from './passkey.js';
 import { ACTOR, workTools } from './tools.js';
 
 /** @import { Express } from 'express' */
@@ -242,93 +243,201 @@ export async function renderJoin(host) {
 
 /**
  * Owner sign-in for hubs without Tailscale. The owner types a key whose
- * SHA-256 digest is in enroll.json; the hub answers with a signed session
- * cookie. Sessions are signed with a key made at start, so a restart (and a
- * key rotation, which needs one) signs everyone out.
+ * SHA-256 digest is in enroll.json, or uses a passkey they registered while
+ * signed in with that key; the hub answers with a signed session cookie that
+ * records which one. Sessions are signed with a key made at start, so a
+ * restart (and a key rotation, which needs one) signs everyone out.
  *
- * @param {{owner_key_sha256: string}} config
+ * @param {{owner_key_sha256: string, host: string}} config
  * @param {()=>number} now
+ * @param {string} directory - Operator config directory for passkeys.json.
  */
-export function ownerKey(config, now) {
+export function ownerKey(config, now, directory) {
   const expected = Buffer.from(config.owner_key_sha256, 'hex');
+  const origin = 'https://' + config.host + ':10000';
   const secret = randomBytes(32);
+  const keys = passkeys(directory, config.host, origin, now);
   /** @type {Map<string,number[]>} */
   const failures = new Map();
-  /** @param {string} expires */
-  function sign(expires) {
-    return createHmac('sha256', secret).update(expires).digest('base64url');
+  /** @param {string} payload */
+  function sign(payload) {
+    return createHmac('sha256', secret).update(payload).digest('base64url');
   }
-  /** @param {import('express').Request} req */
+  /**
+   * The sign-in method of a valid session, or undefined.
+   *
+   * @param {import('express').Request} req
+   * @returns {'key'|'passkey'|undefined}
+   */
   function signedIn(req) {
     for (const part of (req.get('cookie') ?? '').split(';')) {
       const [name, value = ''] = part.trim().split('=');
       if (name !== SESSION) continue;
-      const [expires, mac = ''] = value.split('.');
+      const [expires, method, mac = ''] = value.split('.');
+      if (method !== 'key' && method !== 'passkey') continue;
       const given = Buffer.from(mac, 'base64url');
-      const want = Buffer.from(sign(expires), 'base64url');
+      const want = Buffer.from(sign(expires + '.' + method), 'base64url');
       if (
         /^[0-9]+$/.test(expires) &&
         Number(expires) > now() &&
         given.length === want.length &&
         timingSafeEqual(given, want)
       )
-        return true;
+        return method;
     }
-    return false;
   }
-  /** @param {string|null} next */
+  /**
+   * @param {import('express').Response} res
+   * @param {'key'|'passkey'} method
+   */
+  function startSession(res, method) {
+    const payload = String(now() + SESSION_MS) + '.' + method;
+    res.set(
+      'Set-Cookie',
+      `${SESSION}=${payload}.${sign(payload)}; Path=/; Max-Age=${SESSION_MS / 1000}; Secure; HttpOnly; SameSite=Strict`
+    );
+  }
+  /** @param {string|null|undefined} next */
   function destination(next) {
-    return next && /^\/(admin|approve\/[a-f0-9]{32})$/.test(next)
+    return next && /^\/(admin|admin\/passkey|approve\/[a-f0-9]{32})$/.test(next)
       ? next
       : '/admin';
   }
+  /** @param {import('express').Request} req */
+  function recent(req) {
+    return (failures.get(clientAddress(req)) ?? []).filter(
+      (at) => at > now() - 60000
+    );
+  }
+  /** @param {import('express').Request} req */
+  function failed(req) {
+    const list = recent(req);
+    list.push(now());
+    failures.set(clientAddress(req), list);
+    if (failures.size > 4096)
+      failures.delete(failures.keys().next().value ?? '');
+  }
+  /** @param {import('express').Response} res */
+  function json(res) {
+    try {
+      return JSON.parse(res.locals.raw_body.toString('utf8'));
+    } catch {
+      return undefined;
+    }
+  }
   /**
+   * Serves /admin/login, /admin/login/challenge and /admin/login/passkey.
+   *
    * @param {import('express').Request} req
    * @param {import('express').Response} res
-   * @param {string} origin
+   * @param {string} [step]
    */
-  function login(req, res, origin) {
-    if (req.method === 'GET') {
+  async function login(req, res, step) {
+    if (req.method === 'GET' && !step) {
       const next = destination(
         typeof req.query.next === 'string' ? req.query.next : null
       );
       return res
         .type('html')
         .send(
-          `${ownerHead}<h1>Beads Hub owner sign-in</h1><form method="post"><input type="hidden" name="next" value="${next}"><label>Owner key <input type="password" name="key" autocomplete="current-password" required></label><button>Sign in</button></form>`
+          `${ownerHead}<h1>Beads Hub owner sign-in</h1><button id="passkey" type="button" data-action="sign-in" data-next="${next}" hidden>Sign in with a passkey</button><p id="passkey-status" role="status"></p><form method="post" action="/admin/login"><input type="hidden" name="next" value="${next}"><label>Owner key <input type="password" name="key" autocomplete="current-password" required></label><button>Sign in with the owner key</button></form><script>${passkeyScript}</script>`
         );
     }
     if (req.method !== 'POST' || req.get('origin') !== origin)
       return res.sendStatus(403);
-    const source = clientAddress(req);
-    const recent = (failures.get(source) ?? []).filter(
-      (at) => at > now() - 60000
-    );
-    if (recent.length >= LOGIN_FAILURES)
+    if (step === 'challenge') return res.json(keys.loginOptions());
+    if (step && step !== 'passkey') return res.sendStatus(404);
+    if (recent(req).length >= LOGIN_FAILURES)
       return res
         .status(429)
         .set('Retry-After', '60')
-        .send('Too many wrong keys. Wait a minute.');
+        .send('Too many failed sign-ins. Wait a minute.');
+    if (step === 'passkey') {
+      let next;
+      try {
+        next = await keys.login(json(res));
+      } catch (error) {
+        failed(req);
+        return res
+          .status(403)
+          .type('text')
+          .send(
+            'Passkey refused: ' +
+              (error instanceof Error ? error.message : 'invalid request')
+          );
+      }
+      failures.delete(clientAddress(req));
+      startSession(res, 'passkey');
+      return res.json({ next: destination(next) });
+    }
     const form = new URLSearchParams(res.locals.raw_body.toString('utf8'));
     const given = createHash('sha256')
       .update(form.get('key') ?? '')
       .digest();
     if (!timingSafeEqual(given, expected)) {
-      recent.push(now());
-      failures.set(source, recent);
-      if (failures.size > 4096)
-        failures.delete(failures.keys().next().value ?? '');
+      failed(req);
       return res.status(403).send('Wrong owner key.');
     }
-    failures.delete(source);
-    const expires = String(now() + SESSION_MS);
-    res.set(
-      'Set-Cookie',
-      `${SESSION}=${expires}.${sign(expires)}; Path=/; Max-Age=${SESSION_MS / 1000}; Secure; HttpOnly; SameSite=Strict`
-    );
+    failures.delete(clientAddress(req));
+    startSession(res, 'key');
     return res.redirect(303, destination(form.get('next')));
   }
-  return { signedIn, login };
+  /**
+   * Serves /admin/passkey (list, remove), /admin/passkey/challenge and
+   * /admin/passkey/register. Adding or removing a passkey needs an owner-key
+   * session, so a stolen passkey session cannot plant a lasting credential.
+   *
+   * @param {import('express').Request} req
+   * @param {import('express').Response} res
+   * @param {string} [step]
+   */
+  async function manage(req, res, step) {
+    const method = signedIn(req);
+    if (!method) {
+      if (req.method !== 'GET') return res.sendStatus(403);
+      return res.redirect(303, '/admin/login?next=/admin/passkey');
+    }
+    if (method !== 'key')
+      return res
+        .status(403)
+        .send('Sign in with the owner key to add or remove passkeys.');
+    if (req.method === 'GET' && !step) {
+      const rows = (await keys.list())
+        .map(
+          (c) =>
+            `<li>Added ${c.created} · <code>${c.id.slice(0, 12)}</code><form method="post"><input type="hidden" name="id" value="${c.id}"><button name="action" value="revoke">Remove</button></form></li>`
+        )
+        .join('');
+      return res
+        .type('html')
+        .send(
+          `${ownerHead}<a href="/admin">Back to admin</a><h1>Passkeys</h1><p>Passkeys sign you in to this page. The owner key still works and is the only way to add or remove one.</p><ul>${rows || '<li>None registered</li>'}</ul><button id="passkey" type="button" data-action="register" hidden>Add a passkey on this device</button><p id="passkey-status" role="status"></p><script>${passkeyScript}</script>`
+        );
+    }
+    if (req.method !== 'POST' || req.get('origin') !== origin)
+      return res.sendStatus(403);
+    if (step === 'challenge') return res.json(await keys.registerOptions());
+    if (step === 'register') {
+      try {
+        await keys.register(json(res));
+      } catch (error) {
+        return res
+          .status(400)
+          .type('text')
+          .send(
+            'Passkey not added: ' +
+              (error instanceof Error ? error.message : 'invalid request')
+          );
+      }
+      return res.json({ ok: true });
+    }
+    if (step) return res.sendStatus(404);
+    const form = new URLSearchParams(res.locals.raw_body.toString('utf8'));
+    if (form.get('action') !== 'revoke') return res.sendStatus(400);
+    if (!(await keys.remove(form.get('id') ?? ''))) return res.sendStatus(410);
+    return res.redirect(303, '/admin/passkey');
+  }
+  return { signedIn, login, manage };
 }
 
 /**
@@ -359,7 +468,7 @@ export function enrollment(
   const mode = parsed.approval ?? 'tailscale';
   const origin = 'https://' + host + ':10000';
   const signIn =
-    'owner_key_sha256' in parsed ? ownerKey(parsed, now) : undefined;
+    'owner_key_sha256' in parsed ? ownerKey(parsed, now, directory) : undefined;
   const app = createGatewayApp();
   app.locals.coreVersion = privateApp.locals.coreVersion;
   identityRoute(app, directory, project, custom);
@@ -527,11 +636,13 @@ export function enrollment(
    * Headers every owner page sends.
    *
    * @param {import('express').Response} res
+   * @param {boolean} [script] - Sign-in and passkey pages run the WebAuthn
+   * script, allowed by its hash; no other owner page runs any script.
    */
-  function ownerHeaders(res) {
+  function ownerHeaders(res, script = false) {
     res.set({
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${ownerStyleHash}'; frame-ancestors 'none'; form-action 'self'`,
+      'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${ownerStyleHash}'; ${script ? `script-src 'sha256-${passkeyScriptHash}'; connect-src 'self'; ` : ''}frame-ancestors 'none'; form-action 'self'`,
       // Browsers send `Origin: null` on form posts under no-referrer, which
       // fails the origin check below. same-origin keeps the real origin.
       'Referrer-Policy': 'same-origin'
@@ -547,15 +658,24 @@ export function enrollment(
     const authority = req.headersDistinct['x-forwarded-host'];
     return authority?.length === 1 && authority[0] === host + ':10000';
   }
-  if (signIn)
-    privateApp.all('/admin/login', (req, res) => {
-      ownerHeaders(res);
-      if (!rightHost(req))
-        return res
-          .status(403)
-          .send('Wrong approval host. Open the original approval link.');
-      return signIn.login(req, res, origin);
-    });
+  if (signIn) {
+    /** @type {[string, typeof signIn.login][]} */
+    const routes = [
+      ['/admin/login', signIn.login],
+      ['/admin/login/:step', signIn.login],
+      ['/admin/passkey', signIn.manage],
+      ['/admin/passkey/:step', signIn.manage]
+    ];
+    for (const [path, handler] of routes)
+      privateApp.all(path, (req, res) => {
+        ownerHeaders(res, true);
+        if (!rightHost(req))
+          return res
+            .status(403)
+            .send('Wrong approval host. Open the original approval link.');
+        return handler(req, res, req.params.step);
+      });
+  }
   privateApp.all(['/admin', '/approve/:id'], async (req, res) => {
     if (signIn) {
       // The owner key, not the transport, proves the owner here, so the
@@ -600,7 +720,11 @@ export function enrollment(
         (req.method !== 'POST' || req.get('origin') !== origin)
       )
         return res.sendStatus(403);
-      return admin.handle(req, res);
+      return admin.handle(
+        req,
+        res,
+        signIn ? '<a href="/admin/passkey">Passkeys</a>' : ''
+      );
     }
     const id = req.params.id;
     const entry = pending.get(id);

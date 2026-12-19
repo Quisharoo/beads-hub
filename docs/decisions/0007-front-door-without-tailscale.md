@@ -32,7 +32,7 @@ approval and `BEADS_FRONT_DOOR=proxy`.
 | TLS: certificates come from Tailscale                                | Caddy ACME; custom CA option for `bdh`, the installer and `bd` | 2     |
 | `scripts/install.sh` 17, `hub/public.js` 460-462, `docs/client.md`   | Copy that names the operator's front door, not Tailscale       | later |
 | `X-Forwarded-For` trust (runbook 264) for per-network enrol limits   | Caddy replaces it for untrusted clients by default; documented | 1     |
-| Owner login is a Tailscale identity                                  | Owner key now; passkey (WebAuthn) later                        | later |
+| Owner login is a Tailscale identity                                  | Passkey (WebAuthn), owner key as recovery                      | 3     |
 
 ## Threat model for public approval
 
@@ -76,6 +76,32 @@ system trust store.
 Accepted risk: the pin only proves the file is the one the owner sent. Rotating
 the CA means sending every client the new file and pin.
 
+## Passkey sign-in (slice 3)
+
+The owner key is a shared, phishable secret. Owner-key hubs now also accept a
+passkey on `/admin/login`.
+
+- Registering a passkey needs a session started with the owner key. A passkey
+  session can approve and administer, but cannot add or remove passkeys, so a
+  stolen passkey session cannot plant a lasting credential. The key stays as
+  recovery.
+- Credentials (id, public key, sign count) live in `passkeys.json`, mode 0600,
+  in the operator config directory. Nothing goes in the repository.
+- Sign-in uses a single-use, server-issued challenge that expires in two
+  minutes. The hub checks the rpIdHash against the hub host, the exact
+  `https://<host>:10000` origin, type `webauthn.get`, the user-present flag, the
+  signature over `authData || sha256(clientDataJSON)`, and that a non-zero
+  counter increases. A failed passkey counts toward the same per-address limit
+  as a wrong key. Success sets the same 12-hour cookie, which records the
+  method.
+- ES256 and Ed25519 only, decoded with a minimal CBOR reader on `node:crypto`;
+  no new runtime dependency. Attestation is `none` and not verified: the owner
+  key session is what vouches for a new passkey.
+- Accepted risk: user verification is requested, not required, so a security key
+  without a PIN signs in on touch alone. Synced passkeys report a zero counter,
+  so clone detection only works for authenticators that count.
+- Tailscale hubs are unchanged: no passkey routes, no script on owner pages.
+
 ## Rejected
 
 - Serving the CA or its pin from the hub (`/join`, `/install`): the client would
@@ -93,8 +119,8 @@ the CA means sending every client the new file and pin.
 
 ## Revisit if
 
-- Passkey sign-in lands: make it the default for `owner-key` and keep the key as
-  recovery.
+- Passkeys prove reliable on the owner's devices: consider refusing owner-key
+  sign-in except for adding a passkey.
 - A second approver is needed (hub-8of83): keys per approver, not one shared.
 - Cloud containers need a private-CA hub: the cloud hook and `scripts/join.sh`
   still use the system store.
@@ -103,3 +129,5 @@ the CA means sending every client the new file and pin.
 
 - 2026-12-18 (hub-acpi7) Private CA: a pinned, operator-supplied CA file for the
   installer, `bdh` and `bd`, scoped to hub traffic.
+- 2026-12-19 (hub-o71od) Passkey sign-in for owner-key hubs; the owner key stays
+  as recovery and is required to add or remove a passkey.
