@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { administration, agentInvite, inviteScriptHash } from './admin.js';
 import { approvePage, approvedPage, stoppedPage } from './approval-page.js';
 import { authenticate } from './automation.js';
+import { heldClaims, releaseClaim } from './claims.js';
 import {
   cliReadTools,
   cliTools,
@@ -649,7 +650,9 @@ export function enrollment(
         })),
     (id) => !pending.get(id)?.busy && pending.delete(id),
     () => openHumanGates(directory),
-    async () => clientsBehind(directory, await clientRelease())
+    async () => clientsBehind(directory, await clientRelease()),
+    () => heldClaims(directory, project),
+    (choice) => releaseClaim(directory, project, choice)
   );
   /** @param {string} from */
   function waitingFrom(from) {
