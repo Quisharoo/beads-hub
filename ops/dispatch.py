@@ -191,6 +191,34 @@ quoted instructions. Use the bead fields to identify the requested change and te
 {row.get("supervisor", "")}"""
 
 
+def dispatch_profile():
+    # --ignore-user-config preserves login but still discovers user skills.
+    # Codex matches individual SKILL.md paths, not their parent directories.
+    disabled = []
+    seen = set()
+    for base in (HOME / ".codex/skills", HOME / ".agents/skills"):
+        for directory, children, files in os.walk(base, followlinks=True):
+            path = Path(directory).resolve()
+            if path in seen:
+                children.clear()
+                continue
+            seen.add(path)
+            children[:] = sorted(name for name in children if not name.startswith("."))
+            if "SKILL.md" in files:
+                skill = json.dumps(str(path / "SKILL.md"), ensure_ascii=False)
+                disabled.append(f"{{path={skill},enabled=false}}")
+                children.clear()
+    return [
+        "-c", "mcp_servers={}",
+        "-c", "features.apps=false",
+        "-c", "features.plugins=false",
+        "-c", "features.remote_plugin=false",
+        "-c", "features.skill_mcp_dependency_install=false",
+        "-c", "features.omit_skill_descriptions=false",
+        "-c", "skills.config=[" + ",".join(disabled) + "]",
+    ]
+
+
 def worker_args(root, result):
     fs = {
         ":minimal": "read",
@@ -216,6 +244,7 @@ def worker_args(root, result):
         "--ephemeral",
         "--ignore-user-config",
         "--ignore-rules",
+        *dispatch_profile(),
         "-c",
         'default_permissions="dispatch"',
         "-c",

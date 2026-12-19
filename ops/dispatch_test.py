@@ -882,6 +882,36 @@ class WorkerCommand(unittest.TestCase):
     def test_default_is_codex(self):
         self.assertEqual(d.worker_command(Path("/r"), Path("/o"))[0][:2], ["codex", "exec"])
 
+    def test_dispatch_profile_excludes_personal_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            repo = home / "repo"
+            for base, name in [(home / ".codex", "personal"), (home / ".agents", "shared"),
+                               (repo / ".agents", "project")]:
+                skill = base / "skills" / name
+                skill.mkdir(parents=True)
+                (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: fixture\n---\nTest\n")
+            with patch.object(d, "HOME", home):
+                args, _ = d.worker_command(repo, home / "report")
+                profile = d.dispatch_profile()
+            for setting in ("mcp_servers={}", "features.apps=false", "features.plugins=false",
+                            "features.remote_plugin=false", "features.skill_mcp_dependency_install=false"):
+                self.assertIn(setting, args)
+            self.assertIn(profile[-1], args)
+            for name in ("personal", "shared"):
+                self.assertIn(f"/{name}/SKILL.md", profile[-1])
+            self.assertNotIn("/project/SKILL.md", profile[-1])
+            if sys.platform == "darwin":
+                # Render locally without starting a worker or using the operator's login.
+                preview = subprocess.run(
+                    ["codex", "debug", "prompt-input", *profile], cwd=repo, check=True,
+                    env=dict(HOME=str(home), CODEX_HOME=str(home / ".codex"), PATH=os.environ["PATH"],
+                             TMPDIR=tmp), capture_output=True, text=True, timeout=15,
+                )
+                self.assertIn("project: fixture", preview.stdout)
+                self.assertNotIn("personal/SKILL.md", preview.stdout)
+                self.assertNotIn("shared/SKILL.md", preview.stdout)
+
     def test_report_file_placeholder(self):
         report, _ = self.run_work(["sh", "-c", 'cat >/dev/null; echo \'{"action":"blocked"}\' > "$1"', "sh",
                                    "{report}"])
