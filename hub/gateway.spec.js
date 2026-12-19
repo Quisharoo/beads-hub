@@ -8,8 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { createAutomationApp } from './automation.js';
+import { assertInlineAllowed } from './csp-fixture.js';
 import { enrollment, listenPrivate } from './enroll.js';
 import { LOOPBACK, createGatewayApp, createGatewayServer } from './http.js';
+import { styleHash } from './page.js';
 import { createPublicApp } from './public.js';
 
 /**
@@ -446,6 +448,15 @@ async function authorize(with_resource = true, resource = RESOURCE, approve) {
     const early = await finish();
     assert.equal(early.status, 202);
     const waiting = await early.text();
+    // The wait page adds only the shared stylesheet's hash to its policy.
+    const [poll] = assertInlineAllowed(
+      waiting,
+      String(early.headers.get('content-security-policy'))
+    );
+    assert.equal(
+      early.headers.get('content-security-policy'),
+      `default-src 'none'; style-src 'sha256-${styleHash}'; script-src 'sha256-${poll}'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'`
+    );
     assert(
       waiting.includes(code) &&
         waiting.includes(url) &&
@@ -507,10 +518,20 @@ async function authorize(with_resource = true, resource = RESOURCE, approve) {
     return { redirect, client_id, proof };
   }
   const page = await fetch(public_base + redirect.pathname + redirect.search);
+  const consentPage = await page.text();
   assert.match(
-    await page.text(),
+    consentPage,
     resource === HOME ? /household board/ : /work board/
   );
+  // Consent adds only the stylesheet hash; form targets are unchanged.
+  const consentPolicy = String(page.headers.get('content-security-policy'));
+  assert.equal(
+    consentPolicy,
+    `default-src 'none'; style-src 'sha256-${styleHash}'; frame-ancestors 'none'; form-action 'self' https://github.com ${new URL(CALLBACK).origin}`
+  );
+  assert.equal(assertInlineAllowed(consentPage, consentPolicy).length, 0);
+  assert.match(consentPage, /name="accept" value="true">Allow</);
+  assert.match(consentPage, /name="accept" value="false">Deny</);
   const consent = await fetch(public_base + redirect.pathname, {
     method: 'POST',
     redirect: 'manual',
@@ -831,7 +852,10 @@ test('private approval binds a single-use browser proof to the selected househol
     const page = await send();
     assert(page.body.includes(code));
     assert(!page.body.includes('name="work"'));
-    assert.equal((await send('POST')).status, 200);
+    const approved = await send('POST');
+    assert.equal(approved.status, 200);
+    assert.match(approved.body, /<h1>Access approved<\/h1>/);
+    assert.match(approved.body, /Go back to the app that asked/);
     assert.equal((await send('POST')).status, 410);
   });
   const token = await exchange(flow, { resource: HOME });

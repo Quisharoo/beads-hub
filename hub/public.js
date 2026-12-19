@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { registerHousehold } from './household.js';
 import { bearerToken, clientAddress, createGatewayApp } from './http.js';
 import { serveMcp } from './mcp.js';
+import { html, layout, matchCode, styleHash } from './page.js';
 import { ACTOR, registerTools } from './tools.js';
 
 /**
@@ -400,7 +401,7 @@ export async function createPublicApp(gateway, config) {
         ? approval
           ? 'Request owner approval'
           : 'Sign in with GitHub'
-        : 'Allow this client to use Beads Hub';
+        : 'Allow';
     const action = request.path === LOGIN ? LOGIN : CONSENT;
     const callback = new URLSearchParams(query).get('redirect_uri');
     const board = names.get(
@@ -408,24 +409,31 @@ export async function createPublicApp(gateway, config) {
     );
     const consent =
       action === CONSENT && callback && allowed.has(callback)
-        ? `<p>Read and update the ${board} board through ${escapeAttribute(callback)}.</p>`
+        ? `<dl class="kv"><dt>Board</dt><dd>${html(board ?? '')}</dd><dt>Returns to</dt><dd>${html(callback)}</dd></dl><p>It can read and update the ${html(board ?? '')} board.</p>`
         : '';
     const allowedOrigins = [...allowed]
       .map((uri) => new URL(uri).origin)
       .join(' ');
     const buttons =
       action === LOGIN
-        ? `<button>${message}</button>`
-        : '<button name="accept" value="true">Allow</button><button name="accept" value="false">Deny</button>';
+        ? `<button class="go block">${message}</button>`
+        : '<button class="go block" name="accept" value="true">Allow</button><button class="textbtn" name="accept" value="false">Deny</button>';
+    const heading =
+      action === LOGIN
+        ? '<h1>Connect an app to Beads Hub</h1><p class="lede">The hub owner decides which app may use which board.</p>'
+        : '<h1>Allow this app to use Beads Hub?</h1>';
     response
       .set({
         'Cache-Control': 'no-store',
-        'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'; form-action 'self' https://github.com ${allowedOrigins}`,
+        'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${styleHash}'; frame-ancestors 'none'; form-action 'self' https://github.com ${allowedOrigins}`,
         'Referrer-Policy': 'same-origin'
       })
       .type('html')
       .send(
-        `<!doctype html><title>Beads Hub</title><h1>${message}</h1>${consent}<form method="post" action="${action}"><input type="hidden" name="oauth_query" value="${escapeAttribute(query)}">${buttons}</form>`
+        layout({
+          title: action === LOGIN ? 'Connect an app' : 'Allow access',
+          body: `${heading}${consent}<form method="post" action="${action}"><input type="hidden" name="oauth_query" value="${escapeAttribute(query)}"><div class="actions">${buttons}</div></form>`
+        })
       );
   });
 
@@ -459,7 +467,7 @@ export async function createPublicApp(gateway, config) {
         .digest('hex');
       response.set({
         'Cache-Control': 'no-store',
-        'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${scriptHash}'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'`,
+        'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${styleHash}'; script-src 'sha256-${scriptHash}'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'`,
         'Referrer-Policy': 'same-origin'
       });
       const grant = proof
@@ -472,15 +480,16 @@ export async function createPublicApp(gateway, config) {
       if ('url' in grant) {
         if (!grant.url) return response.sendStatus(429);
         const steps = approvalSteps(approval.ownerKey);
-        return response.status(proof ? 202 : 200).type('html')
-          .send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Approve ${space}</title>
-<h1>Approve ${space} on your phone</h1>
-<p>${steps.open}</p>
-<h2>Match this code <strong>${digest.slice(0, 12)}</strong></h2>
-<p>Select the matching request, check the ${space} tools and tap Approve. ${steps.here}, <a href="${grant.url}" target="_blank" rel="noreferrer">open the approval page here</a>.</p>
-<p id="status" role="status">Waiting for approval. This page checks automatically.</p>
-<form method="post" data-digest="${digest}"><input type="hidden" name="oauth_query" value="${escapeAttribute(oauth_query)}"><input type="hidden" name="proof" value="${escapeAttribute(nonce)}"><button>Check approval now</button></form>
-<script>${poll}</script>`);
+        return response
+          .status(proof ? 202 : 200)
+          .type('html')
+          .send(
+            layout({
+              title: `Approve ${space}`,
+              script: poll,
+              body: `<p class="over">Waiting for the owner</p><h1>Approve ${html(space)} access</h1>${matchCode(digest.slice(0, 12), 'The owner checks this code before approving.')}<ol class="steps"><li>${steps.open}</li><li>Select the request with this code, check the ${html(space)} tools and tap Approve. ${steps.here}, <a href="${html(grant.url)}" target="_blank" rel="noreferrer">open the approval page here</a>.</li></ol><div class="notice"><p id="status" role="status">Waiting for approval. This page checks automatically.</p></div><form method="post" data-digest="${digest}"><input type="hidden" name="oauth_query" value="${escapeAttribute(oauth_query)}"><input type="hidden" name="proof" value="${escapeAttribute(nonce)}"><div class="actions"><button class="block">Check now</button></div></form>`
+            })
+          );
       }
       return sendOAuthResponse(
         await auth.handler(

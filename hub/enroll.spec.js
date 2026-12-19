@@ -660,7 +660,10 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
           html += chunk;
         });
         res.on('end', () => {
-          assert.match(html, /1970-01-01T00:00:00.000Z from 127\.0\.0\.1/);
+          assert.match(
+            html,
+            /from 127\.0\.0\.1 · <time datetime="1970-01-01T00:00:00\.000Z">1 Jan 1970, 00:00 UTC<\/time>/
+          );
           resolve(res.headers['referrer-policy']);
         });
       }

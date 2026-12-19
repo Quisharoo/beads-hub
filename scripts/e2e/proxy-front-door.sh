@@ -270,7 +270,7 @@ while read -r tool; do
 done < <(grep -oE 'name="work" value="[^"]+"' <<< "$page" | sed -E 's/.*value="([^"]+)"/\1/')
 ((${#form[@]} > 2)) || fail 'the approval page offers no scopes'
 approved=$("${c[@]}" -f -b "$jar" "${form[@]}" "$url")
-grep -q '^Approved ' <<< "$approved" || fail "approval failed: $approved"
+grep -qF '<title>Approved ' <<< "$approved" || fail "approval failed: $approved"
 pass 'the owner approves the machine after matching its code'
 run install
 export PATH=$HOME/.local/bin:$PATH

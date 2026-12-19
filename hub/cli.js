@@ -55,6 +55,10 @@ const routes = Object.entries({
 }));
 
 export const cliTools = routes.map((route) => route.operation);
+/** Operations that only read: the GET routes. */
+export const cliReadTools = routes
+  .filter((route) => route.pattern.source.startsWith('^GET '))
+  .map((route) => route.operation);
 
 // A space grants the same tool names as its MCP and HTTP routes. Each names
 // the CLI operations a native client needs for it; any grant adds the reads

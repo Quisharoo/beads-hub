@@ -121,6 +121,8 @@ const tools = /** @type {const} */ ({
 /** @typedef {keyof typeof tools} Name */
 /** @typedef {(request:CoreRequest)=>Promise<unknown>} Call */
 export const householdTools = /** @type {Name[]} */ (Object.keys(tools));
+/** Household tools that change nothing. */
+export const householdReadTools = ['list_items', 'shopping_list'];
 
 /** @param {unknown} value */
 function digest(value) {
@@ -655,7 +657,7 @@ export function registerHousehold(
         inputSchema,
         outputSchema,
         annotations: {
-          readOnlyHint: name === 'list_items' || name === 'shopping_list',
+          readOnlyHint: householdReadTools.includes(name),
           destructiveHint: false,
           openWorldHint: false
         }

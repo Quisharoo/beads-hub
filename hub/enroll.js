@@ -9,25 +9,28 @@ import { lstat, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import {
-  administration,
-  agentInvite,
-  inviteScriptHash,
-  ownerHead,
-  ownerStyleHash
-} from './admin.js';
+import { administration, agentInvite, inviteScriptHash } from './admin.js';
+import { approvePage, approvedPage, stoppedPage } from './approval-page.js';
 import { authenticate } from './automation.js';
-import { cliTools, mountCli, mountSpaceCli, spaceScopes } from './cli.js';
+import {
+  cliReadTools,
+  cliTools,
+  mountCli,
+  mountSpaceCli,
+  spaceScopes
+} from './cli.js';
 import { clientsBehind, recordClient } from './clients.js';
 import { openHumanGates } from './gates.js';
+import { householdReadTools } from './household.js';
 import {
   bearerToken,
   clientAddress,
   createGatewayApp,
   createGatewayServer
 } from './http.js';
+import { html, layout, styleHash } from './page.js';
 import { passkeyScript, passkeyScriptHash, passkeys } from './passkey.js';
-import { ACTOR, workTools } from './tools.js';
+import { ACTOR, workReadTools, workTools } from './tools.js';
 
 /** @import { Express } from 'express' */
 
@@ -398,11 +401,13 @@ export function ownerKey(config, now, directory) {
       const next = destination(
         typeof req.query.next === 'string' ? req.query.next : null
       );
-      return res
-        .type('html')
-        .send(
-          `${ownerHead}<h1>Beads Hub owner sign-in</h1><button id="passkey" type="button" data-action="sign-in" data-next="${next}" hidden>Sign in with a passkey</button><p id="passkey-status" role="status"></p><form method="post" action="/admin/login"><input type="hidden" name="next" value="${next}"><label>Owner key <input type="password" name="key" autocomplete="current-password" required></label><button>Sign in with the owner key</button></form><script>${passkeyScript}</script>`
-        );
+      return res.type('html').send(
+        layout({
+          title: 'Sign in',
+          script: passkeyScript,
+          body: `<h1>Sign in</h1><p class="lede">Owner only. Approvals and access live here.</p><button id="passkey" class="go block" type="button" data-action="sign-in" data-next="${html(next)}" hidden>Sign in with a passkey</button><p id="passkey-status" role="status"></p><form method="post" action="/admin/login"><input type="hidden" name="next" value="${html(next)}"><label class="field">Owner key <input type="password" name="key" autocomplete="current-password" required></label><button class="block">Sign in with the owner key</button></form>`
+        })
+      );
     }
     if (req.method !== 'POST' || req.get('origin') !== origin)
       return res.sendStatus(403);
@@ -466,14 +471,17 @@ export function ownerKey(config, now, directory) {
       const rows = (await keys.list())
         .map(
           (c) =>
-            `<li>Added ${c.created} · <code>${c.id.slice(0, 12)}</code><form method="post"><input type="hidden" name="id" value="${c.id}"><button name="action" value="revoke">Remove</button></form></li>`
+            `<li><span class="dot" aria-hidden="true"></span><div class="grow"><p class="title">Added ${html(c.created)}</p><p class="meta"><code>${html(c.id.slice(0, 12))}</code></p></div><div class="side"><form method="post"><input type="hidden" name="id" value="${html(c.id)}"><button class="textbtn small" name="action" value="revoke">Remove</button></form></div></li>`
         )
         .join('');
-      return res
-        .type('html')
-        .send(
-          `${ownerHead}<a href="/admin">Back to admin</a><h1>Passkeys</h1><p>Passkeys sign you in to this page. The owner key still works and is the only way to add or remove one.</p><ul>${rows || '<li>None registered</li>'}</ul><button id="passkey" type="button" data-action="register" hidden>Add a passkey on this device</button><p id="passkey-status" role="status"></p><script>${passkeyScript}</script>`
-        );
+      return res.type('html').send(
+        layout({
+          title: 'Passkeys',
+          nav: { current: 'passkey', passkeys: true },
+          script: passkeyScript,
+          body: `<h1>Passkeys</h1><p class="lede">A passkey signs you in here. Only an owner-key sign-in can add or remove one.</p><ul class="rows">${rows || '<li class="empty">None registered</li>'}</ul><div class="actions"><button id="passkey" class="block" type="button" data-action="register" hidden>Add a passkey on this device</button></div><p id="passkey-status" role="status"></p>`
+        })
+      );
     }
     if (req.method !== 'POST' || req.get('origin') !== origin)
       return res.sendStatus(403);
@@ -580,7 +588,7 @@ export function enrollment(
         .filter(([, e]) => !e.failure && !e.busy && e.expires > now())
         .map(([id, e]) => ({
           id,
-          actor: e.actor,
+          actor: e.kind === 'oauth' ? 'App for ' + e.space : e.actor,
           kind: e.kind + (e.approved ? ' approved, awaiting exchange' : ''),
           code: e.digest.slice(0, 12)
         })),
@@ -724,7 +732,7 @@ export function enrollment(
           : '';
     res.set({
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${ownerStyleHash}'; ${scripts}frame-ancestors 'none'; form-action 'self'`,
+      'Content-Security-Policy': `default-src 'none'; style-src 'sha256-${styleHash}'; ${scripts}frame-ancestors 'none'; form-action 'self'`,
       // Browsers send `Origin: null` on form posts under no-referrer, which
       // fails the origin check below. same-origin keeps the real origin.
       'Referrer-Policy': 'same-origin'
@@ -802,15 +810,11 @@ export function enrollment(
         (req.method !== 'POST' || req.get('origin') !== origin)
       )
         return res.sendStatus(403);
-      return admin.handle(
-        req,
-        res,
-        signIn ? '<a href="/admin/passkey">Passkeys</a>' : '',
-        invite
-      );
+      return admin.handle(req, res, Boolean(signIn), invite);
     }
     const id = req.params.id;
     const entry = pending.get(id);
+    const nav = { passkeys: Boolean(signIn) };
     if (
       !entry ||
       entry.approved ||
@@ -820,8 +824,13 @@ export function enrollment(
     )
       return res
         .status(410)
+        .type('html')
         .send(
-          'Approval expired, used or replaced. Rerun the installer to check access or request a new link.'
+          stoppedPage({
+            heading: 'This link has ended',
+            text: 'It expired, was used, or a newer request replaced it. Run the install again on the machine: it prints a fresh link and code.',
+            nav
+          })
         );
     const { actor, digest } = entry;
     const cli = entry.kind === 'machine' || entry.kind === 'cloud';
@@ -830,18 +839,22 @@ export function enrollment(
       : cli
         ? { work: cliTools }
         : spaces;
-    const fields = Object.entries(choices)
-      .map(
-        ([name, tools]) =>
-          `<fieldset><legend>${name}</legend>${tools.map((tool) => `<label><input type="checkbox" name="${name}" value="${tool}" ${cli || entry.space ? 'checked' : ''}>${tool}</label> `).join('')}</fieldset>`
-      )
-      .join('');
+    const read = (/** @type {string} */ tool) =>
+      cli
+        ? cliReadTools.includes(tool)
+        : workReadTools.includes(tool) || householdReadTools.includes(tool);
     if (req.method === 'GET')
-      return res
-        .type('html')
-        .send(
-          `${ownerHead}<a href="/admin">Back to pending requests</a><h1>Connect ${actor}?</h1><p>Requested at ${new Date(entry.created).toISOString()} from ${entry.source}</p><p>Match this code to your ${entry.kind}: <strong>${digest.slice(0, 12)}</strong>. Only approve requests you initiated. Selected tools may read or change data. No delete or sweep.</p><form method="post">${fields}<button>Approve ${actor}</button></form>`
-        );
+      return res.type('html').send(
+        approvePage({
+          id,
+          entry,
+          choices,
+          checked: cli || Boolean(entry.space),
+          cli,
+          read,
+          nav
+        })
+      );
     if (req.method !== 'POST' || req.get('origin') !== origin)
       return res
         .status(403)
@@ -856,12 +869,20 @@ export function enrollment(
       ])
     );
     if (!Object.values(grants).some((tools) => tools.length))
-      return res.status(400).send('Select at least one tool.');
+      return res
+        .status(400)
+        .type('html')
+        .send(
+          stoppedPage({
+            heading: 'Nothing selected',
+            text: 'Select at least one tool.',
+            back: '/approve/' + id,
+            nav
+          })
+        );
     if (entry.space) {
       entry.approved = grants[entry.space];
-      return res.send(
-        'Approved. Return to the connector to review consent. It will update automatically.'
-      );
+      return res.type('html').send(approvedPage({ entry, grants, read, nav }));
     }
     entry.busy = true;
     try {
@@ -887,12 +908,15 @@ export function enrollment(
       entry.failure = duplicate
         ? 'Name or key already registered. Rerun with a unique BEADS_CLIENT_NAME. Existing access is unchanged.'
         : 'Could not save approval. Ask the operator to check the registry and retry installation.';
-      return res.status(duplicate ? 409 : 503).send(entry.failure);
+      return res
+        .status(duplicate ? 409 : 503)
+        .type('html')
+        .send(
+          stoppedPage({ heading: 'Not approved', text: entry.failure, nav })
+        );
     }
     pending.delete(id);
-    return res
-      .type('text')
-      .send('Approved ' + actor + '. Rerun the installer if it exited.');
+    return res.type('html').send(approvedPage({ entry, grants, read, nav }));
   });
   return Object.assign(app, { approval, admin });
 }

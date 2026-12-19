@@ -4,13 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { count, html, layout } from './page.js';
 import { ACTOR } from './tools.js';
-
-const style = `.ask{white-space:pre-wrap}body{font:1rem/1.5 system-ui;margin:auto;padding:1rem;max-width:38rem;color:#17283b;overflow-wrap:anywhere}h2{font-size:1.2rem;margin:1.6rem 0 .4rem}ul{padding:0;list-style:none}li,fieldset,details{margin:.65rem 0;padding:.8rem;border:1px solid #c9d6de;border-radius:.7rem}hr{display:none}strong{font: bold 1.2rem monospace}summary,a,label,button{cursor:pointer;display:block;padding:.65rem 0}button,input{font:inherit}button{background:#115c54;color:white;border:0;border-radius:.55rem;width:100%;margin:.4rem 0}button[value=deny],button[value=revoke]{background:#922942}input[type=checkbox]{width:1.2rem;height:1.2rem;vertical-align:middle;margin-right:.6rem}`;
-export const ownerStyleHash = createHash('sha256')
-  .update(style)
-  .digest('base64');
-export const ownerHead = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Beads Hub</title><style>${style}</style>`;
 
 /**
  * What the owner pastes to a new agent. It names only this hub's public join
@@ -46,14 +41,6 @@ export const inviteScriptHash = createHash('sha256')
 
 /** @typedef {{actor:string,label?:string,grants:Record<string,string[]>,kind:string,version:string}} Access */
 /** @typedef {{list:()=>Access[],revoke:(actor:string)=>boolean}} OAuthAdmin */
-/** @param {string} value */
-function html(value) {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
 /** @param {string} path */
 async function optional(path) {
   return readFile(path, 'utf8').catch((error) => {
@@ -115,11 +102,11 @@ export function administration(
   /**
    * @param {import('express').Request} req
    * @param {import('express').Response} res
-   * @param {string} [links] - Extra owner links under the heading.
+   * @param {boolean} [passkeys] - Show the Passkeys link (owner-key hubs).
    * @param {{text:string,note?:string}} [invite] - The agent invite, from
    * agentInvite. The page then needs inviteScriptHash in its CSP.
    */
-  async function handle(req, res, links = '', invite) {
+  async function handle(req, res, passkeys = false, invite) {
     if (req.method === 'POST') {
       const form = new URLSearchParams(res.locals.raw_body.toString('utf8'));
       const action = form.get('action');
@@ -151,55 +138,66 @@ export function administration(
       } else return res.sendStatus(400);
       return res.redirect(303, '/admin');
     }
-    const waiting = await gates().then(
+    const empty = (/** @type {string} */ text) =>
+      `<li class="empty">${text}</li>`;
+    const gateRows = await gates().then(
       (list) =>
         list
           .map(
             (g) =>
-              `<li><b>${html(g.id)}</b><p class="ask">${html(g.description ?? '')}</p><p>Answer any agent, or run <code>bdh gate resolve ${html(g.id)}</code></p></li>`
+              `<li><span class="dot wait" aria-hidden="true"></span><div class="grow"><p class="title">${html(g.id)}</p><p class="ask">${html(g.description ?? '')}</p><p class="meta">Answer any agent, or run <code>bdh gate resolve ${html(g.id)}</code></p></div></li>`
           )
-          .join('') || '<li>Nothing waiting</li>',
-      () => '<li>Could not read gates. Run <code>bdh gate list</code>.</li>'
+          .join('') || empty('Nothing waiting'),
+      () => empty('Could not read gates. Run <code>bdh gate list</code>.')
     );
     const lagging = await behind().then(
       (list) =>
         list
           .map(
             (m) =>
-              `<li><b>${html(m.actor)}</b> · ${m.seen ? 'last reported ' + html(m.seen) : 'not reported yet'}</li>`
+              `<li><span class="dot idle" aria-hidden="true"></span><div class="grow"><p class="title">${html(m.actor)}</p><p class="meta">${m.seen ? 'last reported ' + html(m.seen) : 'not reported yet'}</p></div></li>`
           )
-          .join('') || '<li>All machines current</li>',
-      () => '<li>Could not read client versions.</li>'
+          .join('') || empty('All machines current'),
+      () => empty('Could not read client versions.')
     );
-    const requests = pending()
+    const waiting = pending();
+    const requests = waiting
       .map(
         (e) =>
-          `<li><a href="/approve/${e.id}">${html(e.actor)} (${html(e.kind)}) · ${e.code}</a><form method="post"><input type="hidden" name="id" value="${e.id}"><button name="action" value="deny">Deny</button></form></li>`
+          `<li><span class="dot${e.kind.includes(' ') ? '' : ' wait'}" aria-hidden="true"></span><div class="grow"><a class="title" href="/approve/${html(e.id)}">${html(e.actor)}</a><p class="meta">${html(e.kind)} · code <code>${html(e.code)}</code></p></div><div class="side"><a class="btn go small" href="/approve/${html(e.id)}">Review</a><form method="post"><input type="hidden" name="id" value="${html(e.id)}"><button class="textbtn small" name="action" value="deny">Deny</button></form></div></li>`
       )
       .join('');
     const boards = Object.entries(spaces)
       .map(
         ([name, tools]) =>
-          `<li><b>${html(name)}</b> · ${html(tools.join(', '))}</li>`
+          `<li><div class="grow"><p class="title">${html(name)}</p><p class="meta">${html(tools.join(', '))}</p></div></li>`
       )
       .join('');
-    const rows = (await access())
+    const saved = await access();
+    const rows = saved
       .map(({ actor, kind, label, grants, version }) => {
         const scopes = Object.entries(grants)
           .filter(([, tools]) => tools.length)
-          .map(([name, tools]) => html(name + ' · ' + tools.join(', ')))
-          .join('<br>');
-        return `<details><summary>${html(actor)} (${html(label ?? kind)})</summary><p>${scopes}</p><form method="post"><input type="hidden" name="kind" value="${kind}"><input type="hidden" name="actor" value="${html(actor)}"><input type="hidden" name="version" value="${version}"><label><input type="checkbox" required name="confirm" value="yes">Remove all access for this entry</label> <button name="action" value="revoke">Revoke</button></form></details><hr>`;
+          .map(
+            ([name, tools]) =>
+              `<p class="meta"><b>${html(name)}</b> · ${count(tools.length, 'tool')}: ${html(tools.join(', '))}</p>`
+          )
+          .join('');
+        const total = Object.values(grants).flat().length;
+        return `<details class="row"><summary><span class="t"><span class="dot" aria-hidden="true"></span>${html(actor)}</span><span class="s">${html(label ?? kind)} · ${count(total, 'tool')}</span><span class="more" aria-hidden="true">•••</span></summary><div class="body">${scopes}<form method="post"><input type="hidden" name="kind" value="${html(kind)}"><input type="hidden" name="actor" value="${html(actor)}"><input type="hidden" name="version" value="${html(version)}"><label class="confirm"><input type="checkbox" required name="confirm" value="yes">Remove all access for ${html(actor)}</label><button class="textbtn small" name="action" value="revoke">Revoke access</button></form></div></details>`;
       })
       .join('');
     const inviting = invite
-      ? `<h2>Invite an agent</h2><p>Paste this to a new agent. It holds no key or token: you still match its code and approve it here.${invite.note ? ' ' + html(invite.note) : ''}</p><p class="ask" id="invite">${html(invite.text)}</p><button id="invite-copy" type="button">Copy invite for an agent</button><p id="invite-status" role="status"></p><script>${inviteScript}</script>`
+      ? `<details class="card"${waiting.length ? '' : ' open'}><summary><h2>Invite an agent</h2></summary><p>Paste this to a new agent. It holds no key or token: you still match its code and approve it here.${invite.note ? ' ' + html(invite.note) : ''}</p><p class="ask" id="invite">${html(invite.text)}</p><button id="invite-copy" type="button">Copy invite for an agent</button><p id="invite-status" role="status"></p></details>`
       : '';
-    return res
-      .type('html')
-      .send(
-        `${ownerHead}<h1>Beads Hub</h1>${links}${inviting}<h2>Waiting on you</h2><ul>${waiting}</ul><h2>Machines behind</h2><p>Each updates itself at its next bdh command.</p><ul>${lagging}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}`
-      );
+    return res.type('html').send(
+      layout({
+        title: 'Requests',
+        nav: { current: 'admin', passkeys },
+        script: invite ? inviteScript : undefined,
+        body: `<h1>Requests</h1><h2>Waiting to connect <span class="pill gray">${waiting.length}</span></h2><p class="meta">Check the code on the requesting device before you approve.</p><ul class="rows">${requests || empty('None pending')}</ul><p><a class="back" href="/admin">Refresh</a></p>${inviting}<h2>Needs your answer</h2><ul class="rows">${gateRows}</ul><h2>Machines behind</h2><p class="meta">Each updates itself at its next bdh command.</p><ul class="rows">${lagging}</ul><h2>Spaces</h2><ul class="rows">${boards || empty('None')}</ul><h2>Saved access <span class="pill gray">${saved.length}</span></h2><p class="meta">A space also limits which tools a grant can use.</p><div class="rows">${rows || '<p class="meta">None</p>'}</div>`
+      })
+    );
   }
   return {
     handle,
