@@ -28,8 +28,10 @@ SCRATCH = ".build"
 
 
 def changes(root, *flags):
-    """git status of the checkout, without the worker's scratch."""
-    return call("git", "status", "--porcelain", *flags, "--", ".", ":(exclude)" + SCRATCH, cwd=root)
+    """git status of the checkout, without the worker's scratch or the
+    dependencies the supervisor installed (install_dependencies)."""
+    return call("git", "status", "--porcelain", *flags, "--", ".", ":(exclude)" + SCRATCH,
+                ":(exclude,glob)**/node_modules/**", ":(exclude,glob)node_modules/**", cwd=root)
 
 
 def call(*args, cwd=None):
@@ -199,6 +201,29 @@ def worker_args(root, result):
         str(result),
         "-",
     ]
+
+
+def install_dependencies(root, log):
+    """The worker has no network, so npm ci inside it fails ENOTCACHED and its
+    checks never run (hub-ew0ox). Install each committed lockfile here first.
+
+    This runs outside the sandbox with the operator's credentials, and npm can
+    run code from project config (.npmrc's git) even with --ignore-scripts. So
+    the caller installs only for a checkout of reviewed main, never a PR head.
+    A failure is logged; the worker reports it."""
+    try:
+        locks = call("git", "ls-files", "--", "package-lock.json", "*/package-lock.json", cwd=root)
+    except (subprocess.CalledProcessError, OSError):
+        return
+    for lock in sorted(locks.splitlines(), key=lambda lock: (lock.count("/"), lock)):
+        if lock.count("/") > 1 or Path(lock).name != "package-lock.json":
+            continue
+        where = (root / lock).parent
+        result = subprocess.run(
+            ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+            cwd=where, stdout=log, stderr=subprocess.STDOUT, timeout=600,
+        )
+        print(f"npm ci in {where.relative_to(root) or '.'} exited {result.returncode}", file=log, flush=True)
 
 
 def work(row, repo, root, sha):
@@ -797,6 +822,12 @@ def dispatch(row, default, workflows=None):
                 )
 
             event("start")
+            with (LOG / (ident + ".log")).open("a") as bead_log:
+                if target:
+                    print("Skipped npm ci: a PR head is unreviewed, so its npm config must not run "
+                          "outside the sandbox", file=bead_log, flush=True)
+                else:
+                    install_dependencies(root, bead_log)
             try:
                 try:
                     report = work(row, repo, root, sha)
