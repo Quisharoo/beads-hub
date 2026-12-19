@@ -602,6 +602,20 @@ class AutoMerge(unittest.TestCase):
         sync.review_status("o/r", False)
         self.assertEqual(writes, [], "a dry run asked")
 
+    def test_a_clean_receipt_for_the_head_finishes_a_requested_re_review(self):
+        # hub-xq6cw: Codex answers ops-sync's request with a receipt and no state
+        # marker, so the state still names the first head. dibs#253 stayed pending.
+        pr = {"number": 7, "headRefOid": "bbbbbbbbbb22", "baseRefName": "main",
+              "author": {"login": sync.AUTO_MERGE_AUTHOR}}
+        changed = {"aaaaaaaaaa11": self.patch("a.js", "+one"), "bbbbbbbbbb22": self.patch("a.js", "+two")}
+        for receipts, state in [(["bbbbbbbbbb"], "success"),     # receipt names the head (10 chars)
+                                (["aaaaaaaaaa"], "pending"),     # only the earlier head was cleared
+                                ([], "pending")]:
+            _, writes, _, _ = self.gh([pr], reviewed="aaaaaaaaaa11", diffs=changed,
+                                      receipts=receipts, asked=("bbbbbbbbbb22",))
+            sync.review_status("o/r", True)
+            self.assertEqual([w["state"] for w in writes if "state" in w], [state], receipts)
+
     def test_only_prs_touching_the_repos_review_paths_wait_for_codex(self):
         # 2026-12-16: onemore says only sensitive changes need Codex, but every PR waited on it.
         pr = {"number": 7, "headRefOid": "abc", "baseRefName": "main", "author": {"login": sync.AUTO_MERGE_AUTHOR}}

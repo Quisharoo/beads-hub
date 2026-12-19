@@ -580,7 +580,14 @@ def review_blockers(repo, number, head, base="main", apply=False):
     states = [json.loads(match) for page in comments for comment in page
               if (comment.get("user") or {}).get("login", "").startswith(CODEX)
               for match in re.findall(r"codex-review-state:v1 (\{.*?\}) -->", comment.get("body") or "")]
+    receipts = [prefix for page in comments for comment in page
+                if (comment.get("user") or {}).get("login", "").startswith(CODEX)
+                for prefix in CLEAN_RECEIPT.findall(comment.get("body") or "")]
     review = (states[-1].get("code_review") or {}) if states else {}
+    # A requested re-review answers with a clean receipt and no state marker,
+    # so a clean receipt naming the head is a finished review of the head.
+    if any(head.startswith(prefix) for prefix in receipts):
+        review = {"status": "completed", "commit_sha": head}
     if review.get("status") != "completed":
         return ["Codex review has not finished. The owner can request it manually."]
     reviewed = review.get("commit_sha")
@@ -590,9 +597,7 @@ def review_blockers(repo, number, head, base="main", apply=False):
         before = pr_diff(repo, base, reviewed) if reviewed else None
         if before is None or before != pr_diff(repo, base, head):
             return [STALE_REVIEW]
-    clean = any(reviewed.startswith(prefix) for page in comments for comment in page
-                if (comment.get("user") or {}).get("login", "").startswith(CODEX)
-                for prefix in CLEAN_RECEIPT.findall(comment.get("body") or ""))
+    clean = any(reviewed.startswith(prefix) for prefix in receipts)
     return thread_blockers(repo, number, settled=reviewed if clean else None, apply=apply)
 
 
