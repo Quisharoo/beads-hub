@@ -359,27 +359,48 @@ to endpoints listed in `B9S_TRUSTED_DOLT_ENDPOINTS`, so set that to
 
 ## ChatGPT and Claude
 
-Use [approval codes](#approval-codes-for-people-agents-and-apps) on the
-installer listener. Allowlist the exact callback URI displayed by the connector.
-OAuth uses automatic registration and the owner's approval. No GitHub login is
-needed.
+Chat apps connect over MCP with OAuth on the installer listener. The owner
+approves each connection with a 12-character code. No GitHub login is needed.
+Their servers, not your devices, fetch the hub, so the hub needs a publicly
+trusted certificate: a private CA works for `bdh` but blocks chat apps.
+
+One-time setup on the hub:
+
+1. Add an exact `redirect_uris` array to `enroll.json` with the callback URI
+   each app shows when you add the connector. For example ChatGPT uses
+   `https://chatgpt.com/connector_platform_oauth_redirect` and Claude
+   `https://claude.ai/api/mcp/auth_callback`; copy the one your app displays.
+2. Write a fresh signing secret to `oauth-signing-key` (mode 0600):
+   `umask 077; openssl rand -hex 32 > ~/.config/beads-hub/oauth-signing-key`.
+3. Deploy (or restart `beads-hub-automation.service` after a deploy has already
+   created `~/.local/state/beads-hub/oauth`). Use a single public issuer and
+   keep the
+   [standalone GitHub listener](#optional-standalone-github-oauth-listener) off.
+   Grants live in `oauth/join.sqlite`.
+
+Each connection:
 
 1. In ChatGPT developer mode create a custom app, or add a custom connector in
-   Claude. Use OAuth and automatic registration. Enter
-   `https://<host>/household/mcp` for household or `https://<host>/mcp` for
-   work. Connect each space separately.
-2. Keep the connection tab open. On the owner's device with Tailscale on, open
-   the alert or private `https://<host>:10000/admin` page. Match the space and
-   12-character code. Review the requested tools and approve only those needed.
+   Claude. Both need a plan that allows custom connectors. Use OAuth and
+   automatic registration. Enter `https://<host>/household/mcp` for household,
+   `https://<host>/mcp` for work or `https://<host>/<space>/mcp` for a space.
+   Connect each space separately.
+2. Keep the connection tab open and open the owner page
+   `https://<host>:10000/admin`: **Tailscale**, on the owner's device with
+   Tailscale on; **proxy**, in any browser, signed in with the owner key or a
+   passkey. Nothing alerts you to a pending connection, so open it yourself.
+   Match the space and 12-character code. Review the requested tools and approve
+   only those needed.
 3. Return to the connection tab, wait for consent and select **Allow**. The
-   server assigns the actor and checks the grant on every call. ChatGPT caches
-   the connector’s tool list until you select **Refresh**. Do that after an
-   update. Existing household grants keep their permissions. The old add and
-   list names map to add_items and list_items. Each of done, edit and reopen
-   authorizes only its corresponding action in update_items. For example, a
-   done-only grant cannot rename or reopen. Legacy grocery adds need list access
-   to match existing items. To expand access, reconnect, match the code, approve
-   the needed tools and select **Allow** again.
+   server assigns the actor and checks the grant on every call; the subject,
+   client and audience must all match. ChatGPT caches the connector’s tool list
+   until you select **Refresh**. Do that after an update. Existing household
+   grants keep their permissions. The old add and list names map to add_items
+   and list_items. Each of done, edit and reopen authorizes only its
+   corresponding action in update_items. For example, a done-only grant cannot
+   rename or reopen. Legacy grocery adds need list access to match existing
+   items. To expand access, reconnect, match the code, approve the needed tools
+   and select **Allow** again.
 
 ## Revocation and recovery
 
@@ -516,9 +537,10 @@ instead of a Tailscale login.
    `remote_ip` matcher.
 
 5. Deploy, open `https://<host>:10000/admin`, sign in with the key and approve
-   the hub host's own machine from `/join`. Sessions last 12 hours and end when
-   the automation service restarts. To rotate the key, replace the digest and
-   restart `beads-hub-automation.service`.
+   the hub host's own machine from `/join`; decision answers run through it
+   ([Enroll the hub host's own `bdh`](#enroll-the-hub-hosts-own-bdh)). Sessions
+   last 12 hours and end when the automation service restarts. To rotate the
+   key, replace the digest and restart `beads-hub-automation.service`.
 
 6. Optional, recommended: add a passkey. Signed in with the key, open
    **Passkeys** on `/admin` and add one on each device you approve from. The
@@ -530,8 +552,11 @@ instead of a Tailscale login.
 
 With a private CA instead of ACME (Caddy's internal CA, step-ca, a `.lan` name),
 give each client the root certificate and its SHA-256 out of band; see
-[Private CA](client.md#private-ca). For Caddy's internal CA, put this global
-options block first in the Caddyfile above:
+[Private CA](client.md#private-ca). Add `"private_ca": true` to `enroll.json`
+and restart `beads-hub-automation.service`, so `/join` leads with the pinned-CA
+install block; the hub never serves the CA itself. Chat apps need a publicly
+trusted certificate ([ChatGPT and Claude](#chatgpt-and-claude)). For Caddy's
+internal CA, put this global options block first in the Caddyfile above:
 
 ```caddyfile
 {
@@ -700,21 +725,12 @@ retrying.
 
 Run `BEADS_HUB_HOST=hub.example.test scripts/join.sh app ./app.key` (or
 substitute `person` or `agent`). Keep the key file private. Match the 12
-characters on the owner's Tailscale device within ten minutes. Select only the
-needed tools under each space. Use the file contents as a bearer on the private
-tool routes. No CLI scopes are issued for these clients. Machine installers and
-cloud keys use work CLI scopes.
-
-For OAuth with code approval on the installer listener, add an exact
-`redirect_uris` array to enroll.json, for example
-`["https://chatgpt.com/connector_platform_oauth_redirect"]`. Supply a fresh
-private hex signing secret (32 random bytes, mode 0600) in `oauth-signing-key`
-before restarting automation. Use a single public issuer. Keep the separate
-GitHub listener off for this deployment. This mode uses `oauth/join.sqlite` and
-requires no social provider. Connect to `/household/mcp` or `/mcp`, request a
-code, match the space and code on the private page, approve the selected tools,
-then wait for consent and select Allow. The subject, client and audience must
-all match on each MCP call.
+characters on the owner page within ten minutes (see
+[Approve on a phone](#approve-on-a-phone)). Select only the needed tools under
+each space. Use the file contents as a bearer on the private tool routes. No CLI
+scopes are issued for these clients. Machine installers and cloud keys use work
+CLI scopes. For chat apps over OAuth, see
+[ChatGPT and Claude](#chatgpt-and-claude).
 
 ## Create a space
 
@@ -762,24 +778,35 @@ or back up additional spaces.
 
 ## Human gate alerts
 
-Put `inbox-app.env` (`INBOX_APP_ID`, `INBOX_REPO=owner/repo`, optional
-`INBOX_ASSIGNEE`) and the GitHub App's `inbox-app.pem` (mode 600) in the
-configuration directory. The App needs issues read/write on that repo. Each open
-human gate becomes one issue. By default the assignee or, if omitted, the
-repository owner answers it. To share the inbox, set `INBOX_APPROVERS=alice,bob`
-in the same file. This replaces the default for all gates, including pending
-ones. List up to ten individual GitHub logins with access to the inbox. The App
-assigns each new issue to all of them. Any one can close it. The hub reopens
-issues closed by anyone else.
+Each open human gate goes to its approvers through a decision channel: GitHub
+issues, Telegram or Matrix
+([Choose decision channels](#choose-decision-channels)). Agents raise one with
+`bdh gate create --type=human --blocks <id> --reason '<JSON>'`, passing
+[task or decision JSON](../hub/conventions.md.example); `bdh conventions` prints
+the syntax even on a hub without `conventions.md`. Closing a task queues
+verification. A decision resolves to the option the approver picks, or to the
+recommended one when they accept without choosing. A gate resolved in Beads
+closes its ask.
 
-Pass [task or decision JSON](../hub/conventions.md.example) as the reason.
-Closing a task queues verification. Closing a decision accepts the recommended
-option unless a listed approver comments first. The last such comment wins.
-Either resolves the gate through this host's `bdh`. A gate resolved in Beads
-closes its issue. Tokens are minted per run, scoped to the inbox repo and
-issues.
+### Enroll the hub host's own `bdh`
 
-`beads-hub-gate-alerts.timer` syncs open gates every 20 seconds. Without inbox
+`beads-hub-gate-alerts.service` applies every answer by running `bdh` on the hub
+host, from `~/.local/bin` of the hub user. Without it an answer is acknowledged
+in the channel but the gate stays open, and the run fails with
+`spawn bdh ENOENT`. Answers are kept and land once `bdh` works. So, once, as the
+hub user on the hub host:
+
+1. Run the install block from the [client guide](client.md) with
+   `BEADS_HUB_HOST` set to the hub's own DNS name. On a private-CA hub use the
+   [Private CA](client.md#private-ca) block with `BEADS_HUB_CA` and
+   `BEADS_HUB_CA_SHA256`.
+2. It exits 75. Approve the printed code on the owner page with the work scopes,
+   write included, then run the same block again.
+3. Check with `bdh health`: `connected=true`, `read=ok` and `write=ok`.
+
+### Timer
+
+`beads-hub-gate-alerts.timer` syncs open gates every 20 seconds. Without channel
 configuration it logs the required files and sends nothing. Check
 `journalctl --user -u beads-hub-gate-alerts` for errors. The admin page lists
 open gates under “Waiting on you”.
@@ -812,6 +839,46 @@ Channels:
 | `telegram` | `telegram.env`                   | A button press, or a reply to the hub's message |
 | `matrix`   | `matrix.env`                     | A reply or thread reply to the hub's message    |
 
+Every channel needs the [hub host's own `bdh`](#enroll-the-hub-hosts-own-bdh)
+before answers land.
+
+### GitHub
+
+Each open gate becomes one issue in a private inbox repository, opened by a
+GitHub App. Placeholders below: `<owner>` is your account or organisation,
+`<inbox>` the repository.
+
+1. Create a **private** repository `<owner>/<inbox>` for the inbox alone. Gate
+   text and evidence land there.
+2. Create a GitHub App under **Settings → Developer settings → GitHub Apps → New
+   GitHub App** (for an organisation, under its settings). Any name and homepage
+   URL. Turn **Webhook** off. Under **Repository permissions** set **Issues** to
+   **Read and write**; **Metadata** read-only is added for you. Nothing else.
+   Allow installation only on this account.
+3. On the App's page note the **App ID**, then **Generate a private key**. Move
+   the downloaded `.pem` to the hub as `~/.config/beads-hub/inbox-app.pem`
+   (mode 0600) and delete other copies.
+4. **Install App**, choose **Only select repositories** and pick `<inbox>`.
+5. Write `~/.config/beads-hub/inbox-app.env` (mode 0600):
+
+   ```sh
+   INBOX_APP_ID=<App ID>
+   INBOX_REPO=<owner>/<inbox>
+   # Optional. Who is assigned and may answer; defaults to the repo owner.
+   INBOX_ASSIGNEE=<github login>
+   # Optional. Up to ten logins with access to the repo; replaces the above
+   # for every gate, pending ones included.
+   INBOX_APPROVERS=<login>,<login>
+   ```
+
+6. Put `github` first in `channels.json`, or leave the file out: GitHub is the
+   default when both files exist.
+
+Close an issue to accept: a task reports done, a decision takes the recommended
+option. To choose differently, comment first as a listed approver; the last such
+comment wins. Any approver can close it, and the hub reopens issues closed by
+anyone else. Tokens are minted per run, scoped to the inbox repo and issues.
+
 ### Telegram
 
 1. Create a bot with BotFather and keep it for the hub alone. Telegram hands
@@ -829,6 +896,8 @@ Channels:
 
 4. Put `telegram` first in `channels.json`, followed by `github` if GitHub still
    has open asks.
+5. [Enroll the hub host's own `bdh`](#enroll-the-hub-hosts-own-bdh) if you
+   haven't.
 
 Each decision arrives with one button per option, recommended first, and a "None
 of these" button that declines. A task arrives with Done and Not done. Reply to
@@ -856,6 +925,8 @@ timer, so it needs no public address.
 
 4. Put `matrix` first in `channels.json`, followed by any channel that still has
    open asks.
+5. [Enroll the hub host's own `bdh`](#enroll-the-hub-hosts-own-bdh) if you
+   haven't.
 
 Each decision arrives with its options numbered, recommended first, and a last
 "None of these" option that declines. A task offers 1 Done and 2 Not done. Reply
@@ -934,9 +1005,12 @@ contacts nothing. Check `journalctl --user -u beads-hub-activity-feed`.
 
 ## Approve on a phone
 
-On the owner's Tailscale device, bookmark `https://<host>:10000/admin`. The
-private Serve socket checks the original host and owner login. Form submissions
-also require the same origin. Keep port 10000 off Funnel.
+Bookmark `https://<host>:10000/admin` on the device you approve from. With
+**Tailscale**, use the owner's Tailscale device: the private Serve socket checks
+the original host and owner login, and port 10000 stays off Funnel. With a
+**proxy**, sign in with the owner key or a passkey
+([Without Tailscale](#without-tailscale)). Form submissions also require the
+same origin.
 
 1. Open your bookmark. Match the 12 characters with the device requesting
    access. Deny unfamiliar requests. Select the space and tools, then approve.

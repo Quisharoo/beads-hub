@@ -12,7 +12,9 @@ the hub and never prints a pairing link, so use it only where
 
 The owner gives you a join link, `https://<hub>/join`. It serves this guide with
 the hub's DNS name filled in. Otherwise ask the owner for the name and put it in
-the block below. It does not wait for approval.
+the block below. It does not wait for approval. On a hub with a private CA,
+fetch the link with `curl --cacert <CA file>` and use the
+[Private CA](#private-ca) block instead.
 
 The installer refuses to send a saved credential to a hub that did not issue it.
 If it does, stop and ask the owner.
