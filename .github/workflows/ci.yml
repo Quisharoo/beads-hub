@@ -128,6 +128,8 @@ jobs:
           slow=(-f compose.yaml -f scripts/contract/compose-slow-start.yaml)
           docker compose "${slow[@]}" up -d
           docker compose "${slow[@]}" up --wait --wait-timeout 330
-          docker compose "${slow[@]}" logs hub | grep -q 'Local hub ready. In another terminal'
+          # Captured first: grep -q closing the pipe early fails pipefail.
+          logs=$(docker compose "${slow[@]}" logs hub)
+          grep -q 'Local hub ready. In another terminal' <<< "$logs"
           docker compose "${slow[@]}" exec -T hub dibs ready --limit 1
           docker compose "${slow[@]}" down --volumes
