@@ -1,3 +1,4 @@
+import io
 import os
 import select
 import subprocess
@@ -40,6 +41,95 @@ def checked_pr(**changes):
         ),
         **changes,
     )
+
+
+class DryRun(unittest.TestCase):
+    def test_worker_timeout_cleans_up_without_recording_attempt(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(d, "LOG", Path(temp)),
+            patch.object(d, "board", return_value=[task()]) as board,
+            patch.object(d, "merged_prs_naming", return_value=[]),
+            patch.object(d, "checkout", return_value=(Path(temp), "abc")) as checkout,
+            patch.object(d, "install_dependencies") as install,
+            patch.object(d, "work", side_effect=subprocess.TimeoutExpired("worker", 1)),
+            patch.object(d, "call") as command,
+        ):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                d.dry_run("hub-43", "org/app", "beads-hub")
+            board.assert_called_once_with("show", "hub-43")
+            self.assertNotEqual(checkout.call_args.args[1], "hub-43")
+            install.assert_called_once()
+            command.assert_called_once_with("git", "worktree", "remove", "--force", temp,
+                                            cwd=d.HOME / "code/app")
+
+    def test_conflicting_pr_runs_worker_without_publishing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            source = home / "code/app"
+            source.mkdir(parents=True)
+            config = home / ".config/beads-hub"
+            config.mkdir(parents=True)
+            worker = """import json, pathlib, sys
+assert 'Resolve every conflict' in sys.stdin.read()
+assert json.loads(pathlib.Path('.build/dispatch.json').read_text())['conflicted'] == ['file']
+assert '<<<<<<<' in pathlib.Path('file').read_text()
+pathlib.Path('file').write_text('resolved')
+print(json.dumps(dict(action='publish', files=['file'], summary='resolved')))
+"""
+            (config / "dispatch.json").write_text(json.dumps(dict(
+                workflow_repo="org/app", max_workers=3, worker=[sys.executable, "-c", worker])))
+            real_call = d.call
+
+            def git(*args):
+                return real_call("git", *args, cwd=source)
+
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "commit.gpgsign", "false")
+            git("remote", "add", "origin", str(source))
+            for content in ("original", "branch", "base"):
+                (source / "file").write_text(content + "\n")
+                git("add", "file")
+                git("commit", "-qm", content)
+                if content == "branch":
+                    head = git("rev-parse", "HEAD")
+                    git("update-ref", "refs/pull/7/head", head)
+                    git("switch", "-qC", "main", "HEAD~")
+
+            def command(*args, cwd=None):
+                if args == ("bdh", "show", "hub-43", "--json"):
+                    return json.dumps([task(repo="org/app", repair_pr=7)])
+                if args[:4] == ("gh", "pr", "view", "7"):
+                    if "--jq" in args:
+                        return "CONFLICTING"
+                    return json.dumps(checked_pr(author=dict(login="org"), headRefName="fix",
+                                                 headRefOid=head, isCrossRepository=False, baseRefName="main"))
+                if args[:3] == ("gh", "pr", "list"):
+                    return "[]"
+                if args[:3] == ("git", "remote", "get-url"):
+                    return "https://github.com/org/app"
+                self.assertEqual(args[0], "git")
+                self.assertNotIn(args[1], ("push", "commit"))
+                return real_call(*args, cwd=cwd)
+
+            with (
+                patch.object(d, "HOME", home),
+                patch.object(d, "LOG", home),
+                patch.object(d, "WORKER", None),
+                patch.object(d, "call", side_effect=command),
+                patch.object(d, "install_dependencies") as install,
+                patch("sys.stdout", new_callable=io.StringIO) as output,
+            ):
+                d.main(["--dry-run", "hub-43"])
+            install.assert_not_called()
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["sha"], head)
+            self.assertEqual(result["merge"]["conflicted"], ["file"])
+            self.assertEqual(result["report"]["action"], "publish")
+            self.assertEqual(len(git("worktree", "list").splitlines()), 1)
+            self.assertEqual(git("status", "--porcelain"), "")
 
 
 class Lifecycle(unittest.TestCase):
@@ -442,7 +532,7 @@ Path(sys.argv[2]).write_text(json.dumps(dict(prompt=sys.stdin.read(), data=data)
                 hub.dispatch(d),
                 patch.object(d, "dispatch", side_effect=[ValueError(), None, None]) as start,
             ):
-                d.main()
+                d.main([])
                 self.assertEqual([x.args[0]["id"] for x in start.call_args_list], ["urgent", "hub-43", "new"])
 
     def test_main_uses_current_revision(self):
@@ -706,7 +796,7 @@ class Parallel(unittest.TestCase):
                 hub.dispatch(d),
                 patch.object(d, "dispatch", side_effect=dispatch) as start,
             ):
-                d.main()
+                d.main([])
         return [c.args[0]["id"] for c in start.call_args_list]
 
     @staticmethod

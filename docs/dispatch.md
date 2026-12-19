@@ -27,6 +27,16 @@ edit and test locally. Its network is disabled. The supervisor handles the
 reported paths, PR, workflow, gate and Beads operations. Only decisions that
 require the owner go to the inbox.
 
+Before merging a dispatcher change, run
+`python3 ops/dispatch.py --dry-run <bead>` from the candidate checkout while
+dispatch is idle. This selects one bead directly, bypassing queue eligibility
+and claim checks. It reads Beads and GitHub, fetches the linked repair PR or
+default branch into a disposable worktree, merges the base for a conflicting PR,
+and runs the configured worker. It prints JSON with the checkout SHA, merge
+details and worker report, then removes the worktree and its edits. Local logs
+remain. The supervisor never acts on the report, pushes, or writes to GitHub or
+Beads.
+
 One run starts at most 12 beads. Optional `dispatch.json` settings:
 
 - `max_workers` (default 1, serial as before): the one locked supervisor runs up
