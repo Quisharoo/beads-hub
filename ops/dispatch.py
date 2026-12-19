@@ -642,6 +642,7 @@ def project_label(row):
 def recover(row, reason):
     # No automatic recursive dispatch of the recovery itself.
     ident = row["id"]
+    reason = f"{reason} Check {log_ref(ident)}."
     ref = "dispatch-recovery:" + ident
     existing = board("list", "--all", "--external-ref", ref)
     if existing and all(item["status"] == "closed" for item in existing):
@@ -747,11 +748,12 @@ def finish(row, repo, root, sha, report, workflow=None):
             "status" if action == "run" else "state",
         )
     elif action == "verified" or (action == "not_reproduced" and row.get("issue_type") == "bug"):
+        note = f"{action} at {sha}: {note} See {log_ref(ident)}."
         if observed(row):
             # The next independent observation decides: retire, wait or retry.
             return call("bdh", "update", ident, "--set-metadata", "awaiting_source=true",
-                        "--unset-metadata", "dispatch_owner", "--append-notes", f"{action} at {sha}: {note}")
-        return call("bdh", "close", ident, "--reason", f"{action} at {sha}: {note}")
+                        "--unset-metadata", "dispatch_owner", "--append-notes", note)
+        return call("bdh", "close", ident, "--reason", note)
     else:
         raise ValueError("Unknown handoff")
     return record_wait(row, repo, action, number, note)
@@ -769,6 +771,9 @@ def request_review(ident, repo, number, note):
 def record_wait(row, repo, action, number, note):
     ident = row["id"]
     meta = wait_metadata(repo, action, number)
+    if action == "merge":
+        # Sync closes merged work without another worker turn.
+        note = f"{note} See {log_ref(ident)}."
     call(
         "bdh",
         "update",
@@ -790,12 +795,14 @@ def log_ref(ident):
 
     A failed copy never blocks the bead update: the note names the local log."""
     path = LOG / (ident + ".log")
-    if not ARCHIVE or not path.exists():
+    if not ARCHIVE:
         return str(path)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target = f"{ARCHIVE['dir']}/{ident}-{stamp}.log"
     q = shlex.quote
     try:
+        if not path.exists():
+            return str(path)
         with path.open("rb") as log:
             subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", ARCHIVE["host"],
                             f"umask 077 && mkdir -p {q(ARCHIVE['dir'])} && cat > {q(target)}"],
@@ -906,7 +913,7 @@ def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
         attempts = int(metadata.get("dispatch_attempts", 0))
         cycles = int(metadata.get("dispatch_cycles", attempts))
         if cycles >= CYCLE_LIMIT:
-            return recover(row, f"Dispatch exhausted {cycles} total cycles. Check {log_ref(ident)}")
+            return recover(row, f"Dispatch exhausted {cycles} total cycles.")
         counters = ("--set-metadata", f"dispatch_attempts={attempts + 1}",
                     "--set-metadata", f"dispatch_cycles={cycles + 1}")
         try:
@@ -939,7 +946,7 @@ def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
                 note = request_review(ident, repo, number, note)
             return record_wait(row, repo, "verify", number, note)
         if attempts >= LIMIT:
-            return recover(row, f"Dispatch exhausted {attempts} attempts. Check {log_ref(ident)}")
+            return recover(row, f"Dispatch exhausted {attempts} attempts.")
         worker_context(row, repo)
         call("bdh", "update", ident, *counters)
         counted = True

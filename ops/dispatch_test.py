@@ -748,6 +748,52 @@ class Dependencies(unittest.TestCase):
 
 
 class LogArchive(unittest.TestCase):
+    def test_archive_on_recovery_failure_and_closure(self):
+        local_run = subprocess.run
+
+        def copy(argv, **kwargs):
+            # Exercise the remote shell command locally, including file permissions.
+            return local_run(["sh", "-c", argv[-1]], **kwargs)
+
+        for action in ("blocked", "failure", "verified", "not_reproduced", "merge", "observed"):
+            for failed in (False, True):
+                with (
+                    self.subTest(action=action, failed=failed),
+                    tempfile.TemporaryDirectory() as temp,
+                    patch.object(d, "LOG", Path(temp)),
+                    patch.object(d, "ARCHIVE", dict(host="hel", dir=temp + "/archive")),
+                    patch.object(d, "changes", return_value=""),
+                    patch.object(d, "board", return_value=[]),
+                    patch.object(d, "call") as command,
+                    patch.object(d.subprocess, "run", side_effect=OSError() if failed else copy) as upload,
+                ):
+                    log = d.LOG / "hub-43.log"
+                    log.write_text("worker output\n")
+                    row = dict(task(), issue_type="bug")
+                    if action == "failure":
+                        note = d.failure_note(row["id"], 1, ValueError())
+                    else:
+                        if action == "merge":
+                            d.record_wait(row, "org/app", action, 42, "done")
+                        else:
+                            report = dict(action=action, summary="done")
+                            if action == "observed":
+                                row.update(external_ref="github:org/app:pr:42", labels=["github-pr"])
+                                report["action"] = "verified"
+                            d.finish(row, "org/app", Path(temp), "abc", report)
+                        args = command.call_args.args
+                        closing = action in ("verified", "not_reproduced")
+                        self.assertEqual(args[:3], ("bdh", "close" if closing else "update", row["id"]))
+                        note = args[args.index("--reason" if closing else "--append-notes") + 1]
+                    upload.assert_called_once()
+                    if failed:
+                        self.assertIn(f"{log} (archive copy failed)", note)
+                    else:
+                        archived, = (d.LOG / "archive").glob("*.log")
+                        self.assertIn(f"hel:{archived}", note)
+                        self.assertEqual(archived.read_bytes(), log.read_bytes())
+                        self.assertEqual(archived.stat().st_mode & 0o777, 0o600)
+
     def test_note_names_archived_copy_or_falls_back_to_local(self):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "hub-43.log").write_text("worker output\n")
