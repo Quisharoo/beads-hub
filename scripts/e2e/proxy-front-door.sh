@@ -147,6 +147,8 @@ sudo caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
 caddy_diagnostics() {
   sudo systemctl status caddy --no-pager || true
   sudo journalctl -u caddy -n 80 --no-pager || true
+  sudo ss -tanup '( sport = :443 or sport = :10000 )' || true
+  cat /proc/sys/net/ipv4/ip_local_port_range /proc/sys/net/ipv4/ip_local_reserved_ports || true
 }
 sudo systemctl reload caddy || {
   caddy_diagnostics >&2
