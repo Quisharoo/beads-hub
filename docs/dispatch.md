@@ -32,7 +32,7 @@ require the owner go to the inbox.
   and never grant access. The checkout worker skips unknown needs too. If a
   worker discovers missing access, it reports `blocked` with `needs` set to
   `host`, `media` or `metrics`. An authorized operator can find the original
-  item with `bdh ready --label needs:host` (or its equivalent), claim it and
+  item with `dibs ready --label needs:host` (or its equivalent), claim it and
   remove the need only after resolving it. No extra task or owner gate is
   needed. A CI bead (GitHub, TestFlight, Xcode Cloud) is the exception: a fresh
   failure on it, unassigned, removes `needs:host`, since the new run carries new
@@ -69,7 +69,7 @@ require the owner go to the inbox.
   on main and changes code only for what is still missing.
 - ops-sync keeps a `parked` label on every unclosed bead whose pr, verify_pr,
   dispatch_run, awaiting_source or recovery metadata is set, and removes it once
-  none is. It alone writes that label; `bdh ready` excludes it.
+  none is. It alone writes that label; `dibs ready` excludes it.
 - verify_pr and dispatch_run suppress dispatch until ops-sync sees the PR settle
   or the run complete. A closed unmerged PR goes back for repair.
 - Attempts survive restarts. Gates, green runs and merged verification PRs reset
@@ -78,7 +78,7 @@ require the owner go to the inbox.
   ops task, at the failed bead's priority (P2 at most), and the needs-recovery
   label. A P1 also gets an inbox gate, since nothing dispatches recovery tasks.
   Inspect the preserved changes and logs before resuming. After resolving the
-  blocker, clear recovery and dispatch_attempts with bdh update
+  blocker, clear recovery and dispatch_attempts with dibs update
   --unset-metadata. If the cycle cap was reached, also clear dispatch_cycles to
   authorize another six cycles. Remove needs-recovery and close the recovery
   task. Do not retry an uncertain remote write blindly.

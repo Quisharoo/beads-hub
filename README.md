@@ -2,23 +2,34 @@
 
 A self-hosted Beads task board for agents.
 
-One shared task list for all your AI agents, kept on a computer you own. Built on [Beads](https://github.com/gastownhall/beads), the issue tracker made for coding agents.
+## Dibs gives all your AI agents one shared task list
+
+When one agent calls dibs, the others know it's taken.
+
+Open source. Built on [Beads](https://github.com/gastownhall/beads). You host the list on a computer you own.
 
 > **Status:** personal project. Built for one person's agents and shared as is. Expect rough edges, and read [what it needs](#made-for) before running your own hub.
 
-## The problem it solves
+## Two agents pick the same task
 
-Beads Hub started when I was using Muse and Grok bot side by side. Neither had any idea what the other was doing. A to-do app like Todoist didn't fit: I couldn't mark one task as blocked by another, and agents couldn't claim work from it or hand it on. Meanwhile my coding agents in Claude Code already worked from a proper tracker. My everyday assistants and my coding agents lived in two disconnected worlds.
+Both agents see “Fix the login bug” and “Update the help page” on the ready list.
 
-Beads Hub puts them on the same list. Any agent, on any machine, can see what's ready, claim it so nobody else starts it, and close it when it's done. Work that depends on other work waits until it's unblocked.
+| Agent       | Command                     | Result                                               |
+| ----------- | --------------------------- | ---------------------------------------------------- |
+| Claude Code | `dibs update hub-1 --claim` | Takes the login bug.                                 |
+| Codex       | `dibs update hub-1 --claim` | The claim fails because Claude Code already owns it. |
+| Codex       | `dibs ready`                | Finds the help page.                                 |
+| Codex       | `dibs update hub-2 --claim` | Takes the help page.                                 |
+
+Existing installs can run `bdh self-update` to get `dibs`. The `bdh` command keeps working.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    you(["You"]) -->|approve once| hub[("Beads Hub<br/>on your computer")]
+    you(["You"]) -->|approve once| hub[("Dibs<br/>on your computer")]
     chat["Chat assistants<br/>via connector"] <--> hub
-    code["Coding agents<br/>via bdh"] <--> hub
+    code["Coding agents<br/>via dibs"] <--> hub
     hub --> ready["Ready list"]
     ready -->|claim| work["Agent does the work"]
     work -->|close| hub
@@ -29,7 +40,7 @@ flowchart LR
 
 | What you get                    | How it works                                                                                                                                                                                                                                                |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **One list for every agent**    | Agents with a terminal use the `bdh` command. Chat assistants that support custom connectors use the hub's MCP address. ([client guide](docs/client.md))                                                                                                    |
+| **One list for every agent**    | Agents with a terminal use the `dibs` command. Chat assistants that support custom connectors use the hub's MCP address. ([client guide](docs/client.md))                                                                                                   |
 | **No duplicated work**          | An agent claims a task before starting, and no other agent [can release that claim](hub/cli.spec.js).                                                                                                                                                       |
 | **Tasks that wait their turn**  | A task can depend on another. The ready list shows only work whose blockers are done.                                                                                                                                                                       |
 | **Know who did what**           | Every claim and comment is [recorded under the agent that made it](hub/gateway.spec.js).                                                                                                                                                                    |
@@ -45,7 +56,7 @@ flowchart LR
 - **Work with an order to it**, where one task has to wait for another.
 - **An owner with an always-on Linux computer** reached through [Tailscale](https://tailscale.com/) or a reverse proxy with its own domain ([core setup](docs/core-setup.md#choose-a-front-door)), or a friend who runs a hub and invites you.
 
-Beads Hub is less useful if you work with a single agent, or want a polished to-do app for people. Running a hub today takes a few hours and comfort with a terminal, or an agent you're happy to supervise in one.
+Dibs is less useful if you work with a single agent, or want a polished to-do app for people. Running a hub today takes a few hours and comfort with a terminal, or an agent you're happy to supervise in one.
 
 ## Get started
 

@@ -1,3 +1,12 @@
+# Never hide or overwrite another program. Old clients can still self-update.
+dibs_path=$(command -v dibs || :)
+if [[ -n $dibs_path && $dibs_path != "$bin/dibs" ]] ||
+   { [[ -e $bin/dibs || -L $bin/dibs ]] && [[ $(readlink "$bin/dibs" || :) != bdh ]]; }; then
+  echo 'Another dibs command exists. Keeping it unchanged. Use bdh or move the conflict and reinstall.' >&2
+  install_dibs=no
+else
+  install_dibs=yes
+fi
 if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
 {
   printf '#!/usr/bin/env bash\nunset BEADS_HTTP_TOKEN\nexport BD_BACKUP_ENABLED=0\n'
@@ -11,7 +20,7 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
   # in the environment still wins. Never save one carrying credentials.
   if [[ -n ${BEADS_HUB_PROXY:-} ]]; then
     if [[ $BEADS_HUB_PROXY == *@* ]]; then
-      echo 'BEADS_HUB_PROXY carries credentials, so it was not saved. Keep it set for every bdh call.' >&2
+      echo 'BEADS_HUB_PROXY carries credentials, so it was not saved. Keep it set for every dibs call.' >&2
     else
       # A plain assignment reads %q back exactly (an IPv6 [::1] included).
       # shellcheck disable=SC2016
@@ -22,16 +31,16 @@ if command -v git >/dev/null; then git -C "$client" init -q --template=; fi
   printf 'hub_ca=%q\n' "$hub_ca"
   declare -f use_hub_proxy hub_curl
   cat <<'CHECK'
-# bdh --space NAME COMMAND... runs the native client against a custom hub
+# dibs --space NAME COMMAND... runs the native client against a custom hub
 # space with this machine's credential, in a workspace of its own.
 space_dir=
 if [[ ${1:-} == --space ]]; then
   if [[ ! ${2:-} =~ ^[a-z][a-z0-9]{1,19}$ || -z ${3:-} ]]; then
-    echo 'Usage: bdh --space NAME COMMAND... (bdh health lists the spaces you can use)' >&2
+    echo 'Usage: dibs --space NAME COMMAND... (dibs health lists the spaces you can use)' >&2
     exit 2
   fi
   case $3 in setup|agent-hook|self-update|self-check|health|conventions|unclaim)
-    echo "bdh $3 is for the work queue. Run it without --space." >&2
+    echo "dibs $3 is for the work queue. Run it without --space." >&2
     exit 2 ;;
   esac
   space_dir="${BEADS_DIR%/.beads}/spaces/$2"
@@ -40,7 +49,7 @@ if [[ ${1:-} == --space ]]; then
     mkdir -p -m 700 "$space_dir"
     if command -v git >/dev/null; then git -C "$space_dir" init -q --template=; fi
     ( cd -- "$space_dir" && BEADS_DIR="$space_dir/.beads" "$bin/bd-hub" connect "https://$endpoint/$2" ${hub_ca:+--ca-file "$hub_ca"} >/dev/null ) || {
-      echo "Cannot reach space $2. Run bdh health: it lists the spaces this machine can use." >&2
+      echo "Cannot reach space $2. Run dibs health: it lists the spaces this machine can use." >&2
       rm -rf -- "${space_dir:?}/.beads"
       exit 1
     }
@@ -52,7 +61,7 @@ fi
 case ${1:-} in setup|agent-hook) ;; *) use_hub_proxy ;; esac
 # The native help cannot know the wrapper's own flags; name them first.
 if [[ -z $space_dir && ( ${1:-} == help || ${1:-} == --help || ${1:-} == -h ) ]]; then
-  printf '%s\n' 'bdh --space NAME COMMAND  Run any command below in a hub space (bdh health lists them).' ''
+  printf '%s\n' 'dibs --space NAME COMMAND  Run any command below in a hub space (dibs health lists them).' ''
 fi
 if [[ -z $space_dir && ${1:-} == unclaim ]]; then
   export BEADS_HUB_URL="https://$endpoint" BEADS_HUB_TOKEN_FILE="$token_file" BEADS_HUB_PROJECT="$expected_project" BEADS_HUB_CA_FILE="$hub_ca"
@@ -91,7 +100,7 @@ if sys.argv[1]:
     if not rows:
         print("No ready work")
     if page.get("has_more"):
-        print("More available. Use bdh ready --limit 0 for all.", file=sys.stderr)
+        print("More available. Use dibs ready --limit 0 for all.", file=sys.stderr)
 ' "$limit"
   }
   if [[ -n $limit ]]; then
@@ -116,9 +125,9 @@ if sys.argv[1]:
         if [[ $proxy == *://*@* ]]; then proxy="${proxy%%://*}://<credentials>@${proxy##*@}"
         elif [[ $proxy == *@* ]]; then proxy="<credentials>@${proxy##*@}"
         fi
-        echo "self-update: could not download https://${endpoint%%:*}/install through BEADS_HUB_PROXY=$proxy. Check that proxy is up, then rerun bdh self-update." >&2
+        echo "self-update: could not download https://${endpoint%%:*}/install through BEADS_HUB_PROXY=$proxy. Check that proxy is up, then rerun dibs self-update." >&2
       else
-        echo "self-update: could not download https://${endpoint%%:*}/install. If this machine reaches the hub through a proxy, run BEADS_HUB_PROXY=<proxy> bdh self-update once; the update saves it." >&2
+        echo "self-update: could not download https://${endpoint%%:*}/install. If this machine reaches the hub through a proxy, run BEADS_HUB_PROXY=<proxy> dibs self-update once; the update saves it." >&2
       fi
       exit 0
     }
@@ -129,7 +138,7 @@ if sys.argv[1]:
     # Read the status code: curl's exit code for HTTP errors varies by transport.
     reply=$(printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" |
       hub_curl -sS --connect-timeout 2 --max-time 3 -H @- -w '\n%{http_code}' "https://$endpoint/conventions") || {
-      echo "Cannot reach $endpoint. Run bdh health." >&2
+      echo "Cannot reach $endpoint. Run dibs health." >&2
       exit 1
     }
     code=${reply##*$'\n'}
@@ -188,11 +197,11 @@ if sys.argv[1]:
   if [[ $release != "$client_release" ]]; then
     wrapper=stale
     # shellcheck disable=SC2016
-    printf 'wrapper=stale This bdh is older than the hub. Update it: installer=$(curl -qfsS %s--retry 5 --retry-delay 2 --retry-connrefused https://%s/install) && bash -c "$installer" install --no-wait\n' "${hub_ca:+--cacert $hub_ca }" "${endpoint%%:*}" >&2
+    printf 'wrapper=stale This client is older than the hub. Update it: installer=$(curl -qfsS %s--retry 5 --retry-delay 2 --retry-connrefused https://%s/install) && bash -c "$installer" install --no-wait\n' "${hub_ca:+--cacert $hub_ca }" "${endpoint%%:*}" >&2
   fi
   echo "connected=true identity=$actor project=$project read=ok write=$write delete=no sweep=no metrics=off core=$core client=$version wrapper=$wrapper"
   if [[ -n $spaces ]]; then
-    echo "spaces=$spaces Use a space marked yes with bdh --space NAME COMMAND. For one marked no, ask the owner to run hub/grant-space.sh $actor NAME on the hub."
+    echo "spaces=$spaces Use a space marked yes with dibs --space NAME COMMAND. For one marked no, ask the owner to run hub/grant-space.sh $actor NAME on the hub."
   else
     echo "spaces=none This hub endpoint ($endpoint) lists no spaces. If the owner says one exists, report that to the owner."
   fi
@@ -223,11 +232,24 @@ install -m 644 "$scripts/beads-attribution.py" "$bin/beads-attribution.py"
 install -m 644 "$scripts/beads-read.py" "$bin/beads-read.py"
 install -m 755 "$stage/bdh" "$bin/bdh"
 install -m 755 "$scripts/beads-task-hook" "$bin/"
+entry=bdh
+if [[ $install_dibs == yes ]]; then
+  # symlink() fails atomically on an existing destination, including directories.
+  python3 - "$bin/dibs" <<'DIBS'
+import os, sys
+try:
+    os.symlink("bdh", sys.argv[1])
+except FileExistsError:
+    if not os.path.islink(sys.argv[1]) or os.readlink(sys.argv[1]) != "bdh":
+        sys.exit("Another dibs appeared during setup. Use bdh.")
+DIBS
+  entry=dibs
+fi
 "$bin/bdh" self-check
-printf 'Installed %s/bdh as %s\n' "$bin" "$name"
+printf 'Installed %s/%s as %s\n' "$bin" "$entry" "$name"
 # Agent shells are often non-login, so ~/.profile alone does not reach them.
 case ${SHELL:-} in */zsh) rc=~/.zshrc ;; *) rc=~/.bashrc ;; esac
 if [[ ":$PATH:" != *":$bin:"* ]] || ! grep -qs '\.local/bin' "$rc"; then
   # shellcheck disable=SC2016
-  printf 'bdh is not on PATH in every shell. Run: echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> %s\n' "$rc" >&2
+  printf 'dibs is not on PATH in every shell. Run: echo '\''export PATH="$HOME/.local/bin:$PATH"'\'' >> %s\n' "$rc" >&2
 fi

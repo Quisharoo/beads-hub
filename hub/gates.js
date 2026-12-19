@@ -37,7 +37,7 @@ export async function openHumanGates(
     throw new Error('Core refused the gate list: ' + result.status);
   const list = gates.parse(await result.json());
   if (list.has_more)
-    throw new Error('Over 1000 open gates. Resolve stale ones: bdh gate list');
+    throw new Error('Over 1000 open gates. Resolve stale ones: dibs gate list');
   return list.items.filter(
     (g) => g.await_type === 'human' && g.status !== 'closed'
   );

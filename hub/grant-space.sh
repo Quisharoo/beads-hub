@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Let a registered machine use a custom space with its own bdh credential:
-# `bdh --space <space> ...`. The grant names the space's tools (all of them
+# `dibs --space <space> ...`. The grant names the space's tools (all of them
 # unless listed) and takes effect on the next request, without a restart.
 #
 # Usage: grant-space.sh MACHINE SPACE [TOOL...]   grant, replacing any earlier grant
@@ -56,5 +56,5 @@ mv -f -- "$stage" cli.json
 if [[ -n $revoke ]]; then
   echo "Revoked $machine from $space."
 else
-  echo "Granted $machine $space: $(jq -r 'join(" ")' <<< "$tools"). On $machine: bdh --space $space ready"
+  echo "Granted $machine $space: $(jq -r 'join(" ")' <<< "$tools"). On $machine: dibs --space $space ready"
 fi

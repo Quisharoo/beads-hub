@@ -141,9 +141,9 @@ export function layout({ title, body, nav, script }) {
     /** @type {boolean} */ current
   ) => `<a href="${href}"${current ? ' aria-current="page"' : ''}>${text}</a>`;
   const header = nav
-    ? `<a class="brand" href="/admin">Beads Hub</a><nav>${link('/admin', 'Requests', nav.current === 'admin')}${nav.passkeys ? link('/admin/passkey', 'Passkeys', nav.current === 'passkey') : ''}</nav>`
-    : '<span class="brand">Beads Hub</span>';
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>${html(title)} · Beads Hub</title><style>${style}</style><header class="band"><div>${header}</div></header><main>${body}</main>${script ? `<script>${script}</script>` : ''}`;
+    ? `<a class="brand" href="/admin">Dibs</a><nav>${link('/admin', 'Requests', nav.current === 'admin')}${nav.passkeys ? link('/admin/passkey', 'Passkeys', nav.current === 'passkey') : ''}</nav>`
+    : '<span class="brand">Dibs</span>';
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>${html(title)} · Dibs</title><style>${style}</style><header class="band"><div>${header}</div></header><main>${body}</main>${script ? `<script>${script}</script>` : ''}`;
 }
 
 /**

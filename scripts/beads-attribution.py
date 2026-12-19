@@ -500,7 +500,7 @@ def closing_prior_claim(args, actor, pins):
     return False
 
 
-WAIT_USAGE = "Usage: bdh wait <id>... [--any] [--timeout 30m|2h|1d] [--every 30s]"
+WAIT_USAGE = "Usage: dibs wait <id>... [--any] [--timeout 30m|2h|1d] [--every 30s]"
 
 
 def duration(text):
@@ -541,7 +541,7 @@ def wait(binary, args, sleep=time.sleep, clock=time.monotonic, out=sys.stdout):
         rows = json.loads(done.stdout or "[]") if done.returncode == 0 else None
         if rows is None or {row["id"] for row in rows} != set(ids):
             missing = sorted(set(ids) - {row["id"] for row in rows or []})
-            raise ValueError(f"Cannot read {', '.join(missing) or 'the beads'}: check the ids with bdh show. "
+            raise ValueError(f"Cannot read {', '.join(missing) or 'the beads'}: check the ids with dibs show. "
                              + (done.stderr.strip() if done.returncode else ""))
         for row in rows:
             if row["status"] == "closed" and row["id"] not in reported:

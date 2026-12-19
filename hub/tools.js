@@ -251,7 +251,7 @@ const TOOLS = Object.freeze({
     })
   ),
   gate: tool(
-    'Ask the owner something only they can answer, as a human gate that blocks an issue until they close it (bdh gate create --type=human). ' +
+    'Ask the owner something only they can answer, as a human gate that blocks an issue until they close it (dibs gate create --type=human). ' +
       'reason is a decision: {"kind":"decision","authority":"taste|voice|money|irreversible_risk|permission","question":"<one plain sentence>","why":"<one or two sentences>","you_do":"nothing, just decide" or ["<step>"],"options":[{"label":"<a>","outcome":"<what happens>","recommended":true},{"label":"<b>","outcome":"<what happens>"}],"details":["<links, ids>"]}, ' +
       'or a task: {"kind":"task","what":"<one plain sentence>","when_where":"<when and where>","steps":["<step>"],"done_when":"<check>","details":["<links, ids>"]}. ' +
       'Mark exactly one option recommended. Keep links and bead IDs in details.',

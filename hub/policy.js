@@ -158,7 +158,7 @@ export function refusal(policy, operation, body, machine) {
   )
     return (
       'This hub requires acceptance criteria on every new issue. Add a done-when: ' +
-      'bdh create ... --acceptance "<done when>", or acceptance_criteria in the request.'
+      'dibs create ... --acceptance "<done when>", or acceptance_criteria in the request.'
     );
   const projects = policy.projects;
   if (
@@ -172,7 +172,7 @@ export function refusal(policy, operation, body, machine) {
     return (
       'Principle 9. Name the project, so the owner and each queue see only their own work: ' +
       `give every new issue exactly one of ${projects.join(', ')}. ` +
-      "For example bdh create ... -l app,repo:onemore, or -l personal for the owner's own tasks."
+      "For example dibs create ... -l app,repo:onemore, or -l personal for the owner's own tasks."
     );
   return undefined;
 }

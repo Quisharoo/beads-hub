@@ -275,9 +275,11 @@ def merged_prs_naming(repo, ident):
             if re.fullmatch("[1-9][0-9]*", str(pr.get("number"))) and named.search(pr.get("title") or "")]
 
 
-def repository(row, default):
+def repository(row, default, hub_slug="beads-hub"):
     names = [s[5:] for s in row.get("labels", []) if s.startswith("repo:")]
     name = names[0] if names else default.split("/")[1]
+    if name == "beads-hub":
+        name = hub_slug
     if len(names) > 1 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
         raise ValueError("Invalid repository label")
     return default.split("/")[0] + "/" + name
@@ -728,7 +730,7 @@ def failure_note(ident, cycle, error):
     return f"{message} Check {log_ref(ident)}."
 
 
-def dispatch(row, default, workflows=None):
+def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
     ident = row["id"]
     os.environ.update(BEADS_CALLER="dispatch", BEADS_CALLER_SESSION=uuid.uuid4().hex)
     # Native claim is already a CAS. It rejects --if-revision and --if-status.
@@ -752,7 +754,7 @@ def dispatch(row, default, workflows=None):
         counters = ("--set-metadata", f"dispatch_attempts={attempts + 1}",
                     "--set-metadata", f"dispatch_cycles={cycles + 1}")
         try:
-            repo = repository(row, default)
+            repo = repository(row, default, hub_slug)
             target = repair_target(row, repo)
             previous = None if target or row.get("settled") else previous_publication(repo, ident)
         except (ValueError, KeyError, subprocess.SubprocessError, OSError) as exc:
@@ -893,7 +895,7 @@ def main():
                     raise ValueError("Bad id")
                 row = board("show", ident)[0]
                 if eligible(row) and set(labels).intersection(row.get("labels", [])):
-                    dispatch(row, default, operator.get("ci"))
+                    dispatch(row, default, operator.get("ci"), operator.get("hub_slug", "beads-hub"))
             except Exception as error:
                 print(ident, type(error).__name__, file=sys.stderr)
                 if isinstance(error, subprocess.CalledProcessError):

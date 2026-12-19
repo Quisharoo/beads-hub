@@ -18,7 +18,7 @@ import { ACTOR } from './tools.js';
 export function agentInvite(host, privateCa = false) {
   const link = 'https://' + host + '/join';
   return [
-    'Join my Beads Hub.',
+    'Join my Dibs task list.',
     ...(privateCa
       ? [
           'This hub uses a private certificate authority. I will send you its CA file and SHA-256 separately; fetch the link with `curl --cacert <CA file>`.'
@@ -26,7 +26,7 @@ export function agentInvite(host, privateCa = false) {
       : []),
     `1. Open ${link} and run its first install block. You need no key or token from me.`,
     '2. It stops with a `status=pending` line. Send me that line, then wait while I match the code and approve.',
-    `3. Run the same block again, then run \`bdh ready --limit 1\` and tell me the task it lists.`,
+    `3. Run the same block again, then run \`dibs ready --limit 1\` and tell me the task it lists.`,
     `If a download is blocked, ask me to allow ${host}, github.com and release-assets.githubusercontent.com in your network settings.`
   ].join('\n');
 }
@@ -145,10 +145,10 @@ export function administration(
         list
           .map(
             (g) =>
-              `<li><span class="dot wait" aria-hidden="true"></span><div class="grow"><p class="title">${html(g.id)}</p><p class="ask">${html(g.description ?? '')}</p><p class="meta">Answer any agent, or run <code>bdh gate resolve ${html(g.id)}</code></p></div></li>`
+              `<li><span class="dot wait" aria-hidden="true"></span><div class="grow"><p class="title">${html(g.id)}</p><p class="ask">${html(g.description ?? '')}</p><p class="meta">Answer any agent, or run <code>dibs gate resolve ${html(g.id)}</code></p></div></li>`
           )
           .join('') || empty('Nothing waiting'),
-      () => empty('Could not read gates. Run <code>bdh gate list</code>.')
+      () => empty('Could not read gates. Run <code>dibs gate list</code>.')
     );
     const lagging = await behind().then(
       (list) =>

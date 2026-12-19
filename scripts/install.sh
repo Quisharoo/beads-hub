@@ -17,13 +17,13 @@ esac
 echo "HTTPS: $host:443, github.com:443 and release-assets.githubusercontent.com:443 (bd download). Owner approval and existing private clients: $host:10000OWNER_APPROVAL_PLACEHOLDER." >&2
 case ":$PATH:" in
   *":$bin:"*) ;;
-  *) echo 'Add bdh to PATH: export PATH="$HOME/.local/bin:$PATH"' >&2 ;;
+  *) echo 'Add dibs to PATH: export PATH="$HOME/.local/bin:$PATH"' >&2 ;;
 esac
 if [[ $mode == --dry-run ]]; then
   echo "Verify bd archive, disable bd usage metrics, reuse or request owner approval, connect and test one ready read."
   echo "$config/{enrolling.token,<machine>.gateway.token} and temporary staging directory"
   echo "$client/{.beads,.git} and bd user metrics preference"
-  echo "$bin/{bdh,bd-hub,beads-agent-setup.mjs,beads-attribution.py,beads-read.py,beads-task-hook}"
+  echo "$bin/{dibs,bdh,bd-hub,beads-agent-setup.mjs,beads-attribution.py,beads-read.py,beads-task-hook}"
 fi
 missing=
 for tool in curl python3 node tar; do

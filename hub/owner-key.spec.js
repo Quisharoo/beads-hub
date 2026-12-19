@@ -178,7 +178,7 @@ test('owner-key approval signs the owner in for a bounded session', async (t) =>
 
   const page = await call(port, path, { headers: session });
   assert.equal(page.status, 200);
-  assert.match(page.body, /<title>Connect desk · Beads Hub<\/title>/);
+  assert.match(page.body, /<title>Connect desk · Dibs<\/title>/);
   assert.match(page.body, /<h1>desk<\/h1>/);
   assert.equal((await call(port, '/admin', { headers: session })).status, 200);
   assert.equal(
@@ -295,7 +295,7 @@ test('a Tailscale hub keeps its Tailscale wording', async (t) => {
     assert(installer.includes(TAILSCALE_LINE));
   assert(output.includes(TAILSCALE_LINE.replace('$host', host)));
   assert.deepEqual(page, {
-    open: 'Keep this tab open. On the owner’s phone, turn on Tailscale and open the Beads Hub alert or the private admin bookmark.',
+    open: 'Keep this tab open. On the owner’s phone, turn on Tailscale and open the Dibs alert or the private admin bookmark.',
     here: 'If this is the owner’s Tailscale device'
   });
 });

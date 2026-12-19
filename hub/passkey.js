@@ -271,7 +271,7 @@ export function passkeys(directory, host, origin, now) {
     async registerOptions() {
       return {
         challenge: challenge('create'),
-        rp: { id: host, name: 'Beads Hub' },
+        rp: { id: host, name: 'Dibs' },
         user: { id: b64(Buffer.from('beads-hub-owner')), name: 'owner' },
         exclude: (await list()).map((c) => c.id),
         timeout: CHALLENGE_MS

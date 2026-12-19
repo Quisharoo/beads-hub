@@ -161,12 +161,12 @@ echo "[{\\"id\\":\\"hub-1\\",\\"status\\":\\"$s1\\",\\"close_reason\\":\\"merged
     assert.match(late.out, /timeout: still open hub-1 hub-2/);
     const typo = wait('hub-1', 'hub-3');
     assert.equal(typo.status, 2);
-    assert.match(typo.out, /Cannot read hub-3: check the ids with bdh show/);
+    assert.match(typo.out, /Cannot read hub-3: check the ids with dibs show/);
     assert.match(
       wait('hub-1', '--timeout', 'soon').out,
       /not a duration such as 30m/
     );
-    assert.match(wait('--help').out, /Usage: bdh wait/);
+    assert.match(wait('--help').out, /Usage: dibs wait/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

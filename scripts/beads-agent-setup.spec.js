@@ -112,7 +112,7 @@ test('replaces upstream project hooks and preserves unrelated settings', (t) => 
   );
   const instructions = readFileSync(join(root, 'AGENTS.md'), 'utf8');
   assert.match(instructions, /^# Project rules\n/);
-  assert.match(instructions, /Use `bdh`/);
+  assert.match(instructions, /Use `dibs`/);
   assert.doesNotMatch(instructions, /Legacy local guidance/);
 });
 
@@ -249,4 +249,40 @@ echo '{"hookSpecificOutput":{"additionalContext":"workflow"}}'
       }
     }
   }
+});
+
+test('cloud failure reports once at the next session without exposing settings', async (t) => {
+  const root = fixture(t);
+  assert.equal(setup(root).status, 0);
+  const settings = JSON.parse(
+    readFileSync(join(root, '.claude/settings.json'), 'utf8')
+  );
+  const command = settings.hooks.SessionStart[0].hooks[0].command;
+  const run = () =>
+    spawnSync('/bin/sh', ['-c', command], {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH,
+        HOME: root,
+        BEADS_CLOUD_TOKEN: 'a'.repeat(64),
+        BEADS_HUB_HOST: 'invalid/host'
+      },
+      encoding: 'utf8',
+      timeout: 3000
+    });
+  const first = run();
+  assert.equal(first.status, 0);
+  assert.equal(first.stdout + first.stderr, '');
+  const marker = join(root, '.config/beads-hub/bootstrap.failed');
+  for (let i = 0; i < 100 && !existsSync(marker); i++)
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.ok(existsSync(marker));
+  const next = run();
+  assert.equal(next.status, 0);
+  assert.equal(
+    next.stdout + next.stderr,
+    'Previous Dibs install failed. Check hub access and refresh the setup hook.\n'
+  );
+  for (let i = 0; i < 100 && !existsSync(marker); i++)
+    await new Promise((resolve) => setTimeout(resolve, 25));
 });

@@ -34,7 +34,7 @@ CONFIG = Path(os.environ.get("OPS_CONFIG") or HOME / ".config/beads-hub/ops.json
 
 
 # The keys watch.json may set: what to watch, never credentials or hosts.
-WATCH_KEYS = ("workflow_repo", "workflows", "workflow_modes", "pr_repos", "reviewed_repos",
+WATCH_KEYS = ("hub_repository", "workflow_repo", "workflows", "workflow_modes", "pr_repos", "reviewed_repos",
               "review_exempt_authors", "auto_merge_author")
 
 
@@ -59,6 +59,8 @@ def load_config(config_path=None):
 def configure(config):
     """Set the watched repos, projects and workflows from ops.json."""
     global HEARTBEAT_URL, APP_REPO, BETTERSTACK_REPOS, XCODE_CLOUD, REPO, WORKFLOWS, WORKFLOW_MODES, PR_REPOS, AUTO_MERGE_AUTHOR, REVIEWED_REPOS, REVIEW_EXEMPT, SENTRY_ORG, SENTRY_PROJECT, SENTRY_SEARCHES
+    global HUB_REPOSITORY
+    HUB_REPOSITORY = config.get("hub_repository", "Quisharoo/" + HUB_REPO)
     REPO = config["workflow_repo"]
     WORKFLOWS = tuple(config["workflows"])
     # Workflows that share one file and differ by run title (e.g. Coach eval modes).
@@ -775,7 +777,7 @@ def hub_deploy_lag(existing, now):
         for ref, bead in existing.items():
             if ref.startswith("beads-hub:deploy-lag:") and bead["status"] != "closed":
                 yield observation(ref, bead["title"], "recovered", "", f"Deployed {deployed}, main's tip.",
-                                  "the deployed marker matches beads-hub main.")
+                                  "the deployed marker matches Dibs main.")
         return
     # autodeploy files its own incident while it runs; this watches for it not running.
     held = HOME / "services/beads-hub/autodeploy.held"
@@ -794,11 +796,11 @@ def hub_deploy_lag(existing, now):
         return
     tail = command("journalctl", "--user", "-u", "beads-hub-autodeploy.service",
                    "--no-pager", "-n", "20", "-o", "cat", parse=False)
-    yield observation(ref, f"Beads hub deploy over an hour behind main ({tip[:12]})", "lagging",
-                      f"https://github.com/Quisharoo/beads-hub/compare/{deployed}...{tip}",
+    yield observation(ref, f"Dibs deploy over an hour behind main ({tip[:12]})", "lagging",
+                      f"https://github.com/{HUB_REPOSITORY}/compare/{deployed}...{tip}",
                       f"Deployed {deployed}. First undeployed main commit at {since.isoformat()}.\n"
                       f"Autodeploy journal tail:\n{tail[-4000:]}",
-                      "Resolve the deploy blocker and verify the deployed marker matches beads-hub main.")
+                      "Resolve the deploy blocker and verify the deployed marker matches Dibs main.")
 
 
 def testflight(existing):

@@ -2,7 +2,7 @@
 
 The shortest path from nothing to a working hub and one enrolled client. It is
 for someone who is not the hub's original owner. It covers Dolt, the core, the
-gateway and `bdh`, and nothing else. Everything the owner's own estate adds is
+gateway and `dibs`, and nothing else. Everything the owner's own estate adds is
 listed under [Optional extras](#optional-extras) and can wait.
 
 Only joining someone else's hub? Skip this page and use the
@@ -58,7 +58,7 @@ approval, so a proxy can never sit in front of Tailscale-header approval.
 | Dolt    | `beads-hub-dolt.service`       | 18130 (loopback)           | The database.                                                          |
 | Core    | `beads-hub-core.service`       | 18131 (loopback)           | The Beads HTTP API. Only the gateway talks to it.                      |
 | Gateway | `beads-hub-automation.service` | 18133, 18135, `serve.sock` | Per-machine tokens, tool scopes, enrollment and approval, attribution. |
-| `bdh`   | on each client                 | none                       | The command agents use. Installed by the hub's `/install`.             |
+| `dibs`  | on each client                 | none                       | The command agents use. Installed by the hub's `/install`.             |
 
 A default deploy also installs a backup timer and a reclaim timer. Backups write
 to `~/.local/share/beads-hub/backups`. Reclaim returns stale claims to open.
@@ -116,7 +116,7 @@ or a shell history; write each file directly with tracing off (`set +x`).
 | `~/.config/beads/credentials`                                               | link           | Lets Beads read `dolt-credentials`.                                                      | First deploy                                            | Created for you                        |
 | `serve.sock`                                                                | socket         | The private gateway socket that Tailscale Serve maps to port 10000. Unused with a proxy. | Gateway at start                                        | Created for you                        |
 | `policy.json`                                                               | 0600           | Write rules, such as `{"require_acceptance": true}`.                                     | You                                                     | Optional                               |
-| `conventions.md`                                                            | 0600           | Labels and priorities served by `bdh conventions`.                                       | You, from `hub/conventions.md.example`                  | Optional                               |
+| `conventions.md`                                                            | 0600           | Labels and priorities served by `dibs conventions`.                                      | You, from `hub/conventions.md.example`                  | Optional                               |
 | `oauth-signing-key`                                                         | 0600           | Signs OAuth tokens for chat apps and the standalone GitHub listener.                     | You                                                     | Optional, chat apps only               |
 | `github-client-secret`, `hub.env`                                           | 0600           | The standalone GitHub OAuth listener (`--enable-public`).                                | You                                                     | Optional, not needed for the core path |
 | Deploy signers (`BEADS_DEPLOY_GNUPGHOME` or `BEADS_DEPLOY_ALLOWED_SIGNERS`) | operator-owned | Keys that auto-deploy trusts on `main`.                                                  | You                                                     | Needed only for auto-deploy            |
@@ -251,16 +251,16 @@ problem with its fix before it changes anything.
 
    Then enroll the hub host itself the same way, as the hub user. Decision
    answers from GitHub, Telegram or Matrix are applied through the hub host's
-   own `bdh`; without it they never close the gate
-   ([why](beads-hub.md#enroll-the-hub-hosts-own-bdh)). Approve it with write
-   access and check `bdh health` there too.
+   own `dibs`; without it they never close the gate
+   ([why](beads-hub.md#enroll-the-hub-hosts-own-dibs)). Approve it with write
+   access and check `dibs health` there too.
 
-8. **Check it.** On the client, run `bdh health`. Look for `connected=true` and
-   `read=ok`. Then run `bdh setup` in a project, create a task with
-   `bdh create --silent "<title>" --acceptance "<done when>"`, and close it with
-   `bdh close <id> --reason "<outcome>"`. Add `{"require_acceptance": true}` to
-   `policy.json` if you want the hub to insist on that. `bdh conventions` shows
-   agents how to raise a human gate; copy
+8. **Check it.** On the client, run `dibs health`. Look for `connected=true` and
+   `read=ok`. Then run `dibs setup` in a project, create a task with
+   `dibs create --silent "<title>" --acceptance "<done when>"`, and close it
+   with `dibs close <id> --reason "<outcome>"`. Add
+   `{"require_acceptance": true}` to `policy.json` if you want the hub to insist
+   on that. `dibs conventions` shows agents how to raise a human gate; copy
    [conventions.md.example](../hub/conventions.md.example) to `conventions.md`
    to add your own labels and priorities.
 
@@ -325,10 +325,10 @@ until the next deploy. For auto-deploy and its signing keys, see
 
 The client guide documents only Claude Code cloud sessions
 ([Cloud containers](client.md#cloud-containers)), whose session hook installs
-`bdh`. It has no tested recipe for a GitHub Actions runner, which has no session
-hook and is not on your tailnet. This page does not invent one. What the code
-supports: a cloud key from `scripts/join.sh cloud ./cloud.key` is read from the
-`BEADS_CLOUD_TOKEN` environment variable by the installer without further
+`dibs`. It has no tested recipe for a GitHub Actions runner, which has no
+session hook and is not on your tailnet. This page does not invent one. What the
+code supports: a cloud key from `scripts/join.sh cloud ./cloud.key` is read from
+the `BEADS_CLOUD_TOKEN` environment variable by the installer without further
 approval.
 
 ## Optional extras
@@ -342,7 +342,7 @@ Skip them until the core works.
 | ops-sync             | A ten-minute job that syncs PRs, CI and incidents into beads. Needs `ops.json`.                                 | [Where the watch list lives](beads-hub.md#where-the-watch-list-lives), `ops/`                                                        |
 | Auto-merge           | PRs from the owner merge themselves when checks pass. Armed by ops-sync, single author.                         | [Decision records](decisions/README.md)                                                                                              |
 | Codex review         | An automated review gate on pull requests.                                                                      | [Decision records](decisions/README.md)                                                                                              |
-| Decision inbox       | Human decisions sent to GitHub issues, Telegram or Matrix. Needs the hub host's own `bdh` (step 7).             | [Human gate alerts](beads-hub.md#human-gate-alerts)                                                                                  |
+| Decision inbox       | Human decisions sent to GitHub issues, Telegram or Matrix. Needs the hub host's own `dibs` (step 7).            | [Human gate alerts](beads-hub.md#human-gate-alerts)                                                                                  |
 | Handoff wake         | The hub POSTs to an agent's HTTPS webhook when work is handed to it.                                            | [Wake an agent](beads-hub.md#wake-an-agent-for-its-handoffs)                                                                         |
 | Backup extras        | Off-host copies, the coach trace archive, host health incidents. Local backups already run in a default deploy. | [Revocation and recovery](beads-hub.md#revocation-and-recovery), [Host and backup incidents](beads-hub.md#host-and-backup-incidents) |
 | Chat apps            | ChatGPT and Claude connectors over MCP. Needs `oauth-signing-key` and callback URLs in `enroll.json`.           | [ChatGPT and Claude](beads-hub.md#chatgpt-and-claude)                                                                                |

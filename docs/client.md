@@ -1,7 +1,8 @@
 # Connect a machine
 
-Agents with a shell use `bdh`. MCP clients such as ChatGPT, Claude and apps use
-`/mcp` or `/<space>/mcp`.
+Agents with a shell use `dibs`. If setup detects another program called `dibs`,
+use `bdh` for all commands below. The installer leaves the other program alone.
+MCP clients such as ChatGPT, Claude and apps use `/mcp` or `/<space>/mcp`.
 
 There are two installers. This page's main flow is the pairing link:
 `https://<hub>/install` over HTTPS, which prints an approval link for the owner.
@@ -28,10 +29,10 @@ installer=$(curl -qfsS --retry 5 --retry-delay 2 --retry-connrefused "https://$B
 
 Exit 75 means approval is pending. Show the owner the printed line, which holds
 the approval link and match code. Once they approve, run the same block again.
-Then check access with `bdh health`. The installer prints the line to add to
+Then check access with `dibs health`. The installer prints the line to add to
 your shell rc file when `~/.local/bin` is not on PATH in non-login shells. Pick
-work with `bdh ready`, claim it with `bdh update <id> --claim` and finish with
-`bdh close <id> --reason "<outcome>"`.
+work with `dibs ready`, claim it with `dibs update <id> --claim` and finish with
+`dibs close <id> --reason "<outcome>"`.
 
 The installer requires curl, Python 3, Node.js, tar and sha256sum or shasum, on
 arm64 or x86-64 macOS or glibc Linux. Use a Debian-based container for the
@@ -41,51 +42,52 @@ hostname. Before enrolling a revoked client again, remove its gateway token.
 
 ## Set up a checkout
 
-Run `bdh setup` inside each checkout. It adds hub guidance to `AGENTS.md` and
+Run `dibs setup` inside each checkout. It adds hub guidance to `AGENTS.md` and
 installs Claude Code and Codex session-start and compaction hooks, once each.
 Review the files before committing, then restart the agent (in Codex, trust the
 hooks with `/hooks`). Never run plain `bd setup` there: upstream hooks route
 agents to the checkout's local `.beads` database. Put Node.js, Python 3 and
 `$HOME/.local/bin` on the agent's PATH.
 
-Before filing work, run `bdh conventions` for the labels and priorities this
-hub's owner expects. Use `bdh create --silent` to print only the new ID.
+Before filing work, run `dibs conventions` for the labels and priorities this
+hub's owner expects. Use `dibs create --silent` to print only the new ID.
 
-`bdh health` reads one ready item and reports access, versions and metrics. It
+`dibs health` reads one ready item and reports access, versions and metrics. It
 prints how long each step took, and `wrapper=stale` with the update command when
-this `bdh` is older than the hub. Use `bdh self-check --verbose` for all scopes.
+this `dibs` is older than the hub. Use `dibs self-check --verbose` for all
+scopes.
 
-Separate projects live in hub spaces, not in the work queue. `bdh health` lists
+Separate projects live in hub spaces, not in the work queue. `dibs health` lists
 them as `spaces=garden:yes,shop:no`. Run any native command in a space with
-`bdh --space garden <command>`, for example `bdh --space garden ready` or
-`bdh --space garden create "Prune roses"`. For a space marked `no`, ask the
+`dibs --space garden <command>`, for example `dibs --space garden ready` or
+`dibs --space garden create "Prune roses"`. For a space marked `no`, ask the
 owner to run `hub/grant-space.sh <machine> <space>` on the hub. `health`,
 `conventions`, `setup` and updates are for the work queue only.
 
-Clients update themselves. Every `bdh` command starts `bdh self-update --if-due`
-in the background, at most hourly, so any agent stays current. It reinstalls
-from the hub whenever the hub's client differs, newer or older, so a hub
-rollback rolls clients back. A failed update keeps the installed client and logs
-to `~/.local/share/beads-hub/client/self-update.log`. Set
-`BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates report
-the client to the hub, whose `/admin` page lists machines behind. Write means
-issue updates. Plain `bdh ready` and `bdh ready --limit 1` show a compact list.
-`bdh ready` leaves out epics and `parked` work, which waits on a PR, a run or a
-source observation; name the label in a filter (`bdh ready --label parked`) to
-see it. Use `--json` for scripts. Filters, claims and JSON output use the native
-CLI.
+Clients update themselves. Every `dibs` command starts
+`dibs self-update --if-due` in the background, at most hourly, so any agent
+stays current. It reinstalls from the hub whenever the hub's client differs,
+newer or older, so a hub rollback rolls clients back. A failed update keeps the
+installed client and logs to `~/.local/share/beads-hub/client/self-update.log`.
+Set `BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates
+report the client to the hub, whose `/admin` page lists machines behind. Write
+means issue updates. Plain `dibs ready` and `dibs ready --limit 1` show a
+compact list. `dibs ready` leaves out epics and `parked` work, which waits on a
+PR, a run or a source observation; name the label in a filter
+(`dibs ready --label parked`) to see it. Use `--json` for scripts. Filters,
+claims and JSON output use the native CLI.
 
 Your hub may refuse a new issue without a done-when. Pass
-`--acceptance "<done when>"` on every `bdh create`; the refusal names the fix.
+`--acceptance "<done when>"` on every `dibs create`; the refusal names the fix.
 
 ## Private network install
 
 Set `BEADS_HUB_SSH_TARGET` and `BEADS_HUB_HOST`, then run
-`scripts/connect-machine.sh <name>` and `bdh ready`. The wrapper pins the
+`scripts/connect-machine.sh <name>` and `dibs ready`. The wrapper pins the
 project and uses the machine's gateway token. Claim a specific issue with
-`bdh update <id> --claim`, record decisions and PR links with
-`bdh comments add <id> "<note>"`, and close with
-`bdh close <id> --reason "<outcome>"`. Use `npm run hub:status` for the queue
+`dibs update <id> --claim`, record decisions and PR links with
+`dibs comments add <id> "<note>"`, and close with
+`dibs close <id> --reason "<outcome>"`. Use `npm run hub:status` for the queue
 and PRs. Set `BD_BIN` if your verified CLI is installed under another name. Its
 blocked section shows explicitly blocked issues. Ready work excludes issues with
 active dependencies. Automation sends JSON and its bearer to
@@ -100,20 +102,20 @@ active dependencies. Automation sends JSON and its bearer to
   for example `BEADS_TASK=hub-abc codex "<prompt>"`. Register it as a
   `SessionStart` hook. It never blocks or fails the session.
 - For merge-only acceptance, link with
-  `bdh update <id> --set-metadata pr=123 --set-metadata repo=owner/project`. The
-  hub checks every linked PR (comma-separated numbers) in an allowed repository.
-  Omitted repos use the workflow repository. Use `verify_pr` instead if a
-  follow-up check must run after merge.
+  `dibs update <id> --set-metadata pr=123 --set-metadata repo=owner/project`.
+  The hub checks every linked PR (comma-separated numbers) in an allowed
+  repository. Omitted repos use the workflow repository. Use `verify_pr` instead
+  if a follow-up check must run after merge.
 
 ## Caller attribution
 
-For ordinary `bdh create` and `bdh new` commands, the client stores the
+For ordinary `dibs create` and `dibs new` commands, the client stores the
 configured machine name in `metadata.created_via.machine`. It adds the caller
 and session when the environment identifies Codex or Claude. Other tools and
 services can set `BEADS_CALLER` and optionally `BEADS_CALLER_SESSION`. Set these
 explicitly when launching one agent inside another. Existing issues claimed with
-`bdh update ID --claim` record `metadata.claimed_via`; machine lease ownership
-is unchanged. Read attribution with `bdh show ID --json`. A leased claim starts
+`dibs update ID --claim` record `metadata.claimed_via`; machine lease ownership
+is unchanged. Read attribution with `dibs show ID --json`. A leased claim starts
 one detached heartbeat per bead and actor; the worker refreshes the lease once a
 minute while the nearest agent ancestor is alive and active. Shell claims follow
 the parent shell. Renewals stop when the process tree uses less than 5 CPU
@@ -140,11 +142,11 @@ by SHA-256.
 For a split proxy, keep your normal HTTPS proxy for GitHub and set
 `export BEADS_HUB_PROXY=http://127.0.0.1:1055` to the HTTP proxy that reaches
 the hub, such as Tailscale's on a Tailscale hub. The installer saves it in
-`bdh`, so later calls and self-updates use it from any shell; a value set in the
-environment still wins. A proxy URL with credentials is not saved: keep that one
-set for every `bdh` call. It overrides both spellings of `NO_PROXY` for the hub.
-Without it, curl and Go use their normal proxy settings. The block below scopes
-the initial download the same way.
+`dibs`, so later calls and self-updates use it from any shell; a value set in
+the environment still wins. A proxy URL with credentials is not saved: keep that
+one set for every `dibs` call. It overrides both spellings of `NO_PROXY` for the
+hub. Without it, curl and Go use their normal proxy settings. The block below
+scopes the initial download the same way.
 
 ```sh
 export BEADS_HUB_HOST=hub.example.test
@@ -180,7 +182,7 @@ host is missing from a cloud environment's allowlist. Existing private clients
 can also use port 10000. Set `export PATH="$HOME/.local/bin:$PATH"`.
 Installation disables anonymous bd metrics for the local user. The supported
 pair is core 1.4.0 and client 1.4.0. Older clients lack `connect`. The gateway
-reads the deployed core version at startup. A mismatch fails `bdh self-check`.
+reads the deployed core version at startup. A mismatch fails `dibs self-check`.
 Redeploy the pinned core and rerun the installer.
 
 ## Private CA
@@ -203,7 +205,7 @@ printf '%s  %s\n' "$BEADS_HUB_CA_SHA256" "$BEADS_HUB_CA" | sha256sum -c - &&
 
 On macOS use `shasum -a 256 -c -`. The installer refuses a CA without its pin or
 with the wrong one before it contacts the hub. It saves the CA as
-`~/.config/beads-hub/ca.pem` (0600) and uses it only for the hub: `bdh`,
+`~/.config/beads-hub/ca.pem` (0600) and uses it only for the hub: `dibs`,
 self-update and `bd` (through `bd connect --ca-file`) trust that file alone for
 hub requests, while GitHub downloads keep the system store. Later runs need
 neither variable. When the owner rotates the CA, rerun with the new file and
@@ -226,15 +228,15 @@ without delete or sweep. Keep the secret away from untrusted jobs.
    `$HOME/.local/bin` on PATH for sessions. Alternatively the setup script can
    write the nonsecret DNS name to `~/.config/beads-hub/host` without reading
    the key. Keep the hostname out of Git. Use only trusted checkouts and enable
-   their hooks. Run the current `bdh setup` once per project and commit the
+   their hooks. Run the current `dibs setup` once per project and commit the
    generated hook files, including `.claude/hooks/beads-cloud.py` used by both
    agents. SessionStart launches a detached installer. The first prompt may
-   appear before installation finishes. Missing tokens and existing
-   installations skip bootstrap. Failed downloads retry on the next session
-   start. Auto-deploy updates the hook in registered consumer repositories when
-   a release changes the installer. Use the installed setup command for other
-   repositories.
-3. Check `bdh health` in a fresh container. A rejected secret stops installation
-   without asking for approval. On the hub run
+   appear before installation finishes. An installed client stays quiet. A
+   missing token prints one hint. A failed background install reports the
+   failure and retries at the next session start. Auto-deploy updates the hook
+   in registered consumer repositories when a release changes the installer. Use
+   the installed setup command for other repositories.
+3. Check `dibs health` in a fresh container. A rejected secret stops
+   installation without asking for approval. On the hub run
    `./scripts/disconnect-machine.sh <assigned-name>` to revoke all copies, then
    remove the environment secret. Other identities keep working.

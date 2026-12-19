@@ -14,15 +14,15 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 const HUB_GUIDANCE = [
-  '## Shared Beads hub',
+  '## Shared Dibs task list',
   '',
-  'Use `bdh` for shared task tracking. Never run plain `bd setup` in a hub-connected repository.',
-  'Use `bdh ready`, `bdh show <id>`, `bdh update <id> --claim`, and `bdh close <id>` for hub work.',
-  'Use `bdh prime` to refresh context manually. Run any Beads commands shown in that output with `bdh`.',
-  'Separate projects live in hub spaces rather than the work queue: `bdh health` lists them and whether this machine may use each, and `bdh --space <name> <command>` runs a command in one.',
-  '`bdh` writes straight to the hub, so task changes need no Git commit or push. If a command fails, run `bdh health`; if it reports a refused token, ask the owner instead of re-enrolling.',
+  'Use `dibs` for shared task tracking. Never run plain `bd setup` in a hub-connected repository.',
+  'Use `dibs ready`, `dibs show <id>`, `dibs update <id> --claim`, and `dibs close <id>` for hub work.',
+  'Use `dibs prime` to refresh context manually. Run any Beads commands shown in that output with `dibs`.',
+  'Separate projects live in hub spaces rather than the work queue: `dibs health` lists them and whether this machine may use each, and `dibs --space <name> <command>` runs a command in one.',
+  '`dibs` writes straight to the hub, so task changes need no Git commit or push. If a command fails, run `dibs health`; if it reports a refused token, ask the owner instead of re-enrolling.',
   'Before designing, state the need and how you’ll know the change helped.',
-  'Put anything needing the owner in the inbox as a human gate (`bdh gate create --type=human --blocks <id> --reason "<decision or task JSON from bdh conventions>"`) instead of asking in chat, and label unattended work `dispatch` to run headlessly and exit when done instead of opening a Rex or terminal session.'
+  'Put anything needing the owner in the inbox as a human gate (`dibs gate create --type=human --blocks <id> --reason "<decision or task JSON from dibs conventions>"`) instead of asking in chat, and label unattended work `dispatch` to run headlessly and exit when done instead of opening a Rex or terminal session.'
 ].join('\n');
 const BEGIN = '<!-- BEGIN BEADS HUB SETUP -->';
 const END = '<!-- END BEADS HUB SETUP -->';
@@ -34,7 +34,7 @@ const LEGACY_CLAUDE_HOOKS = [
   'bd prime --hook-json',
   'bd prime --stealth --hook-json'
 ];
-const HOOK_ERROR = 'Beads hub context refresh failed. Check bdh connectivity.';
+const HOOK_ERROR = 'Dibs context refresh failed. Check dibs connectivity.';
 const CODEX_EVENTS = {
   PreToolUse: 'Bash',
   SessionStart: 'startup|resume|clear',
@@ -95,17 +95,34 @@ def install():
 
 if re.fullmatch("[a-f0-9]{64}", os.environ.get("BEADS_CLOUD_TOKEN", "")):
     if sys.argv[1:] == ["--install"]:
-        install()
+        try:
+            install()
+        except BlockingIOError:
+            sys.exit(0)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if not os.access(binary, os.X_OK):
+            config.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (config / "bootstrap.failed").touch()
     else:
+        failed = config / "bootstrap.failed"
+        if failed.exists():
+            failed.unlink(missing_ok=True)
+            print("Previous Dibs install failed. Check hub access and refresh the setup hook.")
         subprocess.Popen(
             [sys.executable, "-I", __file__, "--install"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True,
         )
+else:
+    print("Dibs skipped. Check the BEADS_CLOUD_TOKEN format.")
 `;
 
-const BOOTSTRAP =
+const OLD_BOOTSTRAP =
   'if [ ! -x "$HOME/.local/bin/bdh" ] && [ -n "${BEADS_CLOUD_TOKEN:+set}" ]; then root=$(git rev-parse --show-toplevel) && python3 -I "$root/.claude/hooks/beads-cloud.py" || :; fi 2>/dev/null';
+
+const BOOTSTRAP =
+  'if [ ! -x "$HOME/.local/bin/bdh" ]; then\n  if [ -z "${BEADS_CLOUD_TOKEN:-}" ]; then\n    echo "Dibs skipped. Set BEADS_CLOUD_TOKEN if you use a hub."\n  elif ! { root=$(git rev-parse --show-toplevel) && python3 -I "$root/.claude/hooks/beads-cloud.py"; } 2>/dev/null; then\n    echo "Dibs setup failed. Check Python and rerun dibs setup on a connected machine."\n  fi\nfi\nexit 0';
 
 /** @param {string} file */
 function readFile(file) {
@@ -187,6 +204,7 @@ function installHooks(content, agent, file) {
       ? [command]
       : [
           command,
+          OLD_BOOTSTRAP,
           BOOTSTRAP,
           `${HOOK_COMMAND} ${agent} ${event}`,
           ...removed_commands
@@ -253,7 +271,7 @@ function setup() {
     encoding: 'utf8'
   });
   if (result.status !== 0) {
-    throw new Error('Run bdh setup inside a Git checkout.');
+    throw new Error('Run dibs setup inside a Git checkout.');
   }
   const root = result.stdout.replace(/\r?\n$/, '');
   const agents_file = join(root, 'AGENTS.md');
@@ -319,7 +337,7 @@ function setup() {
     }
   }
   console.log(
-    'Installed Beads hub instructions and hooks for Claude Code and Codex.'
+    'Installed Dibs instructions and hooks for Claude Code and Codex.'
   );
 }
 
@@ -333,7 +351,7 @@ function runHook(agent, event) {
       ? event === 'SessionStart'
       : Object.hasOwn(CODEX_EVENTS, event);
   if (!supported) {
-    throw new Error('Unsupported Beads hub hook event.');
+    throw new Error('Unsupported Dibs hook event.');
   }
   // Claude re-runs SessionStart after compaction. Codex's upstream hook
   // schedules a refresh from UserPromptSubmit after PostCompact.
@@ -365,7 +383,7 @@ function runHook(agent, event) {
     const workflow =
       memory_start === -1 ? context : context.slice(0, memory_start);
     const memories = memory_start === -1 ? '' : context.slice(memory_start);
-    output.hookSpecificOutput.additionalContext = `${HUB_GUIDANCE}\n\n${workflow.replace(/\bbd(?= )/g, 'bdh')}${memories}`;
+    output.hookSpecificOutput.additionalContext = `${HUB_GUIDANCE}\n\n${workflow.replace(/\bbd(?= )/g, 'dibs')}${memories}`;
   }
   console.log(JSON.stringify(output));
 }
@@ -446,14 +464,14 @@ try {
       runHook(agent, event);
     }
   } else {
-    throw new Error('Usage: bdh setup (inside the Git checkout to configure)');
+    throw new Error('Usage: dibs setup (inside the Git checkout to configure)');
   }
 } catch (error) {
   if (action === 'agent-hook') {
     console.log(JSON.stringify({ systemMessage: HOOK_ERROR }));
   } else {
     console.error(
-      error instanceof Error ? error.message : 'Beads hub setup failed.'
+      error instanceof Error ? error.message : 'Dibs setup failed.'
     );
     process.exitCode = 1;
   }

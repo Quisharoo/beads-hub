@@ -93,7 +93,9 @@ class HubDeployLag(unittest.TestCase):
                 held.write_text(tip)
                 self.assertEqual(list(sync.hub_deploy_lag(existing, later)), [])
                 held.write_text("0" * 40)
-                item, = sync.hub_deploy_lag(existing, later)
+                with patch.object(sync, "HUB_REPOSITORY", "example/dibs"):
+                    item, = sync.hub_deploy_lag(existing, later)
+                    self.assertIn("https://github.com/example/dibs/compare/", item[3])
                 sync.reconcile(item, existing, False)
                 self.assertFalse(writes)
                 sync.reconcile(item, existing, True)

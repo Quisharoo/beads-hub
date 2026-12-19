@@ -142,7 +142,7 @@ if (
     await main();
   } catch {
     console.error(
-      'Beads Hub startup failed. Check the release, project metadata, and listener configuration.'
+      'Dibs startup failed. Check the release, project metadata, and listener configuration.'
     );
     process.exit(1);
   }

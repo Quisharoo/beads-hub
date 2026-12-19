@@ -1,7 +1,7 @@
-# Beads hub agent guide
+# Dibs agent guide
 
-- Use `bdh` for shared task tracking. Never run plain `bd setup` in a
-  hub-connected repository. Run `bdh setup` to install hub-aware agent hooks.
+- Use `dibs` for shared task tracking. Never run plain `bd setup` in a
+  hub-connected repository. Run `dibs setup` to install hub-aware agent hooks.
 
 - To connect a machine, follow [the client guide](docs/client.md). Use
   [the hub runbook](docs/beads-hub.md) for service ownership and operational
@@ -34,7 +34,7 @@ When a breach slips through, the fix adds the check that would have caught it, a
 - Report only P0/P1 findings: bead data lost or corrupted, a credential or
   secret exposed, hub auth bypassed, a gate (required check, Codex review, draft
   hold) that can be skipped so unreviewed code merges or deploys, or a change
-  that breaks connected clients (`bdh`, agents, ops timers) in use. Skip P2/P3,
+  that breaks connected clients (`dibs`, agents, ops timers) in use. Skip P2/P3,
   style, docs and test polish: any open Codex thread blocks the merge, so a
   minor finding costs a fix round (decision 0001).
 - A new second owner of an existing decision is a blocking finding.

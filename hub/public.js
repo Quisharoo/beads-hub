@@ -34,11 +34,11 @@ import { ACTOR, registerTools } from './tools.js';
 export function approvalSteps(ownerKey) {
   return ownerKey
     ? {
-        open: 'Keep this tab open. On the owner’s phone, open the Beads Hub alert or the admin bookmark and sign in with a passkey or the owner key.',
+        open: 'Keep this tab open. On the owner’s phone, open the Dibs alert or the admin bookmark and sign in with a passkey or the owner key.',
         here: 'If this is the owner’s device'
       }
     : {
-        open: 'Keep this tab open. On the owner’s phone, turn on Tailscale and open the Beads Hub alert or the private admin bookmark.',
+        open: 'Keep this tab open. On the owner’s phone, turn on Tailscale and open the Dibs alert or the private admin bookmark.',
         here: 'If this is the owner’s Tailscale device'
       };
 }
@@ -420,8 +420,8 @@ export async function createPublicApp(gateway, config) {
         : '<button class="go block" name="accept" value="true">Allow</button><button class="textbtn" name="accept" value="false">Deny</button>';
     const heading =
       action === LOGIN
-        ? '<h1>Connect an app to Beads Hub</h1><p class="lede">The hub owner decides which app may use which board.</p>'
-        : '<h1>Allow this app to use Beads Hub?</h1>';
+        ? '<h1>Connect an app to Dibs</h1><p class="lede">The hub owner decides which app may use which board.</p>'
+        : '<h1>Allow this app to use Dibs?</h1>';
     response
       .set({
         'Cache-Control': 'no-store',

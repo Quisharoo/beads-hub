@@ -1,4 +1,4 @@
-# Beads hub
+# Dibs
 
 Not the owner? Start with [core-setup.md](core-setup.md).
 
@@ -169,7 +169,7 @@ dependencies from `hub/package-lock.json`.
    allowed-signers file (`ssh-keygen -Y verify` format) instead or as well.
 
    A deploy also ships the client: each connected machine updates itself at its
-   next `bdh` command, and `/admin` lists machines still behind. Approving a
+   next `dibs` command, and `/admin` lists machines still behind. Approving a
    deploy approves that. Revisit if a bad release reaches machines before anyone
    notices: add a soak period before clients follow.
 
@@ -239,7 +239,7 @@ Set `BEADS_PUBLIC_URL` and `BEADS_GITHUB_OWNER_ID` in `deploy.env` before a
 release with `--enable-public`.
 
 With the owner's approval, create the GitHub OAuth App in **Settings → Developer
-settings → OAuth Apps → New OAuth App**. Use **Application name** `Beads Hub`,
+settings → OAuth Apps → New OAuth App**. Use **Application name** `Dibs`,
 **Homepage URL** the value of `BEADS_PUBLIC_URL`, and **Authorization callback
 URL** that same origin with `/auth/callback/github` appended. The optional
 description is `Shared agent task queue`. Leave device flow off. Use the GitHub
@@ -375,7 +375,7 @@ to endpoints listed in `B9S_TRUSTED_DOLT_ENDPOINTS`, so set that to
 Chat apps connect over MCP with OAuth on the installer listener. The owner
 approves each connection with a 12-character code. No GitHub login is needed.
 Their servers, not your devices, fetch the hub, so the hub needs a publicly
-trusted certificate: a private CA works for `bdh` but blocks chat apps.
+trusted certificate: a private CA works for `dibs` but blocks chat apps.
 
 One-time setup on the hub:
 
@@ -493,7 +493,7 @@ tailscale funnel --bg --https=443 http://127.0.0.1:18135
 Give clients one link, `https://<your-host>/join`. It serves the
 [client guide](client.md) with your host filled in. **Copy invite for an agent**
 on `/admin` copies that link with the steps an agent follows: run the install,
-send you the pending line, then list one ready task with `bdh ready --limit 1`.
+send you the pending line, then list one ready task with `dibs ready --limit 1`.
 The invite holds no key or token, so you still match the code and approve. Links
 expire after ten minutes or on gateway restart. Three machines from one network
 can wait for approval at once; a fourth is refused until one is approved or
@@ -580,9 +580,10 @@ instead of a Tailscale login.
 
 5. Deploy, open `https://<host>:10000/admin`, sign in with the key and approve
    the hub host's own machine from `/join`; decision answers run through it
-   ([Enroll the hub host's own `bdh`](#enroll-the-hub-hosts-own-bdh)). Sessions
-   last 12 hours and end when the automation service restarts. To rotate the
-   key, replace the digest and restart `beads-hub-automation.service`.
+   ([Enroll the hub host's own `dibs`](#enroll-the-hub-hosts-own-dibs)).
+   Sessions last 12 hours and end when the automation service restarts. To
+   rotate the key, replace the digest and restart
+   `beads-hub-automation.service`.
 
 6. Optional, recommended: add a passkey. Signed in with the key, open
    **Passkeys** on `/admin` and add one on each device you approve from. The
@@ -621,8 +622,8 @@ installer and connector wording that still names Tailscale.
 Write the labels, priorities and areas you want agents to use in
 `~/.config/beads-hub/conventions.md`, starting from
 [conventions.md.example](../hub/conventions.md.example). Enrolled clients read
-it with `bdh conventions`; the gateway reads the file on each request, so edits
-need no restart. Without the file, `bdh conventions` says the hub has none.
+it with `dibs conventions`; the gateway reads the file on each request, so edits
+need no restart. Without the file, `dibs conventions` says the hub has none.
 
 ## Write policy
 
@@ -634,7 +635,7 @@ Conventions explain the rules. To enforce one, put it in
 ```
 
 The gateway then refuses any new work issue without acceptance criteria, from
-`bdh`, MCP, HTTP tools and batch creates alike, before it reaches core. The
+`dibs`, MCP, HTTP tools and batch creates alike, before it reaches core. The
 refusal tells the caller to add `--acceptance`. The file is read on each write,
 so edits need no restart. Without it, nothing is enforced. An invalid file
 refuses writes with 503 until the owner fixes it. Household and custom spaces
@@ -642,7 +643,7 @@ are not affected.
 
 Set `"memory_actors": ["owner-machine"]` to allow work-queue memory writes only
 from the listed machine credentials. Use an empty list to refuse all memory
-writes. `bdh prime` shows the machine that last wrote each memory through the
+writes. `dibs prime` shows the machine that last wrote each memory through the
 gateway. Entries stored before attribution display an unknown author until an
 authorized machine updates them.
 
@@ -653,8 +654,8 @@ rule (for example to bugs and P1/P2) instead of adding exceptions.
 Add `"projects": ["repo:*", "personal"]` to require every new work issue to
 carry exactly one project label: `repo:<name>`, or `personal` for the owner's
 own tasks. A trailing `*` matches any suffix. Each project then has its own
-queue (`bdh ready --label repo:onemore`), and the owner can see their own tasks
-with `bdh list --label personal`. The refusal names the labels and an example.
+queue (`dibs ready --label repo:onemore`), and the owner can see their own tasks
+with `dibs list --label personal`. The refusal names the labels and an example.
 ops-sync and auto-deploy label their incidents already; set `betterstack_repos`
 in `ops.json` (`{"heartbeat:<id>": "beads-hub"}`) for monitors outside the app.
 
@@ -802,12 +803,12 @@ To let a connected machine use the space from the command line, run on the hub:
 ```
 
 The grant takes effect on the next request. On that machine,
-`bdh --space garden ready` (or any native command) works in a workspace of its
+`dibs --space garden ready` (or any native command) works in a workspace of its
 own, connected once to `/garden` on whichever hub endpoint the machine uses (the
 private listener or the installer's public one). The machine's work credential
 is reused; the grant decides what it may do in the space, capped by the space's
 tools (see `spaceOperations` in `hub/cli.js` for the CLI operations each tool
-allows). The work write policy does not apply to spaces. `bdh health` lists
+allows). The work write policy does not apply to spaces. `dibs health` lists
 every space and whether the machine may use it.
 
 Inspect `systemctl --user status beads-hub-space@garden` and the private
@@ -823,20 +824,20 @@ or back up additional spaces.
 Each open human gate goes to its approvers through a decision channel: GitHub
 issues, Telegram or Matrix
 ([Choose decision channels](#choose-decision-channels)). Agents raise one with
-`bdh gate create --type=human --blocks <id> --reason '<JSON>'`, passing
-[task or decision JSON](../hub/conventions.md.example); `bdh conventions` prints
-the syntax even on a hub without `conventions.md`. Closing a task queues
+`dibs gate create --type=human --blocks <id> --reason '<JSON>'`, passing
+[task or decision JSON](../hub/conventions.md.example); `dibs conventions`
+prints the syntax even on a hub without `conventions.md`. Closing a task queues
 verification. A decision resolves to the option the approver picks, or to the
 recommended one when they accept without choosing. A gate resolved in Beads
 closes its ask.
 
-### Enroll the hub host's own `bdh`
+### Enroll the hub host's own `dibs`
 
-`beads-hub-gate-alerts.service` applies every answer by running `bdh` on the hub
-host, from `~/.local/bin` of the hub user. Without it an answer is acknowledged
-in the channel but the gate stays open, and the run fails with
-`spawn bdh ENOENT`. Answers are kept and land once `bdh` works. So, once, as the
-hub user on the hub host:
+`beads-hub-gate-alerts.service` applies every answer by running `dibs` on the
+hub host, from `~/.local/bin` of the hub user. Without it an answer is
+acknowledged in the channel but the gate stays open, and the run fails with
+`spawn bdh ENOENT`. Answers are kept and land once `dibs` works. So, once, as
+the hub user on the hub host:
 
 1. Run the install block from the [client guide](client.md) with
    `BEADS_HUB_HOST` set to the hub's own DNS name. On a private-CA hub use the
@@ -844,7 +845,7 @@ hub user on the hub host:
    `BEADS_HUB_CA_SHA256`.
 2. It exits 75. Approve the printed code on the owner page with the work scopes,
    write included, then run the same block again.
-3. Check with `bdh health`: `connected=true`, `read=ok` and `write=ok`.
+3. Check with `dibs health`: `connected=true`, `read=ok` and `write=ok`.
 
 ### Timer
 
@@ -881,7 +882,7 @@ Channels:
 | `telegram` | `telegram.env`                   | A button press, or a reply to the hub's message |
 | `matrix`   | `matrix.env`                     | A reply or thread reply to the hub's message    |
 
-Every channel needs the [hub host's own `bdh`](#enroll-the-hub-hosts-own-bdh)
+Every channel needs the [hub host's own `dibs`](#enroll-the-hub-hosts-own-dibs)
 before answers land.
 
 ### GitHub
@@ -938,7 +939,7 @@ anyone else. Tokens are minted per run, scoped to the inbox repo and issues.
 
 4. Put `telegram` first in `channels.json`, followed by `github` if GitHub still
    has open asks.
-5. [Enroll the hub host's own `bdh`](#enroll-the-hub-hosts-own-bdh) if you
+5. [Enroll the hub host's own `dibs`](#enroll-the-hub-hosts-own-dibs) if you
    haven't.
 
 Each decision arrives with one button per option, recommended first, and a "None
@@ -972,7 +973,7 @@ timer, so it needs no public address.
 
 4. Put `matrix` first in `channels.json`, followed by any channel that still has
    open asks.
-5. [Enroll the hub host's own `bdh`](#enroll-the-hub-hosts-own-bdh) if you
+5. [Enroll the hub host's own `dibs`](#enroll-the-hub-hosts-own-dibs) if you
    haven't.
 
 Each decision arrives with its options numbered, recommended first, and a last
@@ -989,10 +990,11 @@ it in `hub/channels.js` and pass `channelContract` from `hub/inbox-contract.js`.
 
 `beads-hub-handoff-wake.timer` checks every minute for open, unclaimed beads
 labelled `handoff-<agent>` and POSTs `{"label", "ids"}` to that agent's webhook.
-The agent then reads and claims the beads with its own `bdh` credentials, so the
-payload carries no bead content and no secret. A bead still unclaimed an hour
-later is sent again, and a failed webhook is retried on the next run. Configure
-`~/.config/beads-hub/handoff-wake.json` (mode 600; the URL is the only secret):
+The agent then reads and claims the beads with its own `dibs` credentials, so
+the payload carries no bead content and no secret. A bead still unclaimed an
+hour later is sent again, and a failed webhook is retried on the next run.
+Configure `~/.config/beads-hub/handoff-wake.json` (mode 600; the URL is the only
+secret):
 
 ```json
 {
@@ -1100,3 +1102,38 @@ command through the backup relay. Its first output field must be an ISO 8601
 timestamp with timezone. A marker older than 26 hours or an unreadable probe
 (including the 20-second timeout) keeps the same task active. Only a fresh
 successful sample, healthy disk and current marker together close it.
+
+## Repository switch
+
+1. Obtain owner approval. Land the compatible client first. Record the current
+   origin, release pin, deployed SHA and watch, policy and dispatch
+   configuration. Check for pending cloud-hook PRs and confirm the required
+   checks and GitHub App access.
+2. Pause dispatch and ops sync. Stop `beads-hub-autodeploy.timer` with
+   `systemctl --user stop` and wait for the service to finish. Rename the
+   existing GitHub repository to `Quisharoo/dibs`. Leave the old name free for
+   redirects.
+3. Keep the checkout at `~/code/beads-hub`. Set its origin to the new URL and
+   set `BEADS_RELEASE_ORIGIN` in `~/.config/beads-hub/deploy.env` to that exact
+   URL. Check `git remote get-url origin` and `git fetch origin main`. Add a
+   `~/code/dibs` symlink to that checkout only if the destination is free.
+4. Set `hub_repository` to `Quisharoo/dibs` in watch.json (or ops.json) and
+   update PR, review and workflow repository lists. Set `hub_slug` to `dibs` in
+   dispatch.json. Keep the old project label in policy.json and allow
+   `repo:dibs` as well. Existing tasks retain their labels. Leave deploy
+   references and generated cloud-hook branch and title conventions intact.
+5. In the first PR after the rename, change the README heading to `# Dibs` and
+   set both the GitHub description and the README summary to “One shared task
+   list for all your AI agents.” Remove the temporary Dibs subheading. The
+   shared standard checks both lines against live GitHub metadata.
+6. Confirm the old link redirects, required checks still run and both labels
+   route to the checkout. Resume the timers and workers. Verify the next
+   reviewed merge deploys unattended, the deployed marker equals origin/main and
+   ops reports no lag. Update links in dotfiles, onemore, ops-watch and
+   colmquish after verification.
+
+If verification fails, pause the same workers again. Keep the last working
+release serving. Rename the repository back if necessary, restore the saved
+origin, release pin and configuration together, and remove only the symlink
+created above. Fetch main, verify the release checks and restart the workers.
+Never bypass origin or signature verification to complete a rollback.

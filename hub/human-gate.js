@@ -76,7 +76,7 @@ export function parseGate(description) {
   } catch {
     return {
       error:
-        'Pass --reason JSON with kind "decision" or "task". See bdh conventions.'
+        'Pass --reason JSON with kind "decision" or "task". See dibs conventions.'
     };
   }
   const parsed = gate.safeParse(value);

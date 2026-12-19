@@ -144,6 +144,7 @@ if [[ $* == *"https://hub.example.test/install/v2" ]]; then
 fi
 if [[ \${@: -1} == "https://hub.example.test/install" ]]; then
   [[ -z \${FAIL_INSTALL:-} ]] || exit 22
+  if [[ -f $HOME/upgrade ]]; then cat "$HOME/upgrade"; exit; fi
   echo 'echo "reinstall $*" >> "$HOME/reinstalls"'
   exit
 fi
@@ -266,7 +267,10 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
       }
     });
     assert.equal(run.status, 0);
-    assert.ok(!run.stdout && !run.stderr);
+    assert.equal(run.stderr, '');
+    if (!token || token === 'invalid')
+      assert.match(run.stdout, /^Dibs skipped\. [^\n]+\n$/);
+    else assert.equal(run.stdout, '');
   };
   const claude = '.claude/settings.json';
   const codex = '.codex/hooks.json';
@@ -279,10 +283,20 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   startHook(codex);
   await writeFile(join(directory, 'release'), '');
   const wrapper = join(bin, 'bdh');
-  for (let i = 0; i < 100 && !existsSync(wrapper); i++) await delay(50);
+  for (let i = 0; i < 100 && !existsSync(join(bin, 'dibs')); i++)
+    await delay(50);
   assert.ok(existsSync(wrapper));
   assert.ok((await readFile(saved, 'utf8')).trim() === key);
   startHook(codex);
+  startHook(claude, key);
+  assert.deepEqual(await readFile(join(bin, 'dibs')), await readFile(wrapper));
+  await rm(join(bin, 'dibs'));
+  await writeFile(join(bin, 'dibs'), 'other client');
+  assert.match(cloud(key, key).stderr, /Another dibs command/);
+  assert.equal(await readFile(join(bin, 'dibs'), 'utf8'), 'other client');
+  await rm(join(bin, 'dibs'));
+  assert.equal(cloud(key, key).status, 0);
+  assert.ok(existsSync(join(bin, 'dibs')));
   assert.equal(await readFile(join(directory, 'downloads'), 'utf8'), 'fetch\n');
   await writeFile(join(directory, 'tamper'), '');
   assert.match(cloud(key, key).stderr, /checksum mismatch/);
@@ -370,7 +384,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   assert.equal(listed.status, 0, listed.stderr);
   assert.match(
     listed.stdout,
-    /^spaces=house:yes,garden:no .*bdh --space NAME COMMAND.*hub\/grant-space\.sh test-client NAME/m
+    /^spaces=house:yes,garden:no .*dibs --space NAME COMMAND.*hub\/grant-space\.sh test-client NAME/m
   );
   assert.match(listed.stdout, /connected=true .* write=ok /);
   const unlisted = spawnSync(join(bin, 'bdh'), ['health'], {
@@ -381,7 +395,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
     unlisted.stdout,
     /^spaces=none This hub endpoint .* lists no spaces/m
   );
-  // bdh --space runs the native client in a workspace of its own, connected
+  // dibs --space runs the native client in a workspace of its own, connected
   // once to the space's route on the hub (hub-25ctn).
   const inSpace = () =>
     spawnSync(join(bin, 'bdh'), ['--space', 'house', 'ready'], {
@@ -418,9 +432,12 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   assert.equal(proxied.status, 10, proxied.stderr);
   // Help names the wrapper's --space before the native help (hub-oover).
   for (const flag of ['help', '--help']) {
-    const help = spawnSync(join(bin, 'bdh'), [flag], { env, encoding: 'utf8' });
+    const help = spawnSync(join(bin, 'dibs'), [flag], {
+      env,
+      encoding: 'utf8'
+    });
     assert.equal(help.status, 0, help.stderr);
-    assert.match(help.stdout, /^bdh --space NAME COMMAND .*\n\nnative-help$/m);
+    assert.match(help.stdout, /^dibs --space NAME COMMAND .*\n\nnative-help$/m);
   }
   for (const args of [
     ['--space', 'house', 'health'],
@@ -432,7 +449,7 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
       encoding: 'utf8'
     });
     assert.equal(refused.status, 2, args.join(' '));
-    assert.match(refused.stderr, /without --space|Usage: bdh --space/);
+    assert.match(refused.stderr, /without --space|Usage: dibs --space/);
   }
   const quick = spawnSync(join(bin, 'bdh'), ['ready', '--limit', '1'], {
     env,
@@ -564,6 +581,28 @@ echo "\${TEST_NAME:-test-client} workspace context ready.list issues.update \${T
   assert.equal(ordinary.stderr, 'This hub publishes no conventions.\n');
   for (let i = 0; i < 100 && (await reinstalled()) < 3; i++) await delay(50);
   assert.equal(await reinstalled(), 3, 'an ordinary command did not update');
+  // Simulate an existing bdh-only machine downloading the real installer.
+  await rm(join(bin, 'dibs'));
+  await writeFile(join(directory, 'upgrade'), script);
+  const upgrade = update({ TEST_RELEASE: 'newer' }, false);
+  assert.equal(upgrade.status, 0, upgrade.stderr);
+  assert.ok(existsSync(join(bin, 'dibs')));
+  const localConfig = join(directory, '.config/beads-hub');
+  await writeFile(join(localConfig, 'core-tokens'), '');
+  await writeFile(join(localConfig, 'cli.json'), '{}');
+  for (const machine of ['other', 'test-client']) {
+    const disconnected = spawnSync(
+      'bash',
+      [
+        new URL('../scripts/disconnect-machine.sh', import.meta.url).pathname,
+        machine
+      ],
+      { env, encoding: 'utf8' }
+    );
+    assert.equal(disconnected.status, 0, disconnected.stderr);
+    for (const entry of ['bdh', 'dibs'])
+      assert.equal(existsSync(join(bin, entry)), machine === 'other');
+  }
   const token = randomBytes(32).toString('hex');
   const digest = createHash('sha256').update(token).digest('hex');
   const headers = { Authorization: 'Bearer ' + token };
@@ -867,7 +906,7 @@ test('the hub serves its own join guide and owner conventions', async (t) => {
   const guide = await (await fetch(gateway + '/join')).text();
   assert.match(guide, /export BEADS_HUB_HOST=hub\.owner\.test/);
   assert.ok(!guide.includes('hub.example.test'));
-  assert.match(guide, /bdh conventions/);
+  assert.match(guide, /dibs conventions/);
   // A hub without a private CA serves the guide unchanged but for its name.
   const client = await readFile(
     new URL('../docs/client.md', import.meta.url),
@@ -885,7 +924,7 @@ test('the hub serves its own join guide and owner conventions', async (t) => {
   assert.ok(defaults.startsWith(NO_CONVENTIONS));
   assert.match(
     defaults,
-    /bdh gate create --type=human --blocks <id> --reason '<JSON>'/
+    /dibs gate create --type=human --blocks <id> --reason '<JSON>'/
   );
   assert.match(defaults, /"kind":"decision"/);
   assert.match(defaults, /"kind":"task"/);

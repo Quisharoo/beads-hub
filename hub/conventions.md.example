@@ -10,7 +10,7 @@
 
 ## Needing the owner
 
-Use `bdh gate create --type=human --blocks <id> --reason '<JSON>'`.
+Use `dibs gate create --type=human --blocks <id> --reason '<JSON>'`.
 Write for a phone. Keep the headline to one sentence and why to one or two.
 Put evidence and IDs in details. Give each step a place or command.
 
