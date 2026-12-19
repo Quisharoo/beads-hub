@@ -112,8 +112,16 @@ export function createStandaloneHub(options = {}) {
         '/' +
         createHash('sha256').update(match[3]).digest('hex').slice(0, 12);
     }
-    const tools =
+    const granted =
       space === 'work' ? identity.tools : (identity.grants[space] ?? []);
+    // A space's tool list caps every identity grant, on every route.
+    let enabled;
+    try {
+      enabled = store.getSpace(space).tools;
+    } catch {
+      return undefined;
+    }
+    const tools = granted.filter((tool) => enabled.includes(tool));
     return { actor, identity, tools };
   }
 
@@ -371,9 +379,8 @@ export function createStandaloneHub(options = {}) {
    * @param {string | undefined} toolName
    */
   async function handleToolsOrMcp(req, res, space, toolName) {
-    let spaceRecord;
     try {
-      spaceRecord = store.getSpace(space);
+      store.getSpace(space);
     } catch {
       res.status(404).json({ error: `Unknown space: ${space}` });
       return;
@@ -386,7 +393,7 @@ export function createStandaloneHub(options = {}) {
         .json({ error: 'Missing or invalid Dibs bearer token.' });
       return;
     }
-    const allowed = spaceRecord.tools.filter((t) => auth.tools.includes(t));
+    const allowed = auth.tools;
     const gateway = createSqliteGateway(store, space);
     if (toolName === undefined) {
       return serveMcp(req, res, (server) =>

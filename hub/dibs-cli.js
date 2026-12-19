@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync
+} from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
@@ -613,7 +619,18 @@ export async function runCli(argv, io = {}) {
   throw new Error(`Unknown command: ${command}. Run 'dibs help'.`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+/** @param {string | undefined} path */
+function isEntryPoint(path) {
+  if (!path) return false;
+  try {
+    // npm bin entries are symlinks; argv[1] keeps the link, import.meta.url does not.
+    return realpathSync(path) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint(process.argv[1])) {
   runCli(process.argv.slice(2)).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

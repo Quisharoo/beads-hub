@@ -44,6 +44,15 @@ test('2-command flow: standalone hub + interactive dibs join + CLI tasks + MCP +
     })
   });
   assert.equal(spaceRes.status, 201);
+  const readOnlyRes = await fetch(`${baseUrl}/admin/api/spaces`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${hub.generatedOwnerKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ id: 'archive', prefix: 'archive', tools: ['list'] })
+  });
+  assert.equal(readOnlyRes.status, 201);
 
   // 3. Interactive single-command `dibs join`: starts enrollment, owner approves
   // while join polls, join finishes in one invocation and writes client.json.
@@ -82,7 +91,10 @@ test('2-command flow: standalone hub + interactive dibs join + CLI tasks + MCP +
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        grants: { house: ['list', 'show', 'ready', 'create', 'claim', 'close'] }
+        grants: {
+          house: ['list', 'show', 'ready', 'create', 'claim', 'close'],
+          archive: ['list', 'create']
+        }
       })
     }
   );
@@ -145,6 +157,21 @@ test('2-command flow: standalone hub + interactive dibs join + CLI tasks + MCP +
   assert.ok(String(houseTask.id).startsWith('house-'));
   const workList = await runCli(['list', '--config', clientConfig], { log });
   assert.equal(workList.items.length, 1); // does not leak house task
+
+  // A space's tool list caps identity grants on native routes too.
+  const capped = await fetch(`${baseUrl}/archive/v0/beads/issues`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${joined.config.token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ title: 'Should be refused' })
+  });
+  assert.equal(capped.status, 403);
+  const cappedRead = await fetch(`${baseUrl}/archive/v0/beads/issues`, {
+    headers: { Authorization: `Bearer ${joined.config.token}` }
+  });
+  assert.equal(cappedRead.status, 200);
 
   // 7. MCP Streamable HTTP endpoint works directly against SQLite WAL.
   const mcpReply = await (
