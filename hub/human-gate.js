@@ -5,12 +5,20 @@ const line = z
   .trim()
   .min(1)
   .regex(/^[^\r\n]+$/);
-const headline = line
-  .max(120)
-  .refine(
-    (s) => !/\bhub-[\da-z]+\b|https?:\/\/|[.!?]\s/i.test(s),
-    'Use one plain sentence. Put links and bead IDs in details.'
-  );
+// A bead ID's hash has a digit or a .N child; words like hub-only do not.
+// An all-letter ID can slip into a headline, which is cosmetic; refusing an
+// ordinary word blocks the gate.
+const beadId = /\b[a-z]+-(?=[\da-z]*\d|[\da-z]+\.\d)[\da-z]+(?:\.\d+)*\b/i;
+const headline = line.max(120).superRefine((s, ctx) => {
+  const hit =
+    [beadId, /https?:\/\/\S+/i].map((re) => re.exec(s)?.[0]).find(Boolean) ??
+    (/[.!?]\s/.test(s) && 'a second sentence');
+  if (hit)
+    ctx.addIssue({
+      code: 'custom',
+      message: `Use one plain sentence. Put links and bead IDs in details (found ${hit}).`
+    });
+});
 const steps = z.array(line).min(1);
 const details = z.array(line).optional();
 const option = z.strictObject({
