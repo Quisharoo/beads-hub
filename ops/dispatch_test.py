@@ -153,7 +153,11 @@ class Lifecycle(unittest.TestCase):
             hub.reply("gh", "run", "view", "7", value=dict(status="completed", conclusion="failure"))
             with self.subTest(kind=kind), hub.dispatch(d), patch.object(sync, "command", hub):
                 d.board("update", row["id"], "--claim")
+                holder = row["assignee"]
                 d.record_wait(row, "org/app", kind, 7, "waiting")
+                _, update = hub.matching("bdh", "update", row["id"])
+                self.assertEqual(update[update.index("--if-status") + 1], "in_progress")
+                self.assertEqual(update[update.index("--if-assignee") + 1], holder)
                 self.assertEqual(row["status"], "blocked")
                 self.assertFalse(row["assignee"])
                 self.assertIn("parked", row["labels"])

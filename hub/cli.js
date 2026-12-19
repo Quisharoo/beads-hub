@@ -158,6 +158,14 @@ function checkIdentity(
       }
     }
     const name = key.toUpperCase();
+    // Core matches JSON fields case-insensitively. A second spelling could
+    // replace the status guard or merge a different status into the patch.
+    if (
+      ((parking === 'update' && ['EXPECTED_STATUS', 'PATCH'].includes(name)) ||
+        (parking === 'patch' && name === 'STATUS')) &&
+      key !== name.toLowerCase()
+    )
+      throw new Error('ambiguous parking field');
     // Native clients populate owner from Git and session from the environment.
     // Replace both with authenticated attribution even in batch envelopes.
     if (name === 'OWNER' || name === 'SESSION') {

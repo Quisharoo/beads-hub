@@ -339,6 +339,12 @@ test('native CLI gateway enforces registry, route, actor, project and lease boun
   });
   assert.equal((await guarded(park, other)).status, 400);
   assert.equal((await guarded(park, token)).status, 400);
+  for (const body of [
+    { ...park, Expected_Status: 'open' },
+    { ...park, Patch: { status: 'open' } },
+    { ...park, patch: { ...park.patch, Status: 'open' } }
+  ])
+    assert.equal((await guarded(body)).status, 400);
   assert.equal(
     (await guarded({ ...park, expected_status: 'open' })).status,
     400
