@@ -1,7 +1,17 @@
 # Connect a chat app
 
-You need a Dibs hub and an app that supports custom remote MCP connectors with
-OAuth. If you only use chat, ask the person who runs your hub for this.
+**First, check your chat app.** In settings, look under **Apps** or
+**Connectors**. Can you add a custom connection by pasting a server address and
+sign in through a browser? The options may be called **remote MCP** and
+**OAuth**. The [owner guide](beads-hub.md#chatgpt-and-claude) covers ChatGPT and
+Claude on plans that offer those controls.
+
+If you only see a fixed list of apps, or your bot has no connector settings,
+stop here. Treat that app as unverified. Ask whoever manages the bot “Can you
+add a remote MCP connector with OAuth for me?” A bot that can chat or open links
+may still lack this feature. Check each app separately.
+
+**Next, get the address.** Ask the person who runs Dibs for this.
 
 > Can you send me the Dibs connector link and approve shopping, to-dos and
 > reminders in my personal space?

@@ -119,7 +119,11 @@ and logs to `~/.local/share/beads-hub/client/self-update.log`. Set
 `BEADS_HUB_NO_AUTO_UPDATE=1` to pin a machine. Health checks and updates report
 the client to the hub, whose `/admin` page lists machines behind. Write means
 issue updates. Plain `dibs ready` and `dibs ready --limit 1` show a compact
-list. `dibs ready` leaves out epics and blocked work. Use
+list. `dibs ready` leaves out epics and blocked work. On the work board,
+`dibs blocked` shows tasks waiting on dependencies. It needs the `blocked.list`
+read permission. If your client lacks it, use `dibs show <id>` to inspect
+dependencies and `dibs ready` to see what can start. A task waiting on a
+dependency can still have open status. Use
 `dibs list --status blocked --label parked` to see dispatch work waiting on a
 PR, a run, a source observation or recovery. Use `--json` for scripts. Filters,
 claims and JSON output use the native CLI.

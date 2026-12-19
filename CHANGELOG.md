@@ -13,6 +13,9 @@ what counts as the public interface.
 
 ### Added
 
+- New local trials and newly approved work clients can run `dibs blocked` with
+  the `blocked.list` read permission. Existing grants are unchanged.
+
 - One Dibs connector with per-space approval, named personal spaces, Beads
   deadlines and a shared reminder inbox.
 
