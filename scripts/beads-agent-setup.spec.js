@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -285,4 +286,89 @@ test('cloud failure reports once at the next session without exposing settings',
   );
   for (let i = 0; i < 100 && !existsSync(marker); i++)
     await new Promise((resolve) => setTimeout(resolve, 25));
+});
+
+test('cloud hook trusts BEADS_HUB_CA only when it matches its pin', (t) => {
+  const root = fixture(t);
+  const hook = join(root, 'beads-cloud.py');
+  const printed = spawnSync(process.execPath, [SCRIPT, 'print-cloud-hook'], {
+    encoding: 'utf8'
+  });
+  assert.equal(printed.status, 0, printed.stderr);
+  writeFileSync(hook, printed.stdout);
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  // Logs each download and the CA it was given; serves no installer.
+  writeFileSync(
+    join(bin, 'curl'),
+    `#!/bin/bash
+printf '%s\\n' "$*" >> "$HOME/curl.log"
+while (($#)); do [[ $1 == --cacert ]] && cat -- "$2" > "$HOME/cacert.seen"; shift; done
+exit 22
+`,
+    { mode: 0o700 }
+  );
+  const pem =
+    '-----BEGIN CERTIFICATE-----\nZXhhbXBsZQ==\n-----END CERTIFICATE-----\n';
+  const ownerCa = join(root, 'owner-ca.pem');
+  writeFileSync(ownerCa, pem);
+  const pin = createHash('sha256').update(pem).digest('hex');
+  const config = join(root, '.config/beads-hub');
+  /**
+   * @param {Record<string, string>} extra
+   * @param {string[]} [args]
+   */
+  const run = (extra, args = ['--install']) => {
+    rmSync(join(root, 'curl.log'), { force: true });
+    rmSync(join(root, 'cacert.seen'), { force: true });
+    return spawnSync('python3', ['-I', hook, ...args], {
+      encoding: 'utf8',
+      env: {
+        HOME: root,
+        PATH: bin + ':' + process.env.PATH,
+        BEADS_CLOUD_TOKEN: 'a'.repeat(64),
+        BEADS_HUB_HOST: 'hub.example.test',
+        ...extra
+      }
+    });
+  };
+  const calls = () =>
+    existsSync(join(root, 'curl.log'))
+      ? readFileSync(join(root, 'curl.log'), 'utf8').trim().split('\n')
+      : [];
+
+  // Unset: the download uses the system store exactly as before.
+  assert.equal(run({}).status, 0);
+  assert.deepEqual(calls(), [
+    '-qfsS --max-time 15 https://hub.example.test/install/v2'
+  ]);
+
+  // A missing or wrong pin refuses before any request, in both modes.
+  for (const [value, message] of /** @type {const} */ ([
+    ['', /Set BEADS_HUB_CA_SHA256/],
+    ['0'.repeat(64), /does not match BEADS_HUB_CA_SHA256/]
+  ])) {
+    const env = { BEADS_HUB_CA: ownerCa, BEADS_HUB_CA_SHA256: value };
+    assert.equal(run(env).status, 0);
+    assert.deepEqual(calls(), []);
+    const session = run(env, []);
+    assert.equal(session.status, 0);
+    assert.match(session.stdout, /^Dibs skipped\. /);
+    assert.match(session.stdout, message);
+    assert.deepEqual(calls(), []);
+  }
+
+  // A matching pin: the checked copy is used, then removed.
+  assert.equal(
+    run({ BEADS_HUB_CA: ownerCa, BEADS_HUB_CA_SHA256: pin }).status,
+    0
+  );
+  const [call] = calls();
+  assert.match(
+    call,
+    /^-qfsS --cacert \S+\.pem --max-time 15 https:\/\/hub\.example\.test\/install\/v2$/
+  );
+  assert.ok(call.includes(config), call);
+  assert.equal(readFileSync(join(root, 'cacert.seen'), 'utf8'), pem);
+  assert.equal(existsSync(call.split(' ')[2]), false);
 });

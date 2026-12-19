@@ -227,15 +227,19 @@ without delete or sweep. Keep the secret away from untrusted jobs.
    the same settings change, set `BEADS_HUB_HOST` to the hub DNS name and put
    `$HOME/.local/bin` on PATH for sessions. Alternatively the setup script can
    write the nonsecret DNS name to `~/.config/beads-hub/host` without reading
-   the key. Keep the hostname out of Git. Use only trusted checkouts and enable
-   their hooks. Run the current `dibs setup` once per project and commit the
-   generated hook files, including `.claude/hooks/beads-cloud.py` used by both
-   agents. SessionStart launches a detached installer. The first prompt may
-   appear before installation finishes. An installed client stays quiet. A
-   missing token prints one hint. A failed background install reports the
-   failure and retries at the next session start. Auto-deploy updates the hook
-   in registered consumer repositories when a release changes the installer. Use
-   the installed setup command for other repositories.
+   the key. Keep the hostname out of Git. On a private-CA hub, set
+   `BEADS_HUB_CA` and `BEADS_HUB_CA_SHA256` for `join.sh` and in the environment
+   as for the [Private CA](#private-ca) installer; the setup script writes the
+   CA file to that path. The hook refuses a missing or wrong pin before it
+   contacts the hub. Use only trusted checkouts and enable their hooks. Run the
+   current `dibs setup` once per project and commit the generated hook files,
+   including `.claude/hooks/beads-cloud.py` used by both agents. SessionStart
+   launches a detached installer. The first prompt may appear before
+   installation finishes. An installed client stays quiet. A missing token
+   prints one hint. A failed background install reports the failure and retries
+   at the next session start. Auto-deploy updates the hook in registered
+   consumer repositories when a release changes the installer. Use the installed
+   setup command for other repositories.
 3. Check `dibs health` in a fresh container. A rejected secret stops
    installation without asking for approval. On the hub run
    `./scripts/disconnect-machine.sh <assigned-name>` to revoke all copies, then
