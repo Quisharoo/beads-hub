@@ -512,16 +512,18 @@ with subprocess.Popen(["sleep", "60"]) as holder:
         worker = subprocess.Popen([sys.executable, copy, "--heartbeat-worker", fake, str(fd),
                                    str(holder.pid), started, "test-1"], pass_fds=(fd,))
         os.close(fd)
-        time.sleep(1)
-        assert worker.poll() is None, "worker exited before the upgrade"
         source = Path(copy).read_text()
         new = Path(copy + ".new")
-        new.write_text(f"open({str(marker)!r}, 'a').write('x')\\n" + source)
-        os.replace(new, copy)
+        # The worker compares against the script it saw at startup. A slow start
+        # can see the first replacement as its baseline (hub-teg57), so keep
+        # replacing (a new inode each time) until the marker shows a re-exec.
         for _ in range(100):
+            assert worker.poll() is None, "worker exited instead of re-executing"
             if marker.exists():
                 break
-            time.sleep(.1)
+            new.write_text(f"open({str(marker)!r}, 'a').write('x')\\n" + source)
+            os.replace(new, copy)
+            time.sleep(.2)
         assert marker.exists(), "worker kept running the old script"
         assert worker.poll() is None, "worker exited instead of re-executing"
         with lock.open("r+") as check:

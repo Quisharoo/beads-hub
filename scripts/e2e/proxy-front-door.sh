@@ -222,8 +222,12 @@ probe=$(openssl rand -hex 32)
 link=$("${c[@]}" -f -H 'X-Forwarded-For: 2001:db8::9' -H 'X-Beads-Client: xff-probe' \
   --data-binary "$probe" "https://$host/enroll")
 page=$("${c[@]}" -f -b "$jar" "$link")
-grep -qF "from $address<" <<< "$page" ||
+# The page reads "from <address> · <time>"; match the address as a whole word
+# and refuse the forged X-Forwarded-For value anywhere on the page.
+grep -qE "from ${address//./\\.}( |<)" <<< "$page" ||
   fail "the approval page does not show the real client $address: $(grep -oE 'from [^<]*' <<< "$page")"
+! grep -qF '2001:db8::9' <<< "$page" ||
+  fail 'the approval page shows the forged X-Forwarded-For address'
 pass "Caddy replaces client X-Forwarded-For (the hub saw $address)"
 [[ $(status -b "$jar" -H "Origin: $owner" --data-urlencode action=deny \
   --data-urlencode "id=${link##*/}" "$owner/admin") == 303 ]] || fail 'deny failed'
@@ -270,7 +274,7 @@ while read -r tool; do
 done < <(grep -oE 'name="work" value="[^"]+"' <<< "$page" | sed -E 's/.*value="([^"]+)"/\1/')
 ((${#form[@]} > 2)) || fail 'the approval page offers no scopes'
 approved=$("${c[@]}" -f -b "$jar" "${form[@]}" "$url")
-grep -q '^Approved ' <<< "$approved" || fail "approval failed: $approved"
+grep -qF '<title>Approved ' <<< "$approved" || fail "approval failed: $approved"
 pass 'the owner approves the machine after matching its code'
 run install
 export PATH=$HOME/.local/bin:$PATH

@@ -556,7 +556,7 @@ test('Tailscale approval has no passkey routes or script', async (t) => {
   assert.equal(admin.status, 200);
   assert.match(
     admin.body,
-    /^<!doctype html>.*<h1>Beads Hub<\/h1><h2>Invite an agent<\/h2>/
+    /^<!doctype html>.*<h1>Requests<\/h1>.*<h2>Invite an agent<\/h2>/s
   );
   assert.doesNotMatch(admin.body, /passkey/i);
   // The only script is the invite copy button, which makes no requests.

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { configuredChannels } from './channels.js';
+import { configuredChannels, missingChannelsMessage } from './channels.js';
 import { openHumanGates } from './gates.js';
 import { syncInbox } from './inbox.js';
 
@@ -32,10 +32,7 @@ export async function gateAlerts({
     known
   });
   if (!channels.length) {
-    console.error(
-      'Decision inbox requires inbox-app.env and inbox-app.pem in %s',
-      directory
-    );
+    console.error(await missingChannelsMessage(directory));
     return 0;
   }
   const [opened, answered] = await syncInbox({

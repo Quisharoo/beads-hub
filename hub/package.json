@@ -1,5 +1,5 @@
 {
-  "name": "@beads-agent-control/hub",
+  "name": "@beads-hub/hub",
   "version": "0.1.0",
   "private": true,
   "type": "module",

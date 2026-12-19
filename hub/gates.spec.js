@@ -28,7 +28,7 @@ test('the admin page shows what is waiting on the owner, escaped', async () => {
   const shown = await page(async () => [
     { id: 'hub-a', description: 'Reason: decision: <b>?' }
   ]);
-  assert.match(shown, /Waiting on you.*hub-a.*decision: &lt;b&gt;\?/s);
+  assert.match(shown, /Needs your answer.*hub-a.*decision: &lt;b&gt;\?/s);
   assert.match(await page(async () => []), /Nothing waiting/);
   assert.match(
     await page(() => Promise.reject(new Error('down'))),

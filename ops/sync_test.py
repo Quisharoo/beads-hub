@@ -333,6 +333,13 @@ class Pulls(unittest.TestCase):
         for checks in ([], [check("validation", None, "IN_PROGRESS")], [check("validation", "FAILURE")]):
             self.assertEqual(self.observe(existing, [pr(statusCheckRollup=checks, updatedAt=recent)]), {})
 
+    def test_tracked_red_pr_stays_stuck_not_unstuck(self):
+        # hub-dqhhi: hub-5l003 closed 'unstuck' while onemore#3256 sat BLOCKED with
+        # pr-native and validation failing, unchanged for an hour.
+        existing = {"github:o/r:pr:7": {"status": "open"}}
+        red = pr(statusCheckRollup=[check("pr-native", "FAILURE"), check("validation", "FAILURE")])
+        self.assertEqual(self.observe(existing, [red]), {"github:o/r:pr:7": "stuck"})
+
     def test_tracked_pr_reports_unstuck_merged_or_closed(self):
         existing = {f"github:o/r:pr:{n}": {"status": "open"} for n in (7, 9, 10)}
         existing["github:o/r:pr:11"] = {"status": "closed"}
@@ -566,10 +573,21 @@ class AutoMerge(unittest.TestCase):
             if apply:
                 self.assertEqual([w["state"] for w in writes if "state" in w], [state], (threads, receipts))
 
+    def test_only_the_configured_owner_can_trigger_a_paid_re_review(self):
+        for author in ({"login": "contributor"}, {"login": "app/helper"}, {}, None,
+                       {"login": ""}, {"login": sync.AUTO_MERGE_AUTHOR + "-other"}):
+            with self.subTest(author=author):
+                pr = {"number": 7, "headRefOid": "new", "author": author}
+                _, writes, _, _ = self.gh([pr], reviewed="old")
+                sync.review_status("o/r", True)
+                self.assertEqual([w for w in writes if "body" in w], [])
+                self.assertEqual([w["state"] for w in writes], ["pending"])
+                self.assertIn("Owner action required", writes[0]["description"])
+
     def test_a_clear_review_of_an_earlier_commit_does_not_pass_the_head(self):
         # beads-hub#100 review (P1): a push after the review must not ride on it.
         # hub-15tj4: Codex reviews by itself only on open, so ops-sync asks, once per head.
-        pr = {"number": 7, "headRefOid": "new", "baseRefName": "main", "author": {"login": "Quisharoo"}}
+        pr = {"number": 7, "headRefOid": "new", "baseRefName": "main", "author": {"login": sync.AUTO_MERGE_AUTHOR}}
         changed = {"old": self.patch("a.js", "+one"), "new": self.patch("a.js", "+two")}
         for diffs in (changed, {"new": changed["new"]}, None):  # changed, or the old diff is unreadable
             seen, writes, armed, arm = self.gh([pr], reviewed="old", diffs=diffs)
@@ -588,7 +606,7 @@ class AutoMerge(unittest.TestCase):
 
     def test_only_prs_touching_the_repos_review_paths_wait_for_codex(self):
         # 2026-12-16: onemore says only sensitive changes need Codex, but every PR waited on it.
-        pr = {"number": 7, "headRefOid": "abc", "baseRefName": "main", "author": {"login": "Quisharoo"}}
+        pr = {"number": 7, "headRefOid": "abc", "baseRefName": "main", "author": {"login": sync.AUTO_MERGE_AUTHOR}}
         pr["baseRefOid"] = "base-sha"
         scope = '{"paths": ["shared/*", "*sessionstore*"]}'
         for files, scope_file, expected in [
@@ -619,7 +637,7 @@ class AutoMerge(unittest.TestCase):
 
     def test_a_rebase_that_keeps_the_reviewed_diff_keeps_the_review(self):
         # hub-15tj4: a rebase that leaves the PR's diff as reviewed needs no new review.
-        pr = {"number": 7, "headRefOid": "new", "baseRefName": "main", "author": {"login": "Quisharoo"}}
+        pr = {"number": 7, "headRefOid": "new", "baseRefName": "main", "author": {"login": sync.AUTO_MERGE_AUTHOR}}
         reviewed = self.patch("a.js", "+one", at=3)
         for head, expected in [
                 (reviewed, "success"),

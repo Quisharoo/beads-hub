@@ -55,6 +55,10 @@ const routes = Object.entries({
 }));
 
 export const cliTools = routes.map((route) => route.operation);
+/** Operations that only read: the GET routes. */
+export const cliReadTools = routes
+  .filter((route) => route.pattern.source.startsWith('^GET '))
+  .map((route) => route.operation);
 
 // Not a route: a grant that lets a machine release another holder's claim by
 // naming that holder (core's expected_assignee compare-and-set), for abandoned
