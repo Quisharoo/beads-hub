@@ -225,6 +225,7 @@ class Pulls(unittest.TestCase):
 
     def test_merge_closes_held_bead_once_even_after_heartbeat(self):
         row = dict(id="hub-x.2", status="in_progress", assignee="test/session", revision=-42,
+                   metadata={"claimed_via": {"holder": "test/session", "at": "2026-12-13T00:00:00Z"}},
                    started_at="2026-12-10T00:00:00Z", updated_at="2026-12-15T00:00:00Z")
         merged = pr(body="Fix\r\nBead: `hub-x.2`\r\nBead: hub-unknown", mergedAt=QUIET,
                     isCrossRepository=False)
@@ -256,6 +257,18 @@ class Pulls(unittest.TestCase):
             sync.command = hub = Hub([dict(row, **change)])
             self.assertEqual(sync.close_merged_claims("o/r", [merged], {"hub-x": row}, True), 0)
             self.assertFalse(hub.writes, change)
+
+    def test_reassignment_requires_current_claim_evidence_on_reread(self):
+        old = {"holder": "first", "at": "2026-12-10T00:00:00Z"}
+        row = dict(id="hub-x", status="in_progress", assignee="first", revision=41,
+                   started_at=old["at"], metadata={"claimed_via": old})
+        merged = pr(body="Bead: hub-x", mergedAt=QUIET, isCrossRepository=False)
+        for claim in (None, old, {"holder": "next"}, {"holder": "next", "at": "invalid"}):
+            current = dict(row, assignee="next", revision=42, metadata={"claimed_via": claim})
+            sync.command = hub = Hub([current])
+            self.assertEqual(sync.close_merged_claims("o/r", [merged], {"hub-x": row}, True), 0)
+            self.assertTrue(hub.matching("bdh", "show"))
+            self.assertFalse(hub.writes, claim)
 
     def test_revision_conflict_does_not_prevent_other_closures(self):
         rows = [dict(id=ident, status="open", revision=42) for ident in ("hub-x", "hub-y")]

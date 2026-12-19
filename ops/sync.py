@@ -430,18 +430,18 @@ def stuck_evidence(repo, pr, failed, required=()):
     return quoted("GitHub checks", limit=1200, **fields) if fields else ""
 
 
-BEAD_TOKEN = r"hub-[a-z0-9]+(?:\.[0-9]+)*(?![a-zA-Z0-9]|\.[0-9])"
+BEAD_ID_PATTERN = r"hub-[a-z0-9]+(?:\.[0-9]+)*(?![a-zA-Z0-9]|\.[0-9])"
 
 
 def bead_lines(pr):
-    return set(re.findall(r"(?im)^[ \t]*bead:[ \t]*`?(" + BEAD_TOKEN + r")`?[ \t]*\r?$", pr.get("body") or ""))
+    return set(re.findall(r"(?im)^[ \t]*bead:[ \t]*`?(" + BEAD_ID_PATTERN + r")`?[ \t]*\r?$", pr.get("body") or ""))
 
 
 def missing_claims(repo, pr, by_id):
     """Only match known IDs. GitHub logins do not identify hub sessions."""
     ids = bead_lines(pr)
     for field in ("headRefName", "title"):
-        ids.update(re.findall(r"(?<![a-zA-Z0-9])" + BEAD_TOKEN, pr[field]))
+        ids.update(re.findall(r"(?<![a-zA-Z0-9])" + BEAD_ID_PATTERN, pr[field]))
     missing = []
     for ident in sorted(ids):
         row = by_id.get(ident)
@@ -540,15 +540,26 @@ def merge_completes(row, repo, merged):
     if any(label.startswith("repo:") for label in row.get("labels") or []):
         if repository(row, repo, HUB_REPOSITORY.split("/")[1]) != repo:
             return False
-    # A heartbeat can advance updated_at after merge. Use the start of the
-    # current lease for held work, but don't retire a later reopening.
-    claim = meta.get("claimed_via") or {}
-    since = row.get("updated_at")
+    # started_at survives reassignment and attribution follows the native
+    # claim in a separate write. Only a matching lease can date held work.
     if row["status"] == "in_progress":
-        since = row.get("started_at") or row.get("created_at")
-        if isinstance(claim, dict) and claim.get("holder") == row.get("assignee"):
-            since = claim.get("at") or since
-    return not since or datetime.fromisoformat(since.replace("Z", "+00:00")) <= merged
+        claim = meta.get("claimed_via")
+        if not row.get("assignee") or not isinstance(claim, dict) or claim.get("holder") != row["assignee"]:
+            return False
+        since = claim.get("at")
+    elif row.get("assignee"):
+        return False
+    else:
+        since = row.get("updated_at")
+        if not since:
+            return True
+    if not isinstance(since, str):
+        return False
+    try:
+        started = datetime.fromisoformat(since.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return started.tzinfo is not None and started <= merged
 
 
 def close_merged_claim(repo, pr, ident, by_id, apply):
