@@ -2,7 +2,7 @@
 
 Agents with a shell use `dibs`. If setup detects another program called `dibs`,
 use `bdh` for all commands below. The installer leaves the other program alone.
-MCP clients such as ChatGPT, Claude and apps use `/mcp` or `/<space>/mcp`.
+Using chat? [Connect Dibs once per app](chat.md) at the owner’s `/mcp` address.
 
 There are two installers. This page's main flow is the pairing link:
 `https://<hub>/install` over HTTPS, which prints an approval link for the owner.

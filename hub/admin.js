@@ -57,6 +57,7 @@ const registry = z.record(
 );
 /**
  * @param {string} directory
+ * @param {()=>Promise<string[]>} [inbox]
  * @param {Record<string,string[]>} spaces
  * @param {()=>{id:string,actor:string,kind:string,code:string}[]} pending
  * @param {(id:string)=>boolean} deny
@@ -74,7 +75,8 @@ export function administration(
   gates,
   behind = async () => [],
   claimed = async () => [],
-  release = async () => 'missing'
+  release = async () => 'missing',
+  inbox = async () => []
 ) {
   /** @type {OAuthAdmin|undefined} */
   let oauth;
@@ -211,6 +213,9 @@ export function administration(
           `<li><div class="grow"><p class="title">${html(name)}</p><p class="meta">${html(tools.join(', '))}</p></div></li>`
       )
       .join('');
+    const reminders = await inbox().catch(() => [
+      'Reminder inbox unavailable. Refresh to retry.'
+    ]);
     const saved = await access();
     const rows = saved
       .map(({ actor, kind, label, grants, version }) => {
@@ -233,7 +238,7 @@ export function administration(
         title: 'Requests',
         nav: { current: 'admin', passkeys },
         script: invite ? inviteScript : undefined,
-        body: `<h1>Requests</h1><h2>Waiting to connect <span class="pill gray">${waiting.length}</span></h2><p class="meta">Check the code on the requesting device before you approve.</p><ul class="rows">${requests || empty('None pending')}</ul><p><a class="back" href="/admin">Refresh</a></p>${inviting}<h2>Needs your answer</h2><ul class="rows">${gateRows}</ul><h2>Claimed work</h2><p class="meta">Stalest first. A claim also lapses by itself once its holder stops naming it for 12 hours. Release one to put it back in the queue.</p><div class="rows">${claimRows}</div><h2>Machines behind</h2><p class="meta">Each updates itself at its next bdh command.</p><ul class="rows">${lagging}</ul><h2>Spaces</h2><ul class="rows">${boards || empty('None')}</ul><h2>Saved access <span class="pill gray">${saved.length}</span></h2><p class="meta">A space also limits which tools a grant can use.</p><div class="rows">${rows || '<p class="meta">None</p>'}</div>`
+        body: `<h1>Requests</h1><h2>Waiting to connect <span class="pill gray">${waiting.length}</span></h2><p class="meta">Check the code on the requesting device before you approve.</p><ul class="rows">${requests || empty('None pending')}</ul><p><a class="back" href="/admin">Refresh</a></p>${inviting}<h2>Reminder inbox</h2><ul class="rows">${reminders.map((r) => '<li>' + html(r) + '</li>').join('') || empty('No reminders')}</ul><h2>Needs your answer</h2><ul class="rows">${gateRows}</ul><h2>Claimed work</h2><p class="meta">Stalest first. A claim also lapses by itself once its holder stops naming it for 12 hours. Release one to put it back in the queue.</p><div class="rows">${claimRows}</div><h2>Machines behind</h2><p class="meta">Each updates itself at its next bdh command.</p><ul class="rows">${lagging}</ul><h2>Spaces</h2><ul class="rows">${boards || empty('None')}</ul><h2>Saved access <span class="pill gray">${saved.length}</span></h2><p class="meta">A space also limits which tools a grant can use.</p><div class="rows">${rows || '<p class="meta">None</p>'}</div>`
       })
     );
   }

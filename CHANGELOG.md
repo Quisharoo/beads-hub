@@ -11,6 +11,17 @@ what counts as the public interface.
 
 ## Unreleased
 
+### Added
+
+- One Dibs connector with per-space approval, named personal spaces, Beads
+  deadlines and a shared reminder inbox.
+
+### Changed
+
+- New owner-approved `/mcp` connections and private app keys with space grants
+  use space-prefixed tool names. Refresh the tool list. Existing OAuth grants
+  retain their original scope. [Connection guide](docs/chat.md).
+
 ## 0.1.0 - 2026-12-19
 
 The first tagged release of the hub as it runs today.

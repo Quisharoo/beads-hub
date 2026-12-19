@@ -159,6 +159,8 @@ const TOOLS = Object.freeze({
     'List issues with an optional status filter.',
     {
       status: STATUS.optional(),
+      due_before: z.iso.datetime({ offset: true }).optional(),
+      due_after: z.iso.datetime({ offset: true }).optional(),
       limit: LIMIT,
       cursor: z.string().min(1).max(4096).optional()
     },
@@ -193,6 +195,7 @@ const TOOLS = Object.freeze({
         'Existing parent issue ID. Creates a parent-child link.'
       ).optional(),
       title: TITLE,
+      due_at: z.iso.datetime({ offset: true }).optional(),
       description: DESCRIPTION.default(''),
       acceptance_criteria: DESCRIPTION.optional(),
       issue_type: ISSUE_TYPE.default('task'),
@@ -218,6 +221,7 @@ const TOOLS = Object.freeze({
       id: ID,
       expected_version: z.string().min(1),
       title: TITLE.optional(),
+      due_at: z.iso.datetime({ offset: true }).nullish(),
       description: DESCRIPTION.optional(),
       priority: PRIORITY.optional()
     },
@@ -374,8 +378,15 @@ export function invokeTool(gateway, name, actor, input) {
  * @param {Gateway} gateway
  * @param {string} actor
  * @param {string[]} [allowed]
+ * @param {string} [prefix]
  */
-export function registerTools(server, gateway, actor, allowed = workTools) {
+export function registerTools(
+  server,
+  gateway,
+  actor,
+  allowed = workTools,
+  prefix = ''
+) {
   for (const [name, tool] of Object.entries(TOOLS)) {
     if (!allowed.includes(name)) continue;
     /**
@@ -395,7 +406,7 @@ export function registerTools(server, gateway, actor, allowed = workTools) {
       }
     }
     server.registerTool(
-      name,
+      prefix + name,
       { description: tool.description, inputSchema: tool.schema },
       handle
     );
