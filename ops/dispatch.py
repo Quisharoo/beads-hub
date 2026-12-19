@@ -976,7 +976,7 @@ def dispatch(row, default, workflows=None, hub_slug="beads-hub"):
                     note = f"Dispatch worker timeout after {WORKER_TIMEOUT}s. See {log_ref(ident)}"
                     event(note)
                     call("bdh", "update", ident, "--append-notes", note)
-                    return
+                    return False  # Timeout already recorded. Continue the batch.
                 current = board("show", ident)[0]
                 if current.get("assignee") != holder or current["status"] != "in_progress":
                     raise RuntimeError("Lost claim")
@@ -1027,9 +1027,10 @@ def lane(row, default, hub_slug):
 
 def guarded(ident, *args):
     try:
-        dispatch(*args)
+        return dispatch(*args)
     except Exception as error:
         report_error(ident, error)
+        return False
 
 
 def dispatch_parallel(labels, default, operator, workers, max_load):
@@ -1038,10 +1039,15 @@ def dispatch_parallel(labels, default, operator, workers, max_load):
     hub_slug = operator.get("hub_slug", "beads-hub")
     seen, busy, started = set(), {}, 0
 
+    status = 0
+
     def settle():
+        nonlocal status
         done, _ = concurrent.futures.wait(busy, return_when=concurrent.futures.FIRST_COMPLETED)
         for future in done:
             busy.pop(future)
+            if future.result() is False:
+                status = 1
 
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         while started < STARTS:
@@ -1053,13 +1059,13 @@ def dispatch_parallel(labels, default, operator, workers, max_load):
                 raise ValueError("Invalid hub ready response")
             candidates = [r for r in rows if r["id"] not in seen and eligible(r)]
             if not candidates:
-                return
+                break
             free = [r for r in candidates if lane(r, default, hub_slug) not in busy.values()]
             if not free:
                 settle()
                 continue
             if over_load(max_load):
-                return
+                break
             candidate = min(free, key=lambda r: (r["priority"], r["created_at"]))
             ident = candidate["id"]
             seen.add(ident)
@@ -1079,7 +1085,11 @@ def dispatch_parallel(labels, default, operator, workers, max_load):
                     continue
                 busy[pool.submit(guarded, ident, row, default, operator.get("ci"), hub_slug)] = repo
             except Exception as error:
+                status = 1
                 report_error(ident, error)
+        while busy:
+            settle()
+    return status
 
 
 def positive(value, name, kind):
@@ -1100,7 +1110,7 @@ def main(argv=None):
         if not acquired:
             if bead is not None:
                 raise SystemExit(1)
-            return
+            return 1  # Only the lock holder can report a healthy run.
         config = HOME / ".config/beads-hub"
         operator = json.loads((config / "dispatch.json").read_text())
         global ARCHIVE
@@ -1131,15 +1141,16 @@ def main(argv=None):
         if workers > 1:
             return dispatch_parallel(labels, default, operator, workers, max_load)
         seen = set()
+        status = 0
         for _ in range(STARTS):
             rows = board("ready", "--label-any", ",".join(labels), "--unassigned", "--limit", "0")
             if not isinstance(rows, list):
                 raise ValueError("Invalid hub ready response")
             candidates = [r for r in rows if r["id"] not in seen and eligible(r)]
             if not candidates:
-                return
+                break
             if over_load(max_load):
-                return
+                break
             candidate = min(candidates, key=lambda r: (r["priority"], r["created_at"]))
             ident = candidate["id"]
             seen.add(ident)
@@ -1148,10 +1159,13 @@ def main(argv=None):
                     raise ValueError("Bad id")
                 row = board("show", ident)[0]
                 if eligible(row) and set(labels).intersection(row.get("labels", [])):
-                    dispatch(row, default, operator.get("ci"), operator.get("hub_slug", "beads-hub"))
+                    if dispatch(row, default, operator.get("ci"), operator.get("hub_slug", "beads-hub")) is False:
+                        status = 1
             except Exception as error:
+                status = 1
                 report_error(ident, error)
+        return status
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
