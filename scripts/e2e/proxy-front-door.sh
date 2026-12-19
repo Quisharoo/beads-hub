@@ -139,11 +139,34 @@ pass 'deploy with BEADS_FRONT_DOOR=proxy and no Tailscale'
 step 'Step 6: Caddy routes (docs/beads-hub.md, Without Tailscale)'
 block caddy-ca docs/beads-hub.md '## Without Tailscale' caddyfile local_certs
 block caddy-profile docs/beads-hub.md '## Without Tailscale' caddyfile reverse_proxy
+# Some GitHub runners have their own proxy listening on 443 on a second loopback address, which
+# Caddy's wildcard bind on 443 collides with (hub-1eixv). Apply the doc's check
+# and its default_bind remedy, as a host owner with another listener would.
+block ports docs/beads-hub.md '## Without Tailscale' sh 'sport = :443'
+held=$(run ports | tail -n +2)
+if [[ -n $held ]]; then
+  printf 'Another program listens on 443 or 10000, so Caddy binds only %s:\n%s\n' "$address" "$held"
+  block caddy-bind docs/beads-hub.md '## Without Tailscale' caddyfile default_bind
+  fill caddy-bind "<the host's address>" "$address"
+  bind=$(grep -F default_bind "$work/caddy-bind")
+  [[ $(head -1 "$work/caddy-ca") == '{' ]] || fail 'the local_certs block is not a global options block'
+  { echo '{'; echo "$bind"; tail -n +2 "$work/caddy-ca"; } > "$work/caddy-ca.bound"
+  mv "$work/caddy-ca.bound" "$work/caddy-ca"
+fi
 cat "$work/caddy-ca" "$work/caddy-profile" > "$work/Caddyfile"
 cat "$work/Caddyfile"
 sudo install -m 644 "$work/Caddyfile" /etc/caddy/Caddyfile
 sudo caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
-sudo systemctl reload caddy
+# Caddy's journal and unit state, so a failed reload shows its cause.
+caddy_diagnostics() {
+  sudo systemctl status caddy --no-pager || true
+  sudo journalctl -u caddy -n 80 --no-pager || true
+  sudo ss -ltnup '( sport = :443 or sport = :10000 )' || true
+}
+sudo systemctl reload caddy || {
+  caddy_diagnostics >&2
+  fail 'systemctl reload caddy failed'
+}
 root=$(grep -oE '/var/lib/caddy/[^`]*/root\.crt' "$repo/docs/beads-hub.md" | head -1)
 for _ in {1..30}; do
   sudo test -s "$root" && break

@@ -543,6 +543,28 @@ instead of a Tailscale login.
    If the owner reaches the hub over a LAN or WireGuard, also limit 10000 with a
    `remote_ip` matcher.
 
+   Caddy listens on 443 and 10000 on every address, so its reload fails with
+   `bind: address already in use` if any other program listens on either port,
+   even on another loopback address. Check before you reload:
+
+   ```sh
+   sudo ss -ltnp '( sport = :443 or sport = :10000 )'
+   ```
+
+   If another program must keep its listener, put `default_bind` with the
+   address the hub's DNS name points at in the global options block (the block
+   in braces at the top of the Caddyfile, added if there is none yet), so Caddy
+   listens only there:
+
+   ```caddyfile
+   {
+     default_bind <the host's address>
+   }
+   ```
+
+   Then apply it with `sudo systemctl reload caddy`. A failed reload keeps the
+   previous config running; `journalctl -u caddy` shows why it failed.
+
 5. Deploy, open `https://<host>:10000/admin`, sign in with the key and approve
    the hub host's own machine from `/join`; decision answers run through it
    ([Enroll the hub host's own `bdh`](#enroll-the-hub-hosts-own-bdh)). Sessions
