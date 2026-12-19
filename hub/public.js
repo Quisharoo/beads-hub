@@ -33,7 +33,7 @@ import { ACTOR, registerTools } from './tools.js';
 export function approvalSteps(ownerKey) {
   return ownerKey
     ? {
-        open: 'Keep this tab open. On the owner’s phone, open the Beads Hub alert or the admin bookmark and sign in with the owner key.',
+        open: 'Keep this tab open. On the owner’s phone, open the Beads Hub alert or the admin bookmark and sign in with a passkey or the owner key.',
         here: 'If this is the owner’s device'
       }
     : {

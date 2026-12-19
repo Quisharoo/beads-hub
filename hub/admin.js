@@ -83,8 +83,9 @@ export function administration(
   /**
    * @param {import('express').Request} req
    * @param {import('express').Response} res
+   * @param {string} [links] - Extra owner links under the heading.
    */
-  async function handle(req, res) {
+  async function handle(req, res, links = '') {
     if (req.method === 'POST') {
       const form = new URLSearchParams(res.locals.raw_body.toString('utf8'));
       const action = form.get('action');
@@ -160,7 +161,7 @@ export function administration(
     return res
       .type('html')
       .send(
-        `${ownerHead}<h1>Beads Hub</h1><h2>Waiting on you</h2><ul>${waiting}</ul><h2>Machines behind</h2><p>Each updates itself at its next bdh command.</p><ul>${lagging}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}`
+        `${ownerHead}<h1>Beads Hub</h1>${links}<h2>Waiting on you</h2><ul>${waiting}</ul><h2>Machines behind</h2><p>Each updates itself at its next bdh command.</p><ul>${lagging}</ul><h2>Pending</h2><p>Match the code on the requesting device before approving.</p><ul>${requests || '<li>None pending</li>'}</ul><a href="/admin">Refresh</a><h2>Spaces</h2><ul>${boards}</ul><h2>Saved grants</h2><p>Each space also limits which tools are available.</p>${rows || 'None'}`
       );
   }
   return {
