@@ -33,6 +33,11 @@ stack_start() {
     port_free "$port" || { echo "port $port is already in use" >&2; return 1; }
   done
 
+  # The work dir holds the core and gateway credentials: owner-only.
+  umask 077
+  mkdir -p "$work"
+  chmod -R go-rwx "$work"
+
   # Dolt, then a workspace on it.
   export DOLT_ROOT_PATH=$work/dolt-config
   mkdir -p "$work/dolt" "$work/workspace" "$work/config" "$DOLT_ROOT_PATH"
