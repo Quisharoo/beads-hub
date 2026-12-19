@@ -1,0 +1,43 @@
+name: Release hub core
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - run: npm run setup
+      - name: Build from source and test authenticated memory authorship
+        run: |
+          b=$RUNNER_TEMP/contract-bin
+          DIBS_CORE_MODE=source scripts/contract/fetch.sh "$b"
+          scripts/contract/run.sh "$b/core/bd" "$b/bd" "$b/dolt"
+      - name: Publish the tested binary and print the pin for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=core-$(bash hub/prepare-core.sh --inputs)
+          asset=$RUNNER_TEMP/bd-linux-amd64
+          cp "$RUNNER_TEMP/contract-bin/core/bd" "$asset"
+          digest=$(sha256sum "$asset")
+          gh release create "$tag" "$asset" --target "$GITHUB_SHA" --latest=false \
+            --title "Hub core for Linux amd64" --notes "Built and contract tested at $GITHUB_SHA"
+          echo "Copy into hub/core-linux-amd64.pin:" >> "$GITHUB_STEP_SUMMARY"
+          echo "    ${digest%% *} https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/bd-linux-amd64" >> "$GITHUB_STEP_SUMMARY"

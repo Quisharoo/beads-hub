@@ -61,15 +61,16 @@ dependencies from `hub/package-lock.json`.
    [Dolt v2.7.5](https://github.com/dolthub/dolt/releases/tag/v2.7.5) binaries
    at `~/services/beads-hub/bin/bd` and `~/services/beads-hub/bin/dolt`. Verify
    the upstream checksums. Confirm Node.js 22.16+ (24 LTS recommended), npm, jq,
-   curl, flock, patch, Go 1.26.5+ with toolchain downloads enabled (the core
-   build uses go1.27.3) and the systemd user manager are available. Release
-   preparation installs the locked hub dependencies, runs the gateway tests, and
-   builds the HTTP core from the checksum-pinned Beads v1.4.0 source
-   (`hub/prepare-core.sh`), with one patch, `hub/core-memory-author.patch`. The
-   core units run `current/core/bd` and use the same workspace, host allowlist
-   and gateway token registry; the stock `bin/bd` handles workspace
-   initialization and administrative commands. Before checking the pinned Dolt
-   version, it disables update notices in the hub’s isolated Dolt config under
+   curl, flock, git, tar, sha256sum and the systemd user manager are available.
+   Release preparation installs the locked hub dependencies, runs the gateway
+   tests and installs the patched HTTP core. Linux amd64 releases with a
+   reviewed binary pin need no Go. For unpinned checkouts or an explicit
+   [source build](core-setup.md#what-you-need), install Go 1.26.5+ with
+   toolchain downloads enabled (the build uses go1.27.3). The core units run
+   `current/core/bd` and use the same workspace, host allowlist and gateway
+   token registry; the stock `bin/bd` handles workspace initialization and
+   administrative commands. Before checking the pinned Dolt version, it disables
+   update notices in the hub’s isolated Dolt config under
    `~/.local/state/beads-hub/dolt-config`.
 2. Create `~/.config/beads-hub` mode 0700 on the hub host. Copy the structure of
    [deploy.env.example](../hub/deploy.env.example) to an operator-owned, mode
@@ -283,6 +284,23 @@ body takes more than 10 seconds. The rate limit is 240 requests per client and
 relies on Tailscale Serve/Funnel replacing `X-Forwarded-For` with the source IP,
 so keep direct access to the loopback listener restricted to trusted code on the
 host.
+
+## Releasing a core
+
+1. Keep the source commit, archive checksum, toolchain and build flags in
+   `hub/prepare-core.sh`. The release tag hashes this recipe and
+   `hub/core-memory-author.patch`. When changing either, remove the old
+   `hub/core-linux-amd64.pin` in the same PR. Deploys of this interim revision
+   require Go.
+2. Run **Release hub core** on main. The workflow builds Linux amd64 from
+   scratch, checks the hub version and runs the real gateway contract, including
+   authenticated memory authorship, before creating a GitHub release. The asset
+   must be publicly readable for anonymous installs.
+3. Review the run summary and submit its SHA-256 and URL line as
+   `hub/core-linux-amd64.pin`. The contract job downloads through the deploy
+   installer and compares the bytes to the source build before running the
+   gateway tests. Verify release preparation on Linux amd64 without Go after the
+   pin lands.
 
 ## Upgrading an existing hub
 
